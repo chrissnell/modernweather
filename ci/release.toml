@@ -22,7 +22,6 @@ label = "linux-amd64"
 docker_platform = "linux/amd64"
 deb_arch = "amd64"
 rpm_arch = "x86_64"
-arch_arch = "x86_64"
 
 [[target]]
 triple = "aarch64-unknown-linux-musl"
@@ -30,7 +29,6 @@ label = "linux-arm64"
 docker_platform = "linux/arm64"
 deb_arch = "arm64"
 rpm_arch = "aarch64"
-arch_arch = "aarch64"
 
 [[target]]
 triple = "armv7-unknown-linux-musleabihf"
@@ -38,7 +36,6 @@ label = "linux-armv7"
 docker_platform = "linux/arm/v7"
 deb_arch = "armhf"
 rpm_arch = "armv7hl"
-arch_arch = "armv7h"
 
 [[target]]
 triple = "arm-unknown-linux-musleabihf"
@@ -57,10 +54,6 @@ docker_platform = "linux/arm/v6"
 # --output per target to make it. Do not remove that.
 deb_arch = "armhf"
 rpm_arch = "armv6hl"
-# Arch Linux ARM does have an armv6h port (it is their Raspberry Pi 1/Zero
-# target). The Arch package is published by hand from packaging/arch/PKGBUILD,
-# so this value is metadata for whoever does that.
-arch_arch = "armv6h"
 
 # Windows amd64 was dropped by owner decision on 2026-10-28 (OQ-3, now Decision 32).
 # It cross-compiled, but nothing in the capability inventory needs it — every station

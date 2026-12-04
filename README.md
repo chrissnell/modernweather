@@ -26,7 +26,7 @@ commit lands in a repository that can already tell it something is wrong. See
 | `ci/` | gate manifest, release matrix, database checks, the cross-compilation probe |
 | `ci/db/` | the `db-migrate-twice` gate, its seed fixture and schema assertions, the aggregate rebuild procedure, the off-site backup and its restore rehearsal (`docs/backup-and-restore.md`), and `measure/` — the harness behind every number in `docs/database-schema.md` |
 | `xtask/` | The code generator, plus every gate and release step — all runnable locally with the same command CI uses |
-| `packaging/` | systemd unit, sysusers, deb/rpm scriptlets, Arch PKGBUILD, Dockerfile |
+| `packaging/` | systemd unit, sysusers, deb/rpm scriptlets, Dockerfile |
 
 ## Building and checking
 
