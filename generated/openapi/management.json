@@ -4751,14 +4751,14 @@
               "null"
             ],
             "format": "double",
-            "description": "Snowfall added to this gauge's season total by hand, in **inches**.\n\nInches and not millimetres, unlike the column behind it: this is the number an\noperator typed, and a storm report is in inches. The conversion happens once, at the\nboundary, so the form shows back what was entered."
+            "description": "Snowfall added to this gauge's season total by hand, in **inches**.\n\nInches and not millimetres, unlike the column behind it: this is the number an\noperator typed, and a storm report is in inches. The conversion happens once, at the\nboundary, and is **rounded to two decimals** so that the form shows back the number\nthat was entered rather than the float it was stored as -- `12` and not\n`11.999999999999998`."
           },
           "snow_season_adjustment_season": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Which snow season the adjustment above is counting toward — `\"2025–26\"`.\n\n**Shown because the operator never typed a date.** The amount is scoped to the\nseason it was entered in (its migration has why), and that inference has exactly one\ncase it gets wrong: an amount entered in early October for a storm from the previous\nwinter lands on the new season. Printing the season is what makes that visible and\ncorrectable instead of a silent surprise.\n\n`None` when there is no adjustment, and `\"ended\"` for one whose season has rolled\nover — which is no longer counting toward anything and is the operator's cue to\nclear or re-enter it."
+            "description": "Which snow season the adjustment above is counting toward — `\"2025-26\"`.\n\n**Shown because the operator never typed a date.** The amount is scoped to the\nseason it was entered in (its migration has why), and that inference has exactly one\ncase it gets wrong: an amount entered in early October for a storm from the previous\nwinter lands on the new season. Printing the season is what makes that visible and\ncorrectable instead of a silent surprise.\n\n`None` when there is no adjustment, and `\"ended\"` for one whose season has rolled\nover — which is no longer counting toward anything and is the operator's cue to\nclear or re-enter it."
           },
           "timezone": {
             "type": [

@@ -1816,11 +1816,13 @@ export interface components {
        *
        * Inches and not millimetres, unlike the column behind it: this is the number an
        * operator typed, and a storm report is in inches. The conversion happens once, at the
-       * boundary, so the form shows back what was entered.
+       * boundary, and is **rounded to two decimals** so that the form shows back the number
+       * that was entered rather than the float it was stored as -- `12` and not
+       * `11.999999999999998`.
        */
       snow_season_adjustment_in?: (number | null);
       /**
-       * Which snow season the adjustment above is counting toward — `"2025–26"`.
+       * Which snow season the adjustment above is counting toward — `"2025-26"`.
        *
        * **Shown because the operator never typed a date.** The amount is scoped to the
        * season it was entered in (its migration has why), and that inference has exactly one
