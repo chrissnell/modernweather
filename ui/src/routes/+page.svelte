@@ -237,7 +237,7 @@
     {@const items = inSection(col.section)}
     <Section title={col.title}>
       {#snippet actions()}
-        <a class="more" href={col.href}>Open</a>
+        <a class="more" href={col.href}>Configure</a>
       {/snippet}
       {#if items.length === 0}
         <p class="muted">{col.empty} <a href={col.href}>Set up</a></p>

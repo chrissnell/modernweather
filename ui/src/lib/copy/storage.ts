@@ -11,7 +11,7 @@ export const storage = {
     sendSummary: 'Copy every reading to another RemoteWeather.',
     receive: 'Receive from another RemoteWeather',
     receiveSummary: 'Accept readings from other RemoteWeather installs.',
-    open: 'Open',
+    open: 'Configure',
     setUp: 'Set up'
   },
   database: {
