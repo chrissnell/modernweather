@@ -772,7 +772,10 @@ mod tests {
         assert_eq!(name("web:static"), "Website files");
 
         assert_eq!(name("db:postgres"), "Weather database");
-        assert_eq!(name("ingest:grpc"), "Readings from other ModernWeather installs");
+        assert_eq!(
+            name("ingest:grpc"),
+            "Readings from other ModernWeather installs"
+        );
         assert_eq!(name("almanac:records"), "Almanac records");
     }
 
