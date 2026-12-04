@@ -73,7 +73,7 @@
   }
 </script>
 
-<svelte:head><title>{copy.diagnostics.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{copy.diagnostics.title} · ModernWeather</title></svelte:head>
 
 <PageHeader title={copy.diagnostics.title} description={copy.diagnostics.blurb} />
 

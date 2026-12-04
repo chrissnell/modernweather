@@ -128,7 +128,7 @@
   const err = (path: string) => failure?.fields.get(path);
 </script>
 
-<svelte:head><title>{title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{title} · ModernWeather</title></svelte:head>
 
 <PageHeader {title} description={blurb} back={{ href: '/share', label: copy.upload.back }}>
   {#snippet status()}

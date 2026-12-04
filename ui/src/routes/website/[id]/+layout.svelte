@@ -27,7 +27,7 @@
   ]);
 </script>
 
-<svelte:head><title>{site?.name ?? copy.index.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{site?.name ?? copy.index.title} · ModernWeather</title></svelte:head>
 
 <PageHeader
   title={site?.name ?? `Website ${id}`}

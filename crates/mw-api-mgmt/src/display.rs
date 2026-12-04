@@ -198,7 +198,7 @@ impl Vocabulary {
             // Matches `capability_as_a_thing(AlmanacCache)`, so "waiting for the almanac
             // records" reads the same whichever side names it.
             "almanac" => "the almanac records".to_string(),
-            "ingest" => "readings from other RemoteWeathers".to_string(),
+            "ingest" => "readings from other ModernWeather installs".to_string(),
             "rain" => "the rainfall day boundary".to_string(),
             "mgmt" => "the admin screen".to_string(),
             _ => self.describe(id).one_line(),
@@ -282,7 +282,7 @@ impl Vocabulary {
             // The peer ingest service, which used to fall through to the unknown-family
             // arm and render as the bare word "ingest" under System.
             "ingest" => Display {
-                name: "Readings from other RemoteWeathers".into(),
+                name: "Readings from other ModernWeather installs".into(),
                 qualifier: None,
                 section: Section::Storage,
                 href: "/data-storage/receive".into(),
@@ -387,7 +387,7 @@ impl Vocabulary {
                 None,
             ),
             "grpcrx" => (
-                "Receive readings from another RemoteWeather",
+                "Receive readings from another ModernWeather",
                 Section::Storage,
                 Some("/data-storage"),
             ),
@@ -621,13 +621,13 @@ pub fn counter_notes(status: &ComponentStatus) -> Vec<String> {
     }
     if c.restart_total > 2 {
         out.push(format!(
-            "Restarted {} times since RemoteWeather started.",
+            "Restarted {} times since ModernWeather started.",
             c.restart_total
         ));
     }
     if c.misfired_total > 0 {
         out.push(format!(
-            "{} scheduled runs were missed while RemoteWeather was not running.",
+            "{} scheduled runs were missed while ModernWeather was not running.",
             c.misfired_total
         ));
     }
@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(name("web:static"), "Website files");
 
         assert_eq!(name("db:postgres"), "Weather database");
-        assert_eq!(name("ingest:grpc"), "Readings from other RemoteWeathers");
+        assert_eq!(name("ingest:grpc"), "Readings from other ModernWeather installs");
         assert_eq!(name("almanac:records"), "Almanac records");
     }
 

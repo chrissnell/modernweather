@@ -52,7 +52,7 @@
   }
 </script>
 
-<svelte:head><title>Set up · RemoteWeather</title></svelte:head>
+<svelte:head><title>Set up · ModernWeather</title></svelte:head>
 
 <main class="panel">
   {#if session.claimed}

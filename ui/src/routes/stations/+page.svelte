@@ -112,7 +112,7 @@
   }
 </script>
 
-<svelte:head><title>{copy.list.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{copy.list.title} · ModernWeather</title></svelte:head>
 
 <PageHeader title={copy.list.title}>
   {#snippet actions()}

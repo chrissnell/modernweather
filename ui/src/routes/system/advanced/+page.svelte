@@ -112,7 +112,7 @@
   const err = (p: string) => failure?.fields.get(p);
 </script>
 
-<svelte:head><title>{copy.advanced.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{copy.advanced.title} · ModernWeather</title></svelte:head>
 
 <PageHeader title={copy.advanced.title} />
 

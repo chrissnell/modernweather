@@ -50,7 +50,7 @@
   }
 </script>
 
-<svelte:head><title>{copy.index.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{copy.index.title} · ModernWeather</title></svelte:head>
 
 <PageHeader title={copy.index.title} />
 

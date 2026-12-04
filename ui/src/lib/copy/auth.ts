@@ -2,7 +2,7 @@ import { field, type FieldCopy } from './types';
 
 export const auth = {
   setup: {
-    title: 'Welcome to RemoteWeather',
+    title: 'Welcome to ModernWeather',
     blurb: 'Create the administrator account to get started.',
     create: 'Create my account',
     creating: 'Creating…',
@@ -43,7 +43,7 @@ export const auth = {
   fields: {
     setupCode: field({
       label: 'Setup code',
-      hint: 'Printed to the console when RemoteWeather started.',
+      hint: 'Printed to the console when ModernWeather started.',
       more: "Dashes, spaces and lower case are fine. It works once. Can't find it? Run modernweather reset-setup-token on this machine to print a new one."
     }),
     username: field({

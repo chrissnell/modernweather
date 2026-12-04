@@ -87,7 +87,7 @@ export function failure(status: number, body: unknown): ApiFailure {
 }
 
 export const OFFLINE: ApiFailure = {
-  summary: "Can't reach RemoteWeather.",
+  summary: "Can't reach ModernWeather.",
   detail: 'The page is showing what it last knew. It will catch up when the connection comes back.',
   fields: new Map(),
   status: 0,

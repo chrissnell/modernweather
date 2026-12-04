@@ -27,7 +27,7 @@ export const systemNav: readonly NavItem[] = [
   { href: '/system/advanced', label: 'Advanced', section: 'system' }
 ];
 
-export const appName = 'RemoteWeather';
+export const appName = 'ModernWeather';
 
 export const common = {
   save: 'Save',
@@ -63,7 +63,7 @@ export const common = {
   live: 'live',
   reconnecting: 'reconnecting',
   disconnected: 'disconnected',
-  offline: "Can't reach RemoteWeather.",
+  offline: "Can't reach ModernWeather.",
   offlineHint:
     'The page is showing what it last knew. It will catch up on its own when the connection comes back.',
   lastUpdated: (when: string) => `last updated ${when}`,

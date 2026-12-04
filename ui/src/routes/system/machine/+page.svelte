@@ -32,7 +32,7 @@
   const listener = $derived(config.listener);
 </script>
 
-<svelte:head><title>{copy.machine.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{copy.machine.title} · ModernWeather</title></svelte:head>
 
 <PageHeader title={copy.machine.title} />
 

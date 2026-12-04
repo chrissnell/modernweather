@@ -16,7 +16,7 @@ export interface StationKindCopy {
  * every create, and the schema's own comment says why the names cannot be tidied: writing
  * `campbell` would make M7-4's configuration migration a silent contract break.
  *
- * §0.7's chooser has a seventh row, "Another RemoteWeather", and it is **not** a station
+ * §0.7's chooser has a seventh row, "Another ModernWeather", and it is **not** a station
  * type: a received station is an `ingest` row plus whatever a peer registers, which is why
  * the schema's `CHECK` excludes `grpcreceiver` by name. The row is still offered, because
  * it is what the operator is looking for -- it just goes to the page that configures the
@@ -42,12 +42,12 @@ export const stationKinds: readonly StationKindCopy[] = [
 /**
  * §0.7's seventh row, which is a link rather than a type.
  *
- * Offered in the chooser because "another RemoteWeather" is a thing an operator has and
+ * Offered in the chooser because "another ModernWeather" is a thing an operator has and
  * looks for here. It is configured as a pairing, not as a station, so the row navigates
  * instead of selecting.
  */
 export const receivedFromPeer = {
-  label: 'Another RemoteWeather',
+  label: 'Another ModernWeather',
   how: 'Sends readings from another install',
   href: '/data-storage/receive',
   note: 'Set up under Storage. Its stations then appear here on their own.'

@@ -64,5 +64,5 @@ test('the log backfills, goes live, survives a restart and comes back', async ({
   await expect(page.getByRole('heading', { name: 'Activity', level: 1 })).toBeVisible();
 
   // A restart is INFO, not a failure: nothing on the page claims the system broke.
-  await expect(page.getByText("Can't reach RemoteWeather.")).toHaveCount(0);
+  await expect(page.getByText("Can't reach ModernWeather.")).toHaveCount(0);
 });

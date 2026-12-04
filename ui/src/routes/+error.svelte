@@ -15,12 +15,12 @@
   );
 </script>
 
-<svelte:head><title>{offline ? common.offline : 'Something went wrong'} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{offline ? common.offline : 'Something went wrong'} · ModernWeather</title></svelte:head>
 
 <div class="err">
   <h1>{offline ? common.offline : 'Something went wrong'}</h1>
   {#if offline}
-    <p>If you just saved a change, RemoteWeather is restarting. Try again in a moment.</p>
+    <p>If you just saved a change, ModernWeather is restarting. Try again in a moment.</p>
   {:else}
     <p>{page.error?.message ?? 'No further detail.'}</p>
   {/if}

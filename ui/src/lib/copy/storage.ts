@@ -7,10 +7,10 @@ export const storage = {
     database: 'Weather database',
     databaseSummary: 'Keeps your history. Every install needs one.',
     databaseMissing: 'Not set up',
-    send: 'Send to another RemoteWeather',
-    sendSummary: 'Copy every reading to another RemoteWeather.',
-    receive: 'Receive from another RemoteWeather',
-    receiveSummary: 'Accept readings from other RemoteWeather installs.',
+    send: 'Send to another ModernWeather',
+    sendSummary: 'Copy every reading to another ModernWeather.',
+    receive: 'Receive from another ModernWeather',
+    receiveSummary: 'Accept readings from other ModernWeather installs.',
     open: 'Configure',
     setUp: 'Set up'
   },
@@ -54,12 +54,12 @@ export const storage = {
     ]
   },
   send: {
-    title: 'Send to another RemoteWeather',
-    blurb: 'Every reading is also sent to another RemoteWeather, which keeps its own copy.',
+    title: 'Send to another ModernWeather',
+    blurb: 'Every reading is also sent to another ModernWeather, which keeps its own copy.',
     sections: { state: 'Status' },
     notSending: {
       heading: 'Not sending to anyone',
-      body: 'No other RemoteWeather is set up to receive your readings.'
+      body: 'No other ModernWeather is set up to receive your readings.'
     },
     nothingToReport: 'This machine holds no unsent readings and has no peers.',
     unsent: 'Unsent readings',
@@ -80,7 +80,7 @@ export const storage = {
     peerReportedNone: 'Not reported'
   },
   receive: {
-    title: 'Receive from another RemoteWeather',
+    title: 'Receive from another ModernWeather',
     blurb: 'Readings from other installs appear under Stations.',
     sections: { listener: 'Status', peers: 'Peers', enrolment: 'Enrolment' },
     notAccepting: 'Not accepting readings from other installs.',
@@ -125,7 +125,7 @@ export const storage = {
     }),
     user: field({
       label: 'User',
-      hint: 'The database user RemoteWeather connects as.'
+      hint: 'The database user ModernWeather connects as.'
     }),
     password: field({ label: 'Password', hint: "That user's password." }),
     sslMode: field({
@@ -143,7 +143,7 @@ export const storage = {
     }),
     peerAddress: field({
       label: 'Peer address',
-      hint: 'host:port of the other RemoteWeather that should receive your readings.'
+      hint: 'host:port of the other ModernWeather that should receive your readings.'
     }),
     peerTls: field({
       label: 'Encrypt the link',

@@ -1,5 +1,5 @@
 ---
-name: RemoteWeather management console
+name: ModernWeather management console
 description: A quiet white console where a problem and everything it holds up sit side by side.
 colors:
   bg: "#ffffff"
@@ -174,7 +174,7 @@ components:
     width: "240px"
 ---
 
-# Design System: RemoteWeather management console
+# Design System: ModernWeather management console
 
 Recorded from the shipped code in `ui/src` (tokens in `src/app.css`, components in `src/lib/ui` and `src/lib/components`). When this file and the code disagree, the code is right and this file is stale.
 

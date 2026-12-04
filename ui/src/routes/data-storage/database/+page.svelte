@@ -107,7 +107,7 @@
   });
 </script>
 
-<svelte:head><title>{copy.database.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{copy.database.title} · ModernWeather</title></svelte:head>
 
 <PageHeader
   title={copy.database.title}

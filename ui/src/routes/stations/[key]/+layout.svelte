@@ -31,7 +31,7 @@
   ]);
 </script>
 
-<svelte:head><title>{station?.name ?? key} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{station?.name ?? key} · ModernWeather</title></svelte:head>
 
 <PageHeader
   title={station?.name ?? key}

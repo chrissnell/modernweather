@@ -29,7 +29,7 @@
   }
 </script>
 
-<svelte:head><title>{copy.add.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{copy.add.title} · ModernWeather</title></svelte:head>
 
 <PageHeader title={copy.add.title} back={{ href: '/stations', label: copy.list.title }} />
 

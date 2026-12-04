@@ -40,10 +40,10 @@
   }
 </script>
 
-<svelte:head><title>{auth.signIn.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{auth.signIn.title} · ModernWeather</title></svelte:head>
 
 <main class="panel">
-  <p class="brand">RemoteWeather</p>
+  <p class="brand">ModernWeather</p>
   <h1>{auth.signIn.title}</h1>
 
   <form class="form" onsubmit={submit}>

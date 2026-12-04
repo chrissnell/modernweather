@@ -29,7 +29,7 @@ export const statusCopy = {
     disconnected: 'Disconnected',
     retry: 'Retry',
     staleNote: (when: string) => `last updated ${when}`,
-    restarted: 'RemoteWeather restarted. Reconnected.'
+    restarted: 'ModernWeather restarted. Reconnected.'
   },
   /** §0.4's freshness sentences, which are rendered apart from state on purpose. */
   freshness: {

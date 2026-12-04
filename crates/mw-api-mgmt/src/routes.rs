@@ -1461,7 +1461,7 @@ async fn get_events(
 ) -> Result<axum::response::Response, ApiError> {
     let Some(live) = s.live.clone() else {
         return Err(ApiError::Unsupported {
-            summary: "This build of RemoteWeather does not send live updates.".to_string(),
+            summary: "This build of ModernWeather does not send live updates.".to_string(),
         });
     };
     let channels = crate::events::Channel::parse_list(q.channels.as_deref().unwrap_or(""))
@@ -1519,7 +1519,7 @@ async fn post_event_channels(
 ) -> Reply<ChannelsView> {
     let Some(live) = s.live.clone() else {
         return Err(ApiError::Unsupported {
-            summary: "This build of RemoteWeather does not send live updates.".to_string(),
+            summary: "This build of ModernWeather does not send live updates.".to_string(),
         });
     };
     match live.hub.set_channels(&stream_id, &input.channels) {

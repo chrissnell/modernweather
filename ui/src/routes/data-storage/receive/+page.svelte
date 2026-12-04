@@ -1,5 +1,5 @@
 <!--
-  Receive from another RemoteWeather. Outstanding enrolment codes come first: each one is a
+  Receive from another ModernWeather. Outstanding enrolment codes come first: each one is a
   door open right now, and leaving enrolment open is the mistake to make visible (W7 D-33).
   The log and the outstanding list come from the same rows, so they cannot disagree.
 -->
@@ -23,7 +23,7 @@
   const listener = $derived(config.listener);
 </script>
 
-<svelte:head><title>{copy.receive.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{copy.receive.title} · ModernWeather</title></svelte:head>
 
 <PageHeader
   title={copy.receive.title}

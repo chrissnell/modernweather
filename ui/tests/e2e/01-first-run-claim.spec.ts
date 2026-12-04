@@ -17,7 +17,7 @@ test('an unclaimed instance can only be set up, and the code works once', async 
   // heard of `/stations`.
   await page.goto('/stations');
   await expect(page).toHaveURL(/\/setup$/);
-  await expect(page.getByText('Welcome to RemoteWeather')).toBeVisible();
+  await expect(page.getByText('Welcome to ModernWeather')).toBeVisible();
 
   // §6.3 gap G7: the code is normalised, because a person reading it off a console types
   // the dashes.

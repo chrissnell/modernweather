@@ -10,7 +10,7 @@ web
 
 Two audiences on one screen:
 
-- **Hobbyist station owners** who run RemoteWeather at home: a Davis, Campbell, Ambient or
+- **Hobbyist station owners** who run ModernWeather at home: a Davis, Campbell, Ambient or
   AirGradient station on a Pi or a small server, a weather website on their own domain, and
   usually uploads to Weather Underground, PWS Weather or APRS/CWOP.
 - **Technical operators** (homelab and amateur-radio people, the owner among them) who know what a
@@ -26,7 +26,7 @@ This is the admin console embedded in the `modernweather` daemon. It is not the 
 website. Admins use it to:
 
 1. connect weather stations (hardware),
-2. connect storage (the weather database, and links to and from other RemoteWeather instances),
+2. connect storage (the weather database, and links to and from other ModernWeather instances),
 3. publish a weather website and share data with outside services,
 4. answer "is this actually working?" at any time.
 

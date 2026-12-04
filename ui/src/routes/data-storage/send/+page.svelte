@@ -1,5 +1,5 @@
 <!--
-  Send to another RemoteWeather. A backlog of unsent readings is not a failure: it is the
+  Send to another ModernWeather. A backlog of unsent readings is not a failure: it is the
   link doing its job while the peer is away, so the useful figure is how long that can last.
   Peer-reported figures are labelled as such wherever they appear (W7 D-40).
 -->
@@ -47,7 +47,7 @@
   );
 </script>
 
-<svelte:head><title>{copy.send.title} · RemoteWeather</title></svelte:head>
+<svelte:head><title>{copy.send.title} · ModernWeather</title></svelte:head>
 
 <PageHeader
   title={copy.send.title}

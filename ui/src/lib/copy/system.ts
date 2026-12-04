@@ -166,8 +166,8 @@ export const system = {
     grpcPort: field({
       // Node-to-node only (peer ingest and enrolment); the phone app uses the website port.
       label: 'Peer port',
-      hint: 'The port other RemoteWeather installs send readings to.',
-      more: 'Only used between RemoteWeather installs. The phone app uses the website port. Change it only if something else here already uses 50051, and then change it on every install that sends here.'
+      hint: 'The port other ModernWeather installs send readings to.',
+      more: 'Only used between ModernWeather installs. The phone app uses the website port. Change it only if something else here already uses 50051, and then change it on every install that sends here.'
     })
   } satisfies Record<string, FieldCopy>
 };

@@ -113,7 +113,7 @@
   ];
 </script>
 
-<svelte:head><title>Overview · RemoteWeather</title></svelte:head>
+<svelte:head><title>Overview · ModernWeather</title></svelte:head>
 
 <h1 class="title">
   {#if problems > 0}

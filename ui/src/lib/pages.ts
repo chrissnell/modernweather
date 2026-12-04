@@ -47,12 +47,12 @@ export const inventory: readonly PageEntry[] = [
   { route: '/data-storage/database', label: 'Weather database', href: '/data-storage/database' },
   {
     route: '/data-storage/send',
-    label: 'Send my readings to another RemoteWeather',
+    label: 'Send my readings to another ModernWeather',
     href: '/data-storage/send'
   },
   {
     route: '/data-storage/receive',
-    label: 'Receive readings from another RemoteWeather',
+    label: 'Receive readings from another ModernWeather',
     href: '/data-storage/receive'
   },
   { route: '/system', label: 'System', href: '/system' },
