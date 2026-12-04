@@ -20,6 +20,18 @@
 //! the **recording**, so any *other* difference is a failure -- a tolerance would have made
 //! this test say nothing.
 //!
+//! # The rename, as a second patch
+//!
+//! The Go daemon was RemoteWeather; this one is ModernWeather. The weather page's footer and
+//! the support page name the product and link to its repository, so [`renamed`] rewrites
+//! both in the recording before comparing. Nothing else in either page may differ.
+//!
+//! # The support page's legibility fixes, as a third patch
+//!
+//! The recorded support page put white text on `#3498db` (3.2:1, under WCAG AA) and left
+//! its headings at browser defaults. [`SUPPORT_RESTYLE`] lists each changed declaration;
+//! every one must be found in the recording, so the patch cannot silently stop applying.
+//!
 //! §7.4 predicted a second delta, "a changed `src` attribute on the weather-app script tag",
 //! and it does not happen: `/js/weather-app.js` keeps its path because §7.2's mime table
 //! freezes that exact path's `Content-Type` and `contract/fixtures/asset-weather-app-js`
@@ -147,6 +159,46 @@ fn assert_same_bytes(what: &str, expected: &str, got: &str) {
     );
 }
 
+/// The recording with the product's name and repository changed from the Go daemon's.
+fn renamed(recorded: &str) -> String {
+    recorded
+        .replace(
+            "github.com/chrissnell/remoteweather",
+            "github.com/chrissnell/modernweather",
+        )
+        .replace("RemoteWeather", "ModernWeather")
+}
+
+/// Each `(recorded, served)` pair in the support page's `<style>` block.
+const SUPPORT_RESTYLE: [(&str, &str); 4] = [
+    (
+        "        h1 {\n            color: #2c3e50;",
+        "        h1 {\n            font-size: 2.25rem;\n            line-height: 1.2;\n            color: #2c3e50;",
+    ),
+    (
+        "        h2 {\n            color: #34495e;",
+        "        h2 {\n            font-size: 1.375rem;\n            color: #34495e;",
+    ),
+    (
+        "background-color: #3498db;\n            color: white;",
+        "background-color: #1f6fb2;\n            color: white;",
+    ),
+    ("background-color: #2980b9;", "background-color: #185a91;"),
+];
+
+fn restyled_support(recorded: &str) -> String {
+    let mut out = recorded.to_string();
+    for (from, to) in SUPPORT_RESTYLE {
+        assert_eq!(
+            out.matches(from).count(),
+            1,
+            "the support recording must contain {from:?} once"
+        );
+        out = out.replacen(from, to, 1);
+    }
+    out
+}
+
 /// The headline done-criterion of implementation-plan.md M4-3.
 #[test]
 fn the_weather_page_is_byte_identical_to_the_recording_plus_one_block() {
@@ -155,7 +207,7 @@ fn the_weather_page_is_byte_identical_to_the_recording_plus_one_block() {
         recorded.contains(ANCHOR),
         "the recording must contain the anchor the block is inserted before"
     );
-    let expected = recorded.replacen(ANCHOR, &format!("{MW_CONFIG}{ANCHOR}"), 1);
+    let expected = renamed(&recorded.replacen(ANCHOR, &format!("{MW_CONFIG}{ANCHOR}"), 1));
     let rendered = page::weather_station(&suncrest(), CAPTURED_VERSION).expect("the page renders");
     assert_same_bytes("html-weather-station", &expected, &rendered);
 }
@@ -182,7 +234,7 @@ fn the_privacy_and_support_pages_are_byte_identical_to_their_recordings() {
     );
     assert_same_bytes(
         "html-support",
-        &recorded("html-support"),
+        &restyled_support(&renamed(&recorded("html-support"))),
         str::from_utf8(page::support()).expect("utf-8"),
     );
 }

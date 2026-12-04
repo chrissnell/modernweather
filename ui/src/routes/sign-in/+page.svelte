@@ -1,13 +1,11 @@
 <!--
-  §7.1: validated **server-side only**. A client-side hint about which of the two fields
-  was wrong is a user-enumeration oracle, so there is one message for both cases and this
-  page has no client validation beyond "both boxes have something in them".
+  Sign in. Validated server-side only, with one message for a wrong username or password:
+  saying which was wrong would tell anyone which usernames exist.
 -->
 <script lang="ts">
-  import { Box, Button, Input } from '@chrissnell/chonky-ui';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import { auth, common } from '$lib/copy';
-  import Field from '$lib/components/Field.svelte';
+  import { Field, Notice } from '$lib/ui';
   import { session } from '$lib/live/session.svelte';
   import { goto } from '$app/navigation';
 
@@ -42,60 +40,69 @@
   }
 </script>
 
-<div class="wrap">
-  <Box title={auth.signIn.title}>
-    <form onsubmit={submit}>
-      <Field copy={auth.fields.username} required>
-        {#snippet children({ id, describedBy })}
-          <Input
-            {id}
-            value={username}
-            oninput={(e) => (username = (e.currentTarget as HTMLInputElement).value)}
-            aria-describedby={describedBy}
-            autocomplete="username"
-          />
-        {/snippet}
-      </Field>
+<svelte:head><title>{auth.signIn.title} · ModernWeather</title></svelte:head>
 
-      <Field copy={auth.fields.password} required>
-        {#snippet children({ id, describedBy })}
-          <Input
-            {id}
-            type="password"
-            value={password}
-            oninput={(e) => (password = (e.currentTarget as HTMLInputElement).value)}
-            aria-describedby={describedBy}
-            autocomplete="current-password"
-          />
-        {/snippet}
-      </Field>
+<main class="panel">
+  <p class="brand">ModernWeather</p>
+  <h1>{auth.signIn.title}</h1>
 
-      {#if failure}
-        <p class="error" role="alert">{failure.summary}</p>
-      {/if}
-      {#each warnings as warning (warning)}
-        <p class="warning">{warning}</p>
-      {/each}
+  <form class="form" onsubmit={submit}>
+    <Field copy={auth.fields.signInUsername} required>
+      {#snippet children({ id })}
+        <input {id} bind:value={username} autocomplete="username" />
+      {/snippet}
+    </Field>
 
-      <Button type="submit" variant="primary" disabled={busy || !username || !password}>
-        {busy ? auth.signIn.submitting : common.signIn}
-      </Button>
-    </form>
-  </Box>
-</div>
+    <Field copy={auth.fields.signInPassword} required>
+      {#snippet children({ id })}
+        <input {id} type="password" bind:value={password} autocomplete="current-password" />
+      {/snippet}
+    </Field>
+
+    {#if failure}
+      <Notice tone="danger" role="alert" title={failure.summary} />
+    {/if}
+    {#each warnings as warning (warning)}
+      <Notice tone="warning">{warning}</Notice>
+    {/each}
+
+    <button
+      class="btn btn-primary submit"
+      type="submit"
+      disabled={busy || !username || !password}
+    >
+      {busy ? auth.signIn.submitting : common.signIn}
+    </button>
+  </form>
+</main>
 
 <style>
-  .wrap {
-    width: min(26rem, 100%);
+  .panel {
+    width: min(440px, 100%);
+    padding: var(--space-6);
+    background: var(--bg);
+    border: 1px solid var(--rule);
+    border-radius: 10px;
   }
-
-  .error {
-    color: var(--color-danger);
+  .brand {
     font-size: var(--text-sm);
+    font-weight: 700;
+    color: var(--ink-2);
+    margin-bottom: var(--space-1);
   }
-
-  .warning {
-    color: var(--color-warning);
-    font-size: var(--text-sm);
+  h1 {
+    margin-bottom: var(--space-5);
+  }
+  .form {
+    gap: var(--space-4);
+  }
+  .submit {
+    width: 100%;
+    margin-top: var(--space-2);
+  }
+  @media (max-width: 480px) {
+    .panel {
+      padding: var(--space-5) var(--space-4);
+    }
   }
 </style>

@@ -1,28 +1,24 @@
 <!--
-  §7.1's "Weather database", and §7.2's last rule is the whole point of it: **a
-  connectivity failure is not a validation failure.** Saving a password the database
-  rejects is a legitimate save -- the database may be down, or about to be set up -- so the
-  save succeeds, the component moves to a failed state, and §2.4's banner reports it.
-  Conflating the two is how a UI ends up refusing to let an operator fix a configuration
-  while the thing it configures is down.
-
-  §8.3's empty and unreachable states are both here, and both say the thing an operator
-  cannot currently determine during an incident: the website and the phone app are served
-  from the in-memory snapshot and are unaffected (W3 §2a.6).
+  The weather database. A connection failure is not a validation failure: saving a
+  connection the database refuses is a legitimate save (it may be down, or not set up yet),
+  so the save succeeds and the status at the top reports what happened.
 -->
 <script lang="ts">
-  import { Box, Button, EmptyState, Input, Select, toast } from '@chrissnell/chonky-ui';
+  import FailureNotice from '$lib/components/FailureNotice.svelte';
   import { untrack } from 'svelte';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import { common, storage as copy } from '$lib/copy';
-  import Field from '$lib/components/Field.svelte';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
   import ScheduleLine from '$lib/components/ScheduleLine.svelte';
   import { config } from '$lib/live/config.svelte';
   import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
   import { stream } from '$lib/sse/stream.svelte';
+  import { Field, Notice, PageHeader, Section, toast } from '$lib/ui';
 
   const current = $derived(config.storage);
+  // Daily totals in the database roll over at each station's midnight, so a save is
+  // refused while any station has no time zone. Say so before the operator hits it.
+  const zoneless = $derived(config.stations.filter((s) => !s.timezone));
 
   let host = $state('');
   let port = $state('5432');
@@ -46,8 +42,7 @@
     if (!view || untrack(() => loadedFor) === stamp) return;
     host = view.host;
     database = view.database;
-    // The connection string is never returned (D-67), so the user and the password are
-    // write-only here: an empty box means "leave what is stored alone".
+    // The connection string is never returned (D-67), so user and password are write-only.
     user = '';
     password = '';
     loadedFor = stamp;
@@ -63,16 +58,9 @@
   );
 
   /**
-   * The store takes one connection string rather than six fields. Assembled here, from
-   * fields, because "host", "port" and "SSL mode" are what an operator has in front of
-   * them -- and a single box that must be in libpq's URL syntax is a transcription error
-   * waiting to happen.
-   *
-   * **Which is why the password cannot be optional on a change.** A save replaces the
-   * whole connection string, and D-67 means this page is never sent the stored one -- so
-   * there is nothing to merge a blank box into. A form that accepted one would write a URL
-   * with no credentials and report success, which is the save silently destroying the
-   * thing it was asked to keep. `blocked` below is what refuses instead, and it says why.
+   * The store takes one connection string; it is assembled from fields so nobody has to
+   * write libpq URL syntax. A save replaces the whole string and the stored one is never
+   * sent here, so a blank password cannot mean "keep it" -- `blocked` refuses instead.
    */
   function url(): string {
     const auth = user ? `${encodeURIComponent(user)}${password ? `:${encodeURIComponent(password)}` : ''}@` : '';
@@ -111,214 +99,281 @@
 
   const err = (p: string) => failure?.fields.get(p);
 
-  /**
-   * Why Save is refused, or `null`.
-   *
-   * The one case is the honest one: a stored connection, and an empty password box. Every
-   * other page in this application treats an empty secret as "leave it alone", and this is
-   * the one where it cannot mean that -- so the difference is stated on screen rather than
-   * left for the operator to discover from a database that stopped connecting.
-   */
+  /** Why Save is refused, or `null`. */
   const blocked = $derived.by(() => {
-    if (!host || !database) return 'Enter a host and a database name.';
-    if (!user) return copy.database.credentialsNeeded;
-    if (!password) return copy.database.credentialsNeeded;
+    if (!host || !database) return copy.database.missingHostOrName;
+    if (!user || !password) return copy.database.credentialsNeeded;
     return null;
   });
 </script>
 
-<h1>{copy.database.title}</h1>
-<p class="blurb">{copy.database.blurb}</p>
+<svelte:head><title>{copy.database.title} · ModernWeather</title></svelte:head>
 
-{#if !current}
-  <Box>
-    <EmptyState>
-      <h3>{copy.database.noDatabase.heading}</h3>
+<PageHeader
+  title={copy.database.title}
+  description={copy.database.blurb}
+  back={{ href: '/data-storage', label: copy.index.title }}
+/>
+
+<div class="status" aria-live="polite">
+  {#if !current}
+    <Notice tone="warning" title={copy.database.noDatabase.heading}>
       <p>{copy.database.noDatabase.body}</p>
-    </EmptyState>
-  </Box>
-{:else if unreachable}
-  <Box title={copy.database.unreachable.heading}>
-    <p class="blurb">{copy.database.unreachable.body}</p>
-    {#each components as c (c.id)}
-      <div class="statusrow">
-        <StatusBadge badge={c.badge} state={c.state} sentence={c.sentence} />
-      </div>
-    {/each}
-  </Box>
-{/if}
+    </Notice>
+  {:else if unreachable}
+    <Notice tone="danger" title={copy.database.unreachable.heading} role="alert">
+      <p>{copy.database.unreachable.body}</p>
+    </Notice>
+  {/if}
 
-<Box title={copy.database.sections.state}>
-  {#if components.length === 0}
-    <p class="blurb">Nothing is writing readings yet.</p>
-  {:else}
-    {#each components as c (c.id)}
-      <div class="statusrow">
-        <strong>{c.display.name}</strong>
-        <StatusBadge badge={c.badge} state={c.state} sentence={c.sentence} />
-        <ScheduleLine schedule={c.schedule} now={stream.now} />
-        {#each c.notes as note (note)}
-          <p class="blurb">{note}</p>
+  {#if zoneless.length > 0}
+    <Notice tone="warning" title={copy.database.needsZone.heading}>
+      <p>
+        {copy.database.needsZone.body}
+        {#each zoneless as s, i (s.key)}{i > 0 ? ', ' : ''}<a href={`/stations/${s.key}`}>{s.name}</a>{/each}
+      </p>
+    </Notice>
+  {/if}
+
+  {#if current}
+    {#if components.length === 0}
+      <p class="muted">{copy.database.nothingWriting}</p>
+    {:else}
+      <ul class="parts">
+        {#each components as c (c.id)}
+          <li>
+            <span class="name">{c.display.name}</span>
+            <div class="detail">
+              <StatusBadge badge={c.badge} state={c.state} sentence={c.sentence} />
+              <ScheduleLine schedule={c.schedule} now={stream.now} />
+              {#each c.notes as note (note)}
+                <p class="dim">{note}</p>
+              {/each}
+              {#if c.last_error}
+                <details>
+                  <summary>{common.details}</summary>
+                  <pre>{c.last_error}</pre>
+                </details>
+              {/if}
+            </div>
+          </li>
         {/each}
-        {#if c.last_error}
-          <pre>{c.last_error}</pre>
-        {/if}
-      </div>
-    {/each}
-  {/if}
-  <p class="blurb">{copy.database.summaryHistoryNote}</p>
-  <p class="blurb">{copy.database.unavailable}</p>
-</Box>
-
-<Box title={copy.database.sections.connection}>
-  <Field copy={copy.fields.host} required error={err('host')}>
-    {#snippet children({ id, describedBy, invalid })}
-      <Input
-        {id}
-        value={host}
-        oninput={(e) => (host = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        aria-invalid={invalid}
-      />
-    {/snippet}
-  </Field>
-  <Field copy={copy.fields.port} error={err('port')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        type="number"
-        value={port}
-        oninput={(e) => (port = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-      />
-    {/snippet}
-  </Field>
-  <Field copy={copy.fields.database} required error={err('database')}>
-    {#snippet children({ id, describedBy, invalid })}
-      <Input
-        {id}
-        value={database}
-        oninput={(e) => (database = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        aria-invalid={invalid}
-      />
-    {/snippet}
-  </Field>
-  <Field
-    copy={copy.fields.user}
-    note={current?.connection.is_set ? 'Stored, but never sent back to this page.' : undefined}
-    error={err('user')}
-  >
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        value={user}
-        oninput={(e) => (user = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        autocomplete="off"
-      />
-    {/snippet}
-  </Field>
-  <Field copy={copy.fields.password} error={err('password')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        type="password"
-        value={password}
-        oninput={(e) => (password = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        autocomplete="off"
-      />
-    {/snippet}
-  </Field>
-  <Field copy={copy.fields.sslMode}>
-    {#snippet children({ id, describedBy })}
-      <Select
-        id={id}
-        aria-describedby={describedBy}
-        value={sslMode}
-        onValueChange={(v) => (sslMode = v)}
-        options={[
-          { value: 'require', label: 'require — encrypt the connection' },
-          { value: 'prefer', label: 'prefer — encrypt if the server offers it' },
-          { value: 'disable', label: 'disable — no encryption (same machine only)' },
-          { value: 'verify-full', label: 'verify-full — encrypt and check the certificate' }
-        ]}
-      />
-    {/snippet}
-  </Field>
-
-  <p class="blurb">{copy.database.connectivityNote}</p>
-  {#if current?.connection.is_set}
-    <p class="blurb">{copy.database.credentialsNeeded}</p>
-  {/if}
-
-  {#if failure}
-    <p class="error" role="alert">{failure.summary}</p>
-  {/if}
-
-  {#if preview}
-    <p class="preview">{preview}</p>
-    <div class="actions">
-      <Button variant="default" onclick={() => (preview = null)}>{common.cancel}</Button>
-      <Button variant="primary" onclick={save} disabled={busy}>
-        {busy ? common.saving : common.save}
-      </Button>
-    </div>
-  {:else}
-    <div class="actions">
-      <Button variant="primary" onclick={propose} disabled={busy || blocked !== null}>
-        {common.save}
-      </Button>
-    </div>
-    {#if blocked}
-      <p class="blurb">{blocked}</p>
+      </ul>
+      <p class="dim">{copy.database.summaryHistoryNote}</p>
     {/if}
   {/if}
-</Box>
+</div>
+
+<Section title={copy.database.sections.connection}>
+  {#if !current}
+    <details class="setup">
+      <summary>{copy.database.setup.summary}</summary>
+      <p>{copy.database.setup.body}</p>
+      <pre><code>{copy.database.setup.sql}</code></pre>
+      <p>{copy.database.setup.after}</p>
+    </details>
+  {/if}
+
+  <form
+    class="form"
+    novalidate
+    onsubmit={(e) => {
+      e.preventDefault();
+      if (!busy && blocked === null) void propose();
+    }}
+  >
+    <div class="hostport">
+      <Field copy={copy.fields.host} required error={err('host')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            type="text"
+            bind:value={host}
+            placeholder="localhost"
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
+      <Field copy={copy.fields.port} error={err('port')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            type="text"
+            inputmode="numeric"
+            bind:value={port}
+            placeholder="5432"
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
+    </div>
+
+    <div class="form-row">
+      <Field copy={copy.fields.database} required error={err('database')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            type="text"
+            bind:value={database}
+            placeholder="weather"
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
+      <Field
+        copy={copy.fields.user}
+        required
+        note={current?.connection.is_set ? copy.database.storedUser : undefined}
+        error={err('user')}
+      >
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            type="text"
+            bind:value={user}
+            placeholder="remoteweather"
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
+    </div>
+
+    <Field copy={copy.fields.password} required error={err('password')}>
+      {#snippet children({ id, describedBy, invalid })}
+        <input
+          {id}
+          class="w-md"
+          type="password"
+          bind:value={password}
+          autocomplete="off"
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
+        />
+      {/snippet}
+    </Field>
+
+    <Field copy={copy.fields.sslMode} required>
+      {#snippet children({ id, describedBy })}
+        <select {id} class="w-md" bind:value={sslMode} aria-describedby={describedBy}>
+          {#each copy.database.sslModes as mode (mode.value)}
+            <option value={mode.value}>{mode.label}</option>
+          {/each}
+        </select>
+      {/snippet}
+    </Field>
+
+    {#if failure}
+      <FailureNotice {failure} shown={["database", "host", "password", "port", "user"]} />
+    {/if}
+
+    {#if preview}
+      <Notice tone="neutral" title={preview}>
+        {#snippet actions()}
+          <button class="btn btn-primary" type="button" onclick={save} disabled={busy}>
+            {busy ? common.saving : common.save}
+          </button>
+          <button class="btn" type="button" onclick={() => (preview = null)}>{common.cancel}</button>
+        {/snippet}
+      </Notice>
+    {:else}
+      <div class="actions">
+        <button class="btn btn-primary" type="submit" disabled={busy || blocked !== null}>
+          {common.save}
+        </button>
+      </div>
+      <div class="notes">
+        {#if blocked}<p class="blocked">{blocked}</p>{/if}
+      </div>
+    {/if}
+  </form>
+</Section>
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
-  }
-
-  .blurb {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-    max-width: 75ch;
-  }
-
-  .statusrow {
-    margin-block-end: 0.75rem;
+  .status {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: var(--space-4);
+    margin-bottom: var(--space-7);
   }
-
-  pre {
+  .parts {
+    list-style: none;
     margin: 0;
-    padding: 0.5rem;
+    padding: 0;
+    border-top: 1px solid var(--rule);
+  }
+  .parts li {
+    display: grid;
+    grid-template-columns: 14rem minmax(0, 1fr);
+    gap: var(--space-4);
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .name {
+    font-weight: 600;
+  }
+  .detail {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  details summary {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--link);
+    cursor: pointer;
+  }
+  pre {
+    margin: var(--space-2) 0 0;
+    padding: var(--space-3);
     overflow-x: auto;
-    font-size: var(--text-xs);
-    background: var(--color-surface-raised);
-    border: 1px solid var(--color-border-subtle);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--bg-sunk);
+    border: 1px solid var(--rule);
     border-radius: var(--radius);
   }
 
-  .preview {
-    margin: 0 0 0.75rem;
+  .setup {
+    max-width: var(--form-max);
+    margin-bottom: var(--space-5);
+  }
+  .setup p {
+    margin-top: var(--space-2);
     font-size: var(--text-sm);
+    color: var(--ink-2);
   }
 
-  .actions {
+  .hostport {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 7rem;
+    gap: var(--space-4);
+  }
+  .notes {
     display: flex;
-    gap: 0.75rem;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: calc(-1 * var(--space-3));
+  }
+  .blocked {
+    font-size: var(--text-sm);
+    color: var(--ink-2);
   }
 
-  .error {
-    color: var(--color-danger);
-    font-size: var(--text-sm);
+  @media (max-width: 720px) {
+    .parts li {
+      grid-template-columns: 1fr;
+      gap: 4px;
+    }
   }
 </style>

@@ -1,14 +1,10 @@
 <!--
-  §7.1's share grid: one row per destination x station.
-
-  §0.6 puts all four destinations under one heading because "I want my data on Weather
-  Underground" is a thing an operator wants, and "controllers" is not. The forecast
-  provider is here too -- §0.2 renames it "Forecasts & alerts", with the vendor as a detail
-  on its own settings page rather than as the name of the feature.
+  Every service x station that readings go to, one table. Forecasts & alerts sit here too:
+  the vendor is a detail on its own page, not the name of the feature.
 -->
 <script lang="ts">
-  import { Badge, Box, EmptyState, Table, Toggle, toast } from '@chrissnell/chonky-ui';
-  import { api, asFailure, unwrap } from '$lib/api/client';
+  import { api, asFailure, unwrap, type Schemas } from '$lib/api/client';
+  import { PageHeader, Status, Switch, toast } from '$lib/ui';
   import { common, destinations, share as copy } from '$lib/copy';
   import { stamp } from '$lib/format';
   import { config } from '$lib/live/config.svelte';
@@ -28,6 +24,54 @@
   function componentFor(service: string) {
     const prefix = service === 'wunderground' ? 'wu' : service === 'pwsweather' ? 'pws' : service;
     return stream.components.filter((c) => c.id.startsWith(`${prefix}:`));
+  }
+
+  /** One row group per service; the station cell repeats, the rest spans the group. */
+  const rows = $derived([
+    ...destinations.map((d) => {
+      const view = config.service(d.service);
+      return {
+        key: d.service,
+        label: d.label,
+        summary: d.summary,
+        href: d.href,
+        setUp: view !== null && view !== undefined,
+        enabled: view?.enabled ?? false,
+        toggles: true,
+        stations: (view?.stations ?? []).map(
+          (p) => config.station(p.station_key)?.name ?? p.station_key
+        ),
+        parts: componentFor(d.service)
+      };
+    }),
+    {
+      key: 'forecasts',
+      label: copy.index.forecastsLabel,
+      summary: copy.index.forecastsSummary,
+      href: copy.index.forecastsHref,
+      setUp: Boolean(config.forecasts),
+      enabled: config.forecasts?.enabled ?? false,
+      toggles: false,
+      stations: (config.forecasts?.stations ?? []).map((k) => config.station(k)?.name ?? k),
+      parts: forecastParts
+    }
+  ]);
+
+  const active = $derived(rows.filter((r) => r.setUp));
+  const available = $derived(rows.filter((r) => !r.setUp));
+
+  const severity = ['danger', 'warning', 'info', 'success', 'neutral'];
+
+  /** The part that most needs attention speaks for the service. */
+  function worst(parts: Schemas['ComponentView'][]) {
+    return [...parts].sort(
+      (a, b) => severity.indexOf(a.badge.tone) - severity.indexOf(b.badge.tone)
+    )[0];
+  }
+
+  function lastSent(parts: Schemas['ComponentView'][]): string | null {
+    const runs = parts.map((c) => c.schedule.last_run).filter((t): t is string => Boolean(t));
+    return runs.length ? runs.reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b)) : null;
   }
 
   async function toggle(service: string, enabled: boolean) {
@@ -70,124 +114,145 @@
   }
 </script>
 
-<h1>{copy.index.title}</h1>
-<p class="blurb">{copy.index.blurb}</p>
+<svelte:head><title>{copy.index.title} · ModernWeather</title></svelte:head>
 
-<Box>
-  {#if config.services.length === 0 && !config.forecasts}
-    <EmptyState>
-      <h3>{copy.index.empty.heading}</h3>
-      <p>{copy.index.empty.body}</p>
-    </EmptyState>
-  {/if}
-  <Table>
+<PageHeader title={copy.index.title} description={copy.index.blurb} />
+
+{#if active.length > 0}
+<div class="scroll">
+  <table class="table">
     <thead>
       <tr>
-        <th>{copy.index.columns.destination}</th>
-        <th>{copy.index.columns.station}</th>
-        <th>{copy.index.columns.enabled}</th>
-        <th>{copy.index.columns.status}</th>
-        <th>{copy.index.columns.lastSent}</th>
+        <th scope="col">{copy.index.columns.destination}</th>
+        <th scope="col">{copy.index.columns.station}</th>
+        <th scope="col">{copy.index.columns.enabled}</th>
+        <th scope="col">{copy.index.columns.status}</th>
+        <th scope="col" class="end">{copy.index.columns.lastSent}</th>
       </tr>
     </thead>
-    <tbody>
-      {#each destinations as d (d.service)}
-        {@const view = config.service(d.service)}
-        {@const parts = componentFor(d.service)}
-        <tr>
-          <td><a href={d.href}>{d.label}</a></td>
-          <td>
-            {#if view && view.stations.length > 0}
-              {view.stations.map((p) => config.station(p.station_key)?.name ?? p.station_key).join(', ')}
-            {:else}
-              <span class="dim">{common.none}</span>
-            {/if}
-          </td>
-          <td>
-            {#if view}
-              <Toggle
-                checked={view.enabled}
-                disabled={busy === d.service}
-                label={copy.index.columns.enabled}
-                onCheckedChange={(next) => toggle(d.service, next)}
-              />
-            {:else}
-              <span class="dim">{common.notSetUp}</span>
-            {/if}
-          </td>
-          <td>
-            {#if parts.length > 0}
-              {#each parts as c (c.id)}
-                <StatusBadge badge={c.badge} state={c.state} />
-              {/each}
-            {:else}
-              <Badge variant="default">{common.off}</Badge>
-            {/if}
-          </td>
-          <td>
-            {#if parts.length > 0 && parts[0].schedule.last_run}
-              {stamp(parts[0].schedule.last_run)}
-            {:else}
-              <span class="dim">{common.never}</span>
-            {/if}
-          </td>
-        </tr>
+    {#each active as row (row.key)}
+      {@const span = Math.max(1, row.stations.length)}
+      {@const top = worst(row.parts)}
+      {@const sent = lastSent(row.parts)}
+      <tbody>
+          {#each row.stations.length ? row.stations : [null] as name, i (i)}
+            <tr>
+              {#if i === 0}
+                <th scope="row" rowspan={span}>
+                  <a class="rowlink" href={row.href}>{row.label}</a>
+                </th>
+              {/if}
+              <td>
+                {#if name}
+                  {name}
+                {:else}
+                  <span class="dim">{common.none}</span>
+                {/if}
+              </td>
+              {#if i === 0}
+                <td rowspan={span}>
+                  {#if row.toggles}
+                    <label class="visually-hidden" for={`on-${row.key}`}>
+                      {copy.index.toggleLabel(row.label)}
+                    </label>
+                    <Switch
+                      id={`on-${row.key}`}
+                      checked={row.enabled}
+                      disabled={busy === row.key}
+                      onchange={(next) => toggle(row.key, next)}
+                    />
+                  {:else}
+                    {row.enabled ? common.on : common.off}
+                  {/if}
+                </td>
+                <td rowspan={span}>
+                  {#if top}
+                    <StatusBadge badge={top.badge} state={top.state} />
+                  {:else if !row.enabled}
+                    <Status tone="neutral" label={common.off} />
+                  {:else}
+                    <span class="dim">—</span>
+                  {/if}
+                </td>
+                <td rowspan={span} class="end">
+                  {#if sent}
+                    {stamp(sent)}
+                  {:else}
+                    <span class="dim">{common.never}</span>
+                  {/if}
+                </td>
+              {/if}
+            </tr>
+          {/each}
+      </tbody>
+    {/each}
+  </table>
+</div>
+{/if}
+
+{#if available.length > 0}
+  <section class="available" class:only={active.length === 0} aria-labelledby="avail-h">
+    {#if active.length > 0}<h2 id="avail-h">{copy.index.notSetUpHeading}</h2>{:else}<h2 id="avail-h" class="visually-hidden">{copy.index.notSetUpHeading}</h2>{/if}
+    <ul>
+      {#each available as row (row.key)}
+        <li>
+          <div>
+            <a class="name" href={row.href}>{row.label}</a>
+            <p class="summary">{row.summary}</p>
+          </div>
+          <a class="btn btn-sm" href={row.href} aria-label={`${copy.index.setUp}: ${row.label}`}>{copy.index.setUp}</a>
+        </li>
       {/each}
-      <tr>
-        <td><a href={copy.index.forecastsHref}>{copy.index.forecastsLabel}</a></td>
-        <td>
-          {#if config.forecasts && config.forecasts.stations.length > 0}
-            {config.forecasts.stations
-              .map((k) => config.station(k)?.name ?? k)
-              .join(', ')}
-          {:else}
-            <span class="dim">{common.none}</span>
-          {/if}
-        </td>
-        <td>
-          {#if config.forecasts}
-            <Badge variant={config.forecasts.enabled ? 'success' : 'default'}>
-              {config.forecasts.enabled ? common.on : common.off}
-            </Badge>
-          {:else}
-            <span class="dim">{common.off}</span>
-          {/if}
-        </td>
-        <td>
-          {#if forecastParts.length > 0}
-            {#each forecastParts as c (c.id)}
-              <StatusBadge badge={c.badge} state={c.state} />
-            {/each}
-          {:else}
-            <Badge variant="default">{common.off}</Badge>
-          {/if}
-        </td>
-        <td>
-          {#if forecastParts.length > 0 && forecastParts[0].schedule.last_run}
-            {stamp(forecastParts[0].schedule.last_run)}
-          {:else}
-            <span class="dim">{common.never}</span>
-          {/if}
-        </td>
-      </tr>
-    </tbody>
-  </Table>
-</Box>
+    </ul>
+  </section>
+{/if}
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
+  .available {
+    margin-top: var(--space-7);
   }
-
-  .blurb {
-    margin: 0 0 1rem;
-    color: var(--color-text-muted);
+  .available h2 {
     font-size: var(--text-sm);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    padding-bottom: var(--space-2);
+    border-bottom: 1px solid var(--rule-strong);
   }
-
-  .dim {
-    color: var(--color-text-muted);
-    font-size: var(--text-xs);
+  .available.only {
+    margin-top: 0;
+  }
+  .available ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid var(--rule);
+  }
+  .available h2 + ul {
+    border-top: 0;
+  }
+  .available li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-5);
+    padding: var(--space-4) 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .available .name {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .summary {
+    margin-top: 2px;
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+  }
+  .table th[scope='row'] {
+    font-size: var(--text-md);
+    color: var(--ink);
+    padding: var(--space-3) var(--space-4) var(--space-3) 0;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
   }
 </style>

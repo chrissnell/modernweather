@@ -17,7 +17,7 @@ test('an unclaimed instance can only be set up, and the code works once', async 
   // heard of `/stations`.
   await page.goto('/stations');
   await expect(page).toHaveURL(/\/setup$/);
-  await expect(page.getByText('Welcome to RemoteWeather')).toBeVisible();
+  await expect(page.getByText('Welcome to ModernWeather')).toBeVisible();
 
   // §6.3 gap G7: the code is normalised, because a person reading it off a console types
   // the dashes.
@@ -27,7 +27,7 @@ test('an unclaimed instance can only be set up, and the code works once', async 
   await page.getByLabel('Password again').fill(ADMIN.password);
   await page.getByRole('button', { name: 'Create my account' }).click();
 
-  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
 
   // §0.7's checklist is on Home until steps 1-3 are done, and step 1 is now done.
   await expect(page.getByText('Create your administrator account')).toBeVisible();

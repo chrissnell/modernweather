@@ -1,17 +1,16 @@
 <!--
-  §0.2 names this "Forecasts & alerts" and puts the vendor on the settings page as a
-  detail rather than as the feature. §0.4's `Freshness` is rendered here, separately from
-  component state, because a forecast that is available but three hours old is not a
-  failure -- and the two sentences are different questions.
+  Forecasts & alerts, with the vendor as a detail of the settings rather than the feature's
+  name. Freshness (a forecast that is three hours old) is not a failure; the server's notes
+  say so separately from the state.
 -->
 <script lang="ts">
-  import { Box, Button, Checkbox, Input, Toggle, toast } from '@chrissnell/chonky-ui';
+  import FailureNotice from '$lib/components/FailureNotice.svelte';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
   import { common, share as copy } from '$lib/copy';
-  import Field from '$lib/components/Field.svelte';
+  import { Field, Notice, PageHeader, Section, Status, Switch, toast } from '$lib/ui';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
-  import ScheduleLine from '$lib/components/ScheduleLine.svelte';
+  import ServiceState from '../ServiceState.svelte';
   import { config } from '$lib/live/config.svelte';
   import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
   import { stream } from '$lib/sse/stream.svelte';
@@ -45,7 +44,8 @@
     loadedFor = `${config.generation}`;
   });
 
-  const component = $derived(stream.components.find((c) => c.id.startsWith('aeris:')));
+  const parts = $derived(stream.components.filter((c) => c.id.startsWith('aeris:')));
+  const component = $derived(parts[0]);
 
   function build(): Schemas['ForecastsInput'] {
     return {
@@ -60,7 +60,8 @@
     };
   }
 
-  async function propose() {
+  async function propose(e?: SubmitEvent) {
+    e?.preventDefault();
     failure = null;
     preview = null;
     try {
@@ -91,181 +92,163 @@
   const err = (p: string) => failure?.fields.get(p);
 </script>
 
-<h1>{copy.forecasts.title}</h1>
-<p class="blurb">{copy.forecasts.blurb}</p>
+<svelte:head><title>{copy.forecasts.title} · ModernWeather</title></svelte:head>
 
-<Box title={copy.upload.statusSection}>
-  {#if component}
-    <StatusBadge badge={component.badge} state={component.state} sentence={component.sentence} />
-    <ScheduleLine schedule={component.schedule} now={stream.now} />
-    {#each component.notes as note (note)}
-      <p class="dim">{note}</p>
-    {/each}
-    {#if component.last_error}
-      <pre>{component.last_error}</pre>
+<PageHeader
+  title={copy.forecasts.title}
+  description={copy.forecasts.blurb}
+  back={{ href: '/share', label: copy.upload.back }}
+>
+  {#snippet status()}
+    {#if component}
+      <StatusBadge badge={component.badge} state={component.state} sentence={component.sentence} />
+    {:else}
+      <Status tone="neutral" label={common.off} />
     {/if}
-  {:else}
-    <p class="dim">Nothing is fetching forecasts yet.</p>
-  {/if}
-  <p class="dim">{copy.forecasts.credentialTestNote}</p>
-</Box>
+  {/snippet}
+</PageHeader>
 
-<Box title="Account">
-  <p class="dim">{copy.forecasts.vendorNote}</p>
+<ServiceState {parts} />
 
-  <Field copy={copy.fields.enabled}>
-    {#snippet children({ id, describedBy })}
-      <Toggle
-        id={id}
-        checked={enabled}
-        aria-describedby={describedBy}
-        onCheckedChange={(n) => (enabled = n)}
-      />
-    {/snippet}
-  </Field>
+<form class="form" onsubmit={propose} novalidate>
+  <Section title={copy.upload.globalSection}>
+    <div class="fields">
+      <Field copy={copy.fields.fetchEnabled}>
+        {#snippet children({ id, describedBy })}
+          <Switch {id} {describedBy} checked={enabled} onchange={(n) => (enabled = n)} />
+        {/snippet}
+      </Field>
 
-  <Field copy={copy.fields.clientId} error={err('client_id')}>
-    {#snippet children({ id, describedBy, invalid })}
-      <Input
-        {id}
-        value={clientId}
-        oninput={(e) => (clientId = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        aria-invalid={invalid}
-      />
-    {/snippet}
-  </Field>
-
-  <Field
-    copy={copy.fields.clientSecret}
-    note={view?.client_secret.is_set ? 'A secret is stored. Leave empty to keep it.' : undefined}
-    error={err('client_secret')}
-  >
-    {#snippet children({ id, describedBy, invalid })}
-      <Input
-        {id}
-        type="password"
-        value={clientSecret}
-        oninput={(e) => (clientSecret = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        aria-invalid={invalid}
-        autocomplete="off"
-      />
-    {/snippet}
-  </Field>
-
-  <Field copy={copy.fields.refreshInterval} note="seconds" error={err('refresh_interval_seconds')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        type="number"
-        value={refresh}
-        oninput={(e) => (refresh = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-      />
-    {/snippet}
-  </Field>
-
-  <Field copy={copy.fields.apiEndpoint} error={err('api_endpoint')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        value={endpoint}
-        oninput={(e) => (endpoint = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-      />
-    {/snippet}
-  </Field>
-</Box>
-
-<Box title="Which Stations Get a Forecast">
-  {#if config.stations.length === 0}
-    <p class="dim">No stations yet.</p>
-  {:else}
-    <ul>
-      {#each config.stations as s (s.key)}
-        <li>
-          <Checkbox
-            checked={chosen[s.key] ?? false}
-            label={s.name}
-            onCheckedChange={(n) => (chosen = { ...chosen, [s.key]: n === true })}
+      <Field copy={copy.fields.clientId} error={err('client_id')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            class="w-md"
+            bind:value={clientId}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+            autocomplete="off"
           />
-        </li>
-      {/each}
-    </ul>
-    <p class="dim">
-      A forecast needs the station's coordinates, which are on the station's own settings
-      page.
-    </p>
-  {/if}
-</Box>
+        {/snippet}
+      </Field>
 
-{#if failure}
-  <p class="error" role="alert">{failure.summary}</p>
-{/if}
+      <Field
+        copy={copy.fields.clientSecret}
+        note={view?.client_secret.is_set ? copy.forecasts.secretStored : undefined}
+        error={err('client_secret')}
+      >
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            class="w-md"
+            type="password"
+            bind:value={clientSecret}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+            autocomplete="off"
+          />
+        {/snippet}
+      </Field>
 
-{#if preview}
-  <Box>
-    <p class="preview">{preview}</p>
-    <div class="actions">
-      <Button variant="default" onclick={() => (preview = null)}>{common.cancel}</Button>
-      <Button variant="primary" onclick={save} disabled={busy}>
-        {busy ? common.saving : common.save}
-      </Button>
+      <Field
+        copy={copy.fields.refreshInterval}
+        error={err('refresh_interval_seconds')}
+      >
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            class="w-xs"
+            type="number"
+            min="1"
+            value={refresh}
+            oninput={(e) => (refresh = e.currentTarget.value)}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
+
+      <Field copy={copy.fields.forecastEndpoint} error={err('api_endpoint')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            type="url"
+            bind:value={endpoint}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
     </div>
-  </Box>
-{:else}
-  <div class="actions">
-    <Button variant="primary" onclick={propose} disabled={busy}>{common.save}</Button>
-  </div>
-{/if}
+  </Section>
+
+  <Section title={copy.forecasts.stationsSection}>
+    {#if config.stations.length === 0}
+      <p class="muted">{copy.forecasts.noStations} <a href="/stations/new">{copy.upload.addStation}</a></p>
+    {:else}
+      <fieldset class="choice">
+        <legend class="muted hint">{copy.forecasts.stationsHint}</legend>
+        {#each config.stations as s (s.key)}
+          <label class="check">
+            <input
+              type="checkbox"
+              checked={chosen[s.key] ?? false}
+              onchange={(e) => (chosen = { ...chosen, [s.key]: e.currentTarget.checked })}
+            />
+            {s.name}
+          </label>
+        {/each}
+      </fieldset>
+    {/if}
+  </Section>
+
+  {#if failure}
+    <FailureNotice {failure} shown={["api_endpoint", "client_id", "client_secret", "refresh_interval_seconds"]} />
+  {/if}
+
+  {#if preview}
+    <Notice tone="neutral" role="status">
+      {preview}
+      {#snippet actions()}
+        <div class="actions">
+          <button type="button" class="btn btn-primary" onclick={save} disabled={busy}>
+            {busy ? common.saving : common.save}
+          </button>
+          <button type="button" class="btn" onclick={() => (preview = null)}>{common.cancel}</button>
+        </div>
+      {/snippet}
+    </Notice>
+  {:else}
+    <div class="actions">
+      <button type="submit" class="btn btn-primary" disabled={busy}>{common.save}</button>
+    </div>
+  {/if}
+</form>
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
+  .fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
   }
-
-  .blurb,
-  .dim {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-    max-width: 75ch;
-  }
-
-  ul {
-    list-style: none;
-    margin: 0 0 0.75rem;
+  .choice {
+    border: 0;
+    margin: 0;
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: var(--space-3);
   }
-
-  pre {
-    margin: 0;
-    padding: 0.5rem;
-    overflow-x: auto;
-    font-size: var(--text-xs);
-    background: var(--color-surface-raised);
-    border: 1px solid var(--color-border-subtle);
-    border-radius: var(--radius);
-  }
-
-  .preview {
-    margin: 0 0 0.75rem;
+  .hint {
+    padding: 0;
     font-size: var(--text-sm);
+    margin-bottom: var(--space-1);
   }
-
-  .actions {
+  .check {
     display: flex;
-    gap: 0.75rem;
-    margin-block-start: 1rem;
-  }
-
-  .error {
-    color: var(--color-danger);
-    font-size: var(--text-sm);
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    min-height: 24px;
   }
 </style>

@@ -3,15 +3,10 @@ import { field, type FieldCopy } from './types';
 export const system = {
   index: {
     title: 'System',
-    blurb: 'This machine, what it is doing, and who can sign in.',
     sections: [
       { href: '/system/activity', label: 'Activity', summary: 'What has been happening.' },
-      {
-        href: '/system/diagnostics',
-        label: 'Diagnostics',
-        summary: 'Everything that is running right now.'
-      },
-      { href: '/system/machine', label: 'This machine', summary: 'Version, uptime and hardware.' },
+      { href: '/system/diagnostics', label: 'Diagnostics', summary: 'Everything running now.' },
+      { href: '/system/machine', label: 'This machine', summary: 'Version, uptime, serial ports.' },
       {
         href: '/system/administrator',
         label: 'Administrator',
@@ -20,21 +15,20 @@ export const system = {
       {
         href: '/system/advanced',
         label: 'Advanced',
-        summary: 'Addresses and ports, raw configuration, metrics.'
+        summary: 'Addresses and ports, raw settings, metrics.'
       }
     ]
   },
   activity: {
     title: 'Activity',
-    blurb: 'Everything this machine has logged, newest last.',
     columns: { ts: 'Time', level: 'Level', target: 'Where', message: 'What happened' },
     filters: {
-      level: 'Least important to show',
-      stream: 'Which log',
+      level: 'Show',
+      stream: 'Log',
       station: 'Station',
       search: 'Search'
     },
-    streams: { app: 'The system', access: 'Web requests', both: 'Both' },
+    streams: { app: 'System', access: 'Web requests', both: 'All logs' },
     levels: {
       error: 'Errors only',
       warn: 'Warnings and errors',
@@ -42,19 +36,18 @@ export const system = {
       debug: 'Detailed',
       trace: 'Everything'
     },
-    paused: 'Paused',
+    pause: 'Pause',
+    resume: 'Resume',
     autoscroll: 'Follow',
     download: 'Download',
     empty: { heading: 'Nothing logged yet', body: 'Entries appear here as they happen.' },
     caughtUp: 'live',
-    gap: (n: number) => `${n} entries dropped (the log filled up faster than it could be shown)`,
-    gapRepeated:
-      'The log is producing entries faster than this view can keep up. Narrowing the filter will help.',
-    bufferCap: (n: number) =>
-      `Showing the newest ${n} entries. Older entries are available in the full log.`,
+    gap: (n: number) => `${n} entries skipped: they arrived faster than they could be shown`,
+    gapRepeated: 'Entries are arriving faster than this page can show. Narrow the filters.',
+    bufferCap: (n: number) => `Showing the newest ${n} entries.`,
     fullLog: 'Open the full log',
     moreDetail: {
-      heading: 'Show More Detail',
+      heading: 'Show more detail',
       forLabel: 'For',
       detailLabel: 'Detail',
       durationLabel: 'For how long',
@@ -66,28 +59,23 @@ export const system = {
         '1h': '1 hour',
         forever: 'Until I turn it off'
       },
-      standing: (subject: string) => `Showing extra detail for ${subject}.`,
+      standing: (subject: string) => `Recording extra detail (${subject}).`,
       stop: 'Stop',
-      captureNote:
-        'This changes what gets recorded, not just what is shown. Turning it up fills the log faster; turning it down can lose detail you are hunting for.',
-      viewNote: 'The filters above only change what this page shows. Nothing is lost.'
+      captureNote: 'This changes what is recorded, not only what is shown. More detail fills the log faster.'
     }
   },
   diagnostics: {
     title: 'Diagnostics',
-    blurb: 'Everything that is running right now, grouped by what it belongs to.',
-    runningHeading: 'Everything That Is Running',
+    blurb: 'Everything running now, grouped by section.',
     columns: { what: 'What', status: 'Status', schedule: 'Schedule', lastRun: 'Last run' },
     runNow: 'Run now',
     restart: 'Restart',
     restartTitle: 'Restart this?',
-    restartBody: 'It stops and starts again with the configuration that is saved now.',
-    noStopNote:
-      'There is no stop button here on purpose. Turning something off is a setting on its own page, so it survives a restart and is visible where it belongs.'
+    restartBody: 'It stops and starts again with the saved settings.',
+    noStopNote: 'To turn something off, change it on its own page.'
   },
   machine: {
-    title: 'This Machine',
-    blurb: 'What this copy of RemoteWeather is and where it is running.',
+    title: 'This machine',
     rows: {
       version: 'Version',
       target: 'Built for',
@@ -95,59 +83,56 @@ export const system = {
       os: 'Operating system',
       started: 'Started',
       uptime: 'Running for',
-      pid: 'Process id',
-      serialPorts: 'Serial ports present',
+      pid: 'Process ID',
+      serialPorts: 'Serial ports',
       listening: 'Listening on'
     },
-    noSerialPorts: 'None found.',
-    unavailable: 'Memory and disk figures are not in this version.'
+    noSerialPorts: 'None found.'
   },
   administrator: {
     title: 'Administrator',
-    blurb: 'Your sign-in, and every browser that is currently signed in.',
+    signedInAs: 'Signed in as',
     changePassword: 'Change password',
-    passwordChanged:
-      'Password changed. Every other browser has been signed out; this one is still signed in.',
-    sessionsHeading: 'Where You Are Signed In',
+    passwordChanged: 'Password changed. Every other browser has been signed out.',
+    sessionsHeading: 'Where you are signed in',
     sessionColumns: { created: 'Signed in', lastSeen: 'Last used', from: 'From', agent: 'Browser' },
     thisSession: 'This browser',
     revoke: 'Sign out',
     signOutEverywhere: 'Sign out everywhere',
     signOutEverywhereTitle: 'Sign out of every browser?',
-    signOutEverywhereBody: 'Every browser including this one has to sign in again.',
-    recoveryNote:
-      'Locked out? Run `modernweather reset-password` on this machine. It needs shell access, which is the point.',
-    noTokensNote:
-      'There are no API tokens. The sign-in cookie is not a credential anything else can use, which is the defect this replaces.'
+    signOutEverywhereBody: 'Every browser, including this one, will have to sign in again.',
+    recoveryNote: 'Locked out? Run this on the machine:',
+    recoveryCommand: 'modernweather reset-password'
   },
   advanced: {
     title: 'Advanced',
-    blurb: 'For when you know what you are looking for.',
     sections: {
-      admin: 'Admin Address',
-      raw: 'Raw Configuration',
+      admin: 'Addresses and ports',
+      raw: 'Raw settings',
       metrics: 'Metrics'
     },
+    boundElsewhere: (bound: string, configured: string) =>
+      `This page is listening on ${bound}, not the saved ${configured}.`,
     portChangeWarning: (url: string) =>
-      `Changing the address moves this screen. After saving, this page is at ${url} and this browser will not follow automatically.`,
+      `After saving, this page moves to ${url}. Your browser won't follow on its own.`,
     portChangeConfirm: 'Change the address',
-    rawNote: 'Secrets are left out. What is shown is what you could re-type.',
-    metricsNote: 'Numbers for a monitoring system, in the Prometheus text format.',
+    rawNote: 'All settings as a JSON file. Passwords and keys are left out.',
+    metricsNote: 'For Prometheus or another monitoring system.',
     openMetrics: 'Open the metrics page'
   },
   fields: {
     currentPassword: field({
       label: 'Current password',
-      hint: 'The password you are signing in with now.'
+      hint: 'The password you sign in with now.'
     }),
     newPassword: field({
       label: 'New password',
-      hint: 'At least 12 characters. A short phrase you can type beats a short jumble you cannot.',
-      more: 'Length is what matters. Very common passwords of any length are refused, because a list of the ten thousand most used ones is checked before the password is accepted.'
+      hint: 'At least 12 characters. A phrase is easier to type than a jumble.',
+      more: 'Length is what matters. Very common passwords are refused whatever their length.'
     }),
     newPasswordAgain: field({
       label: 'New password again',
-      hint: 'Type it a second time, so a typo does not lock you out.'
+      hint: 'Type it again to catch typos.'
     }),
     sessionLifetime: field({
       label: 'Stay signed in for',
@@ -155,15 +140,15 @@ export const system = {
     }),
     managementListenAddr: field({
       label: 'Admin address',
-      hint: 'Which address this admin screen listens on. 127.0.0.1 means this machine only.'
+      hint: '127.0.0.1 means this machine only. 0.0.0.0 means every network.'
     }),
     managementPort: field({
       label: 'Admin port',
-      hint: 'Which port this admin screen listens on.'
+      hint: 'The port this admin page is served on.'
     }),
     managementTlsCert: field({
       label: 'Admin certificate file',
-      hint: 'Full path to a PEM certificate to serve this admin screen over https.'
+      hint: 'Full path to a PEM certificate, to serve this page over https.'
     }),
     managementTlsKey: field({
       label: 'Admin private key file',
@@ -171,21 +156,18 @@ export const system = {
     }),
     httpPort: field({ label: 'Website port', hint: 'The port your public website is served on.' }),
     httpsPort: field({
-      label: 'Website secure port',
+      label: 'Website https port',
       hint: 'The port your public website is served on over https.'
     }),
     listenAddr: field({
       label: 'Website address',
-      hint: 'Which address the public website listens on. 0.0.0.0 means every network.'
+      hint: 'The address your public website listens on. 0.0.0.0 means every network.'
     }),
     grpcPort: field({
-      // Not "the app's port": the phone app has never used it. `Collector` is the
-      // node-to-node service -- peer ingest and enrolment -- and the app-facing query
-      // surface is `api:legacy`, mounted on the website listener, which is what the Go
-      // tree served and what the proto says in so many words.
+      // Node-to-node only (peer ingest and enrolment); the phone app uses the website port.
       label: 'Peer port',
-      hint: 'The port another RemoteWeather sends its readings to.',
-      more: 'This is only for RemoteWeather-to-RemoteWeather links. The phone app does not use it: the app talks to your website address on the website port above, the same way a visitor to your site does. Leave this alone unless something else on this machine already uses 50051 -- changing it means changing it on every peer that sends here.'
+      hint: 'The port other ModernWeather installs send readings to.',
+      more: 'Only used between ModernWeather installs. The phone app uses the website port. Change it only if something else here already uses 50051, and then change it on every install that sends here.'
     })
   } satisfies Record<string, FieldCopy>
 };

@@ -1,30 +1,20 @@
 <!--
-  §7.1's "Activity": `LogViewer` over the merged stream, and the one page that subscribes
-  to the `logs` channel.
-
-  Four things here are decisions rather than layout:
-
-  * **the two filters are distinct** (§5.5). The view filter is client-side, instant and
-    destructive of nothing; the capture level changes what is *recorded* and can destroy
-    detail. Conflating them is how an operator loses the error they were hunting.
-  * **a standing override is a visible condition**, not a setting -- a TTL-less raise shows
-    an amber chip with a [Stop], because debug left on forever quietly fills the ring.
-  * **the gap marker is inline** (§5.4), never a toast and never a silent skip, and three
-    of them inside a minute adds the sentence that says it is a volume problem.
-  * **the buffer is capped at 2,000** (§6.3 gap G8) and the page says so, with a link to
-    the paged full log, because `LogViewer` renders every entry it is given.
+  Activity: the merged log, and the one page that subscribes to the `logs` channel.
+  The view filters only change what is shown; "Show more detail" changes what is recorded,
+  and a standing debug/trace override stays visible with a Stop, because left on it
+  quietly fills the ring. Gaps are marked inline; the buffer is capped at BUFFER_CAP.
 -->
 <script lang="ts">
-  import { Badge, Box, Button, Input, LogViewer, Select, toast } from '@chrissnell/chonky-ui';
   import { page } from '$app/state';
   import { api, asFailure, unwrap } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
   import { common, system as copy } from '$lib/copy';
-  import { clock } from '$lib/format';
   import { BUFFER_CAP, gapBurst, type Row, type ViewFilter } from '$lib/sse/buffer';
   import { config } from '$lib/live/config.svelte';
   import { stream } from '$lib/sse/stream.svelte';
   import { isStale } from '$lib/sse/machine';
+  import { Notice, PageHeader, Section, toast } from '$lib/ui';
+  import LogList from './LogList.svelte';
 
   let level = $state<ViewFilter['level']>('info');
   let streamFilter = $state<ViewFilter['stream']>('both');
@@ -63,51 +53,8 @@
     paused = next;
   }
 
-  const entries = $derived(
-    rows.map((row) => {
-      if (row.kind === 'entry') {
-        return {
-          kind: 'entry',
-          ts: clock(row.ts),
-          level: row.entry.level.toLowerCase() as 'info' | 'warn' | 'error' | 'debug',
-          where: row.entry.spans.at(-1) ?? row.entry.target,
-          message: row.entry.message,
-          detail: row.entry.causes.join(' → ')
-        };
-      }
-      if (row.kind === 'gap') {
-        return {
-          kind: 'gap',
-          ts: clock(row.ts),
-          level: 'warn' as const,
-          where: row.stream,
-          message: copy.activity.gap(row.dropped),
-          detail: ''
-        };
-      }
-      return {
-        kind: 'caught_up',
-        ts: clock(row.ts),
-        level: 'info' as const,
-        where: '',
-        message: `— ${copy.activity.caughtUp} —`,
-        detail: ''
-      };
-    })
-  );
-
   const burst = $derived(gapBurst(stream.rows, stream.now));
   const stale = $derived(isStale(stream.state));
-
-  const columns = [
-    // Wide enough for a 12-hour locale with seconds and a meridiem -- `9:58:12 AM` is
-    // 11 characters and the narrower column truncated every row to `9:58:…`, which is a
-    // log you cannot correlate anything with.
-    { key: 'ts', label: copy.activity.columns.ts, width: '13ch' },
-    { key: 'level', label: copy.activity.columns.level, width: '7ch' },
-    { key: 'where', label: copy.activity.columns.target, width: '24ch' },
-    { key: 'message', label: copy.activity.columns.message }
-  ];
 
   const stationOptions = $derived([
     { value: '', label: 'Every station' },
@@ -119,7 +66,7 @@
     { value: '', label: 'Everything' },
     ...config.stations.map((s) => ({
       value: `mw_station[station="${s.key}"]`,
-      label: `${s.name} — ${s.kind_display}`
+      label: `${s.name} (${s.kind_display})`
     })),
     { value: 'mw_output', label: 'Uploads to weather services' },
     { value: 'mw_store', label: 'The weather database' },
@@ -149,7 +96,7 @@
     try {
       unwrap(await api.POST('/api/v1/runtime/log-level', { body: { directive } }));
       await refreshLevels();
-      toast('Showing extra detail.', 'success');
+      toast('Recording extra detail.', 'success');
       if (overrideFor !== 'forever') {
         const ms =
           { '5m': 300_000, '10m': 600_000, '30m': 1_800_000, '1h': 3_600_000 }[overrideFor] ??
@@ -196,184 +143,205 @@
   }
 </script>
 
-<h1>{copy.activity.title}</h1>
-<p class="blurb">{copy.activity.blurb}</p>
+<svelte:head><title>{copy.activity.title} · ModernWeather</title></svelte:head>
+
+<PageHeader title={copy.activity.title}>
+  {#snippet actions()}
+    <button class="btn" type="button" onclick={download}>{copy.activity.download}</button>
+  {/snippet}
+</PageHeader>
 
 {#if standing}
-  <!-- §5.5: a standing override is a condition an operator should see stated. -->
-  <p class="standing">
-    <Badge variant="warning">Extra detail</Badge>
-    {copy.activity.moreDetail.standing(levels?.directive ?? '')}
-    <Button variant="ghost" size="sm" onclick={reset}>{copy.activity.moreDetail.stop}</Button>
+  <div class="notice">
+    <Notice tone="warning" title={copy.activity.moreDetail.standing(levels?.directive ?? '')}>
+      {#snippet actions()}
+        <button class="btn btn-sm" type="button" onclick={reset}>{copy.activity.moreDetail.stop}</button>
+      {/snippet}
+    </Notice>
+  </div>
+{/if}
+
+<div class="toolbar">
+  <label>
+    <span class="visually-hidden">{copy.activity.filters.level}</span>
+    <select bind:value={level}>
+      <option value="error">{copy.activity.levels.error}</option>
+      <option value="warn">{copy.activity.levels.warn}</option>
+      <option value="info">{copy.activity.levels.info}</option>
+      <option value="debug">{copy.activity.levels.debug}</option>
+      <option value="trace">{copy.activity.levels.trace}</option>
+    </select>
+  </label>
+  <label>
+    <span class="visually-hidden">{copy.activity.filters.stream}</span>
+    <select bind:value={streamFilter}>
+      <option value="both">{copy.activity.streams.both}</option>
+      <option value="app">{copy.activity.streams.app}</option>
+      <option value="access">{copy.activity.streams.access}</option>
+    </select>
+  </label>
+  {#if config.stations.length > 0 || station}
+    <label>
+      <span class="visually-hidden">{copy.activity.filters.station}</span>
+      <select value={station ?? ''} onchange={(e) => (station = e.currentTarget.value || null)}>
+        {#each stationOptions as o (o.value)}
+          <option value={o.value}>{o.label}</option>
+        {/each}
+      </select>
+    </label>
+  {/if}
+  <label class="search">
+    <span class="visually-hidden">{copy.activity.filters.search}</span>
+    <input type="search" placeholder={copy.activity.filters.search} bind:value={search} />
+  </label>
+  <div class="toggles">
+    <button
+      class="btn btn-sm"
+      type="button"
+      aria-pressed={paused}
+      onclick={() => togglePause(!paused)}
+    >
+      {paused ? copy.activity.resume : copy.activity.pause}
+    </button>
+    <label class="check">
+      <input type="checkbox" bind:checked={follow} />
+      {copy.activity.autoscroll}
+    </label>
+  </div>
+</div>
+
+{#if burst}
+  <p class="warn">{copy.activity.gapRepeated}</p>
+{/if}
+{#if stale}
+  <p class="warn">{common.offline} {common.offlineHint}</p>
+{/if}
+
+{#if rows.length === 0}
+  <p class="empty muted">{copy.activity.empty.body}</p>
+{:else}
+  <LogList {rows} {follow} />
+{/if}
+
+{#if stream.rows.length >= BUFFER_CAP}
+  <p class="dim cap">
+    {copy.activity.bufferCap(BUFFER_CAP)}
+    <a href="/api/v1/logs?limit=2000" target="_blank" rel="noreferrer">{copy.activity.fullLog}</a>
   </p>
 {/if}
 
-<Box>
-  <div class="filters">
-    <label>
-      <span>{copy.activity.filters.level}</span>
-      <Select
-        value={level}
-        onValueChange={(v) => (level = v as ViewFilter['level'])}
-        options={[
-          { value: 'error', label: copy.activity.levels.error },
-          { value: 'warn', label: copy.activity.levels.warn },
-          { value: 'info', label: copy.activity.levels.info },
-          { value: 'debug', label: copy.activity.levels.debug },
-          { value: 'trace', label: copy.activity.levels.trace }
-        ]}
-      />
-    </label>
-    <label>
-      <span>{copy.activity.filters.stream}</span>
-      <Select
-        value={streamFilter}
-        onValueChange={(v) => (streamFilter = v as ViewFilter['stream'])}
-        options={[
-          { value: 'both', label: copy.activity.streams.both },
-          { value: 'app', label: copy.activity.streams.app },
-          { value: 'access', label: copy.activity.streams.access }
-        ]}
-      />
-    </label>
-    <label>
-      <span>{copy.activity.filters.station}</span>
-      <Select
-        value={station ?? ''}
-        onValueChange={(v) => (station = v || null)}
-        options={stationOptions}
-      />
-    </label>
-    <label class="grow">
-      <span>{copy.activity.filters.search}</span>
-      <Input
-        value={search}
-        oninput={(e) => (search = (e.currentTarget as HTMLInputElement).value)}
-      />
-    </label>
-    <Button variant="ghost" size="sm" onclick={download}>{copy.activity.download}</Button>
-  </div>
-  <p class="dim">{copy.activity.moreDetail.viewNote}</p>
-
-  {#if burst}
-    <p class="warn">{copy.activity.gapRepeated}</p>
-  {/if}
-  {#if stale}
-    <p class="warn">{common.offline} {common.offlineHint}</p>
-  {/if}
-
-  {#if entries.length === 0}
-    <p class="dim">{copy.activity.empty.body}</p>
-  {:else}
-    <LogViewer
-      {entries}
-      {columns}
-      live={stream.state.phase === 'live' && !paused}
-      autoscroll={follow}
-      height="26rem"
-      toolbarToggles={[
-        {
-          label: copy.activity.paused,
-          checked: paused,
-          onChange: togglePause,
-          title: 'Freeze the list. Records keep arriving.'
-        },
-        { label: copy.activity.autoscroll, checked: follow, onChange: (v) => (follow = v) }
-      ]}
-    />
-  {/if}
-
-  {#if stream.rows.length >= BUFFER_CAP}
-    <p class="dim">
-      {copy.activity.bufferCap(BUFFER_CAP)}
-      <a href="/api/v1/logs?limit=2000" target="_blank" rel="noreferrer">
-        {copy.activity.fullLog}
-      </a>
-    </p>
-  {/if}
-</Box>
-
-<Box title={copy.activity.moreDetail.heading}>
-  <p class="dim">{copy.activity.moreDetail.captureNote}</p>
-  <div class="filters">
-    <label>
-      <span>{copy.activity.moreDetail.forLabel}</span>
-      <Select
-        value={overrideTarget}
-        onValueChange={(v) => (overrideTarget = v)}
-        options={targetOptions}
-      />
-    </label>
-    <label>
-      <span>{copy.activity.moreDetail.detailLabel}</span>
-      <Select
-        value={overrideLevel}
-        onValueChange={(v) => (overrideLevel = v)}
-        options={[
-          { value: 'debug', label: 'Everything (DEBUG)' },
-          { value: 'trace', label: 'Everything, including the noise (TRACE)' }
-        ]}
-      />
-    </label>
-    <label>
-      <span>{copy.activity.moreDetail.durationLabel}</span>
-      <Select
-        value={overrideFor}
-        onValueChange={(v) => (overrideFor = v)}
-        options={Object.entries(TTLS).map(([value, label]) => ({ value, label }))}
-      />
-    </label>
-    <Button variant="primary" onclick={raise}>{copy.activity.moreDetail.turnOn}</Button>
-  </div>
-</Box>
+<div class="more">
+  <Section title={copy.activity.moreDetail.heading}>
+    <p class="dim note">{copy.activity.moreDetail.captureNote}</p>
+    <div class="detail">
+      <label>
+        <span>{copy.activity.moreDetail.forLabel}</span>
+        <select class="w-md" bind:value={overrideTarget}>
+          {#each targetOptions as o (o.value)}
+            <option value={o.value}>{o.label}</option>
+          {/each}
+        </select>
+      </label>
+      <label>
+        <span>{copy.activity.moreDetail.detailLabel}</span>
+        <select class="w-sm" bind:value={overrideLevel}>
+          <option value="debug">Detailed (debug)</option>
+          <option value="trace">Everything (trace)</option>
+        </select>
+      </label>
+      <label>
+        <span>{copy.activity.moreDetail.durationLabel}</span>
+        <select class="w-sm" bind:value={overrideFor}>
+          {#each Object.entries(TTLS) as [value, label] (value)}
+            <option {value}>{label}</option>
+          {/each}
+        </select>
+      </label>
+      <button class="btn btn-primary" type="button" onclick={raise}>
+        {copy.activity.moreDetail.turnOn}
+      </button>
+    </div>
+  </Section>
+</div>
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
+  .notice {
+    margin-bottom: var(--space-4);
   }
-
-  .blurb,
-  .dim {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-    max-width: 80ch;
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
   }
-
-  .warn {
-    margin: 0 0 0.5rem;
-    color: var(--color-warning);
-    font-size: var(--text-sm);
+  .toolbar select {
+    width: auto;
   }
-
-  .standing {
+  .search {
+    flex: 1 1 12rem;
+    max-width: 22rem;
+  }
+  .toggles {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin: 0 0 0.75rem;
+    gap: var(--space-3);
+    margin-left: auto;
+  }
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: var(--text-sm);
-    color: var(--color-warning);
+    font-weight: 600;
+    cursor: pointer;
   }
-
-  .filters {
+  .warn {
+    margin-bottom: var(--space-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--warn-ink);
+  }
+  .empty {
+    padding: var(--space-6) 0;
+  }
+  .cap {
+    margin-top: var(--space-2);
+  }
+  .more {
+    margin-top: var(--space-7);
+  }
+  .note {
+    margin-bottom: var(--space-4);
+  }
+  .detail {
     display: flex;
-    gap: 0.75rem;
-    align-items: flex-end;
     flex-wrap: wrap;
-    margin-block-end: 0.5rem;
+    align-items: flex-end;
+    gap: var(--space-4);
   }
-
-  label {
+  .detail label {
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
-    font-size: var(--text-xs);
-    color: var(--color-text-muted);
+    gap: 6px;
+    font-weight: 600;
+    min-width: 0;
   }
-
-  label.grow {
-    flex: 1 1 12rem;
+  @media (max-width: 720px) {
+    .toolbar select,
+    .search {
+      flex: 1 1 100%;
+      max-width: none;
+      width: 100%;
+    }
+    .toolbar label:not(.check) {
+      flex: 1 1 100%;
+    }
+    .toggles {
+      margin-left: 0;
+    }
+    .detail label {
+      flex: 1 1 100%;
+    }
   }
 </style>

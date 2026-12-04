@@ -1,22 +1,16 @@
 <!--
-  §7.1's "Website — Security certificate", and §8.5's rule applied as hard as it goes:
-  every certificate problem is a **warning on save, never a block**. The operator may be
-  pointing at a file that is about to exist, or replacing one that has expired, and
-  refusing the save would leave them unable to fix it.
-
-  Reading the certificate back to show its subject and expiry needs a handler that parses
-  the PEM, which M7-1's surface does not have. The paths are saved and used; the page says
-  what it cannot show rather than printing a plausible blank.
+  Website security certificate. Every certificate problem is a warning on save, never a
+  block: the file may be about to exist, or be replacing an expired one.
 -->
 <script lang="ts">
-  import { Box, Button, Input, toast } from '@chrissnell/chonky-ui';
+  import FailureNotice from '$lib/components/FailureNotice.svelte';
   import { page } from '$app/state';
   import { untrack } from 'svelte';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import { common, website as copy } from '$lib/copy';
-  import Field from '$lib/components/Field.svelte';
   import { config } from '$lib/live/config.svelte';
   import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
+  import { Field, Notice, Status, toast } from '$lib/ui';
 
   const id = $derived(Number(page.params.id));
   const site = $derived(config.website(id));
@@ -93,85 +87,91 @@
 </script>
 
 {#if site}
-  <Box title={copy.certificate.title}>
-    <p class="blurb">{copy.certificate.blurb}</p>
+  <form
+    class="form"
+    novalidate
+    onsubmit={(e) => {
+      e.preventDefault();
+      if (!busy) void propose();
+    }}
+  >
     {#if !site.tls_cert_path}
-      <p class="dim">{copy.certificate.noCertificate}</p>
+      <Status tone="neutral" label={copy.index.certNotSet} sentence={copy.certificate.noCertificate} />
     {/if}
 
     <Field copy={copy.fields.tlsCertPath} error={failure?.fields.get('tls_cert_path')}>
       {#snippet children({ id: fid, describedBy, invalid })}
-        <Input
+        <input
           id={fid}
-          value={certPath}
-          oninput={(e) => (certPath = (e.currentTarget as HTMLInputElement).value)}
+          class="path"
+          type="text"
+          bind:value={certPath}
+          placeholder="/etc/letsencrypt/live/weather.example.com/fullchain.pem"
+          autocomplete="off"
+          spellcheck="false"
           aria-describedby={describedBy}
           aria-invalid={invalid}
-          spellcheck={false}
         />
       {/snippet}
     </Field>
 
     <Field copy={copy.fields.tlsKeyPath} error={failure?.fields.get('tls_key_path')}>
       {#snippet children({ id: fid, describedBy, invalid })}
-        <Input
+        <input
           id={fid}
-          value={keyPath}
-          oninput={(e) => (keyPath = (e.currentTarget as HTMLInputElement).value)}
+          class="path"
+          type="text"
+          bind:value={keyPath}
+          placeholder="/etc/letsencrypt/live/weather.example.com/privkey.pem"
+          autocomplete="off"
+          spellcheck="false"
           aria-describedby={describedBy}
           aria-invalid={invalid}
-          spellcheck={false}
         />
       {/snippet}
     </Field>
 
-    <p class="dim">{copy.certificate.sniNote}</p>
-    <p class="dim">{copy.certificate.saveWarningNote}</p>
-    <p class="dim">{copy.certificate.unavailable}</p>
+    <ul class="notes">
+      <li>{copy.certificate.saveWarningNote}</li>
+      <li>{copy.certificate.sniNote}</li>
+      <li>{copy.certificate.unavailable}</li>
+    </ul>
 
     {#if failure}
-      <p class="error" role="alert">{failure.summary}</p>
+      <FailureNotice {failure} shown={["tls_cert_path", "tls_key_path"]} />
     {/if}
 
     {#if preview}
-      <p class="preview">{preview}</p>
-      <div class="actions">
-        <Button variant="default" onclick={() => (preview = null)}>{common.cancel}</Button>
-        <Button variant="primary" onclick={save} disabled={busy}>
-          {busy ? common.saving : common.save}
-        </Button>
-      </div>
+      <Notice tone="neutral" title={preview}>
+        {#snippet actions()}
+          <button class="btn btn-primary" type="button" onclick={save} disabled={busy}>
+            {busy ? common.saving : common.save}
+          </button>
+          <button class="btn" type="button" onclick={() => (preview = null)}>{common.cancel}</button>
+        {/snippet}
+      </Notice>
     {:else}
       <div class="actions">
-        <Button variant="primary" onclick={propose} disabled={busy}>{common.save}</Button>
+        <button class="btn btn-primary" type="submit" disabled={busy}>{common.save}</button>
       </div>
     {/if}
-  </Box>
+  </form>
 {:else}
-  <p class="dim">There is no website with that number.</p>
+  <p class="dim">{copy.settings.notFound}</p>
 {/if}
 
 <style>
-  .blurb,
-  .dim {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-    max-width: 75ch;
-  }
-
-  .preview {
-    margin: 0 0 0.75rem;
+  .path {
+    font-family: var(--font-mono);
     font-size: var(--text-sm);
   }
-
-  .actions {
+  .notes {
+    margin: 0;
+    padding-left: 1.1em;
+    font-size: var(--text-sm);
+    color: var(--ink-2);
     display: flex;
-    gap: 0.75rem;
-  }
-
-  .error {
-    color: var(--color-danger);
-    font-size: var(--text-sm);
+    flex-direction: column;
+    gap: 2px;
   }
 </style>

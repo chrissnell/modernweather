@@ -1,16 +1,11 @@
-<!--
-  §7.1's "This machine", and §6.3 gap **G12**: there is no description list in chonky, so
-  a `Table` with hidden headers is used -- it reads correctly to a screen reader and is
-  semantically defensible, which is what the gap note proposes until `DescriptionList`
-  exists.
--->
+<!-- This machine: version, uptime, addresses and the serial ports present. -->
 <script lang="ts">
-  import { Box, Table } from '@chrissnell/chonky-ui';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
   import { common, system as copy } from '$lib/copy';
   import { duration, stamp } from '$lib/format';
   import { config } from '$lib/live/config.svelte';
+  import { Notice, PageHeader, Spinner } from '$lib/ui';
 
   let info = $state<Schemas['SystemInfoView'] | null>(null);
   let ports = $state<Schemas['SerialPort'][]>([]);
@@ -37,89 +32,81 @@
   const listener = $derived(config.listener);
 </script>
 
-<h1>{copy.machine.title}</h1>
-<p class="blurb">{copy.machine.blurb}</p>
+<svelte:head><title>{copy.machine.title} · ModernWeather</title></svelte:head>
 
-<Box>
-  {#if info}
-    <Table>
-      <thead class="mw-visually-hidden">
-        <tr><th scope="col">What</th><th scope="col">Value</th></tr>
-      </thead>
-      <tbody>
-        <tr><th scope="row">{copy.machine.rows.version}</th><td>{info.version}</td></tr>
-        <tr><th scope="row">{copy.machine.rows.target}</th><td>{info.target}</td></tr>
-        <tr><th scope="row">{copy.machine.rows.hostname}</th><td>{info.hostname}</td></tr>
-        <tr><th scope="row">{copy.machine.rows.os}</th><td>{info.os}</td></tr>
-        <tr><th scope="row">{copy.machine.rows.started}</th><td>{stamp(info.started_at)}</td></tr>
-        <tr>
-          <th scope="row">{copy.machine.rows.uptime}</th>
-          <td>{duration(info.uptime_seconds)}</td>
-        </tr>
-        <tr><th scope="row">{copy.machine.rows.pid}</th><td>{info.pid}</td></tr>
-        {#if listener}
-          <tr>
-            <th scope="row">{copy.machine.rows.listening}</th>
-            <td>
-              {listener.listen_addr}:{listener.http_port}
-              {#if listener.https_port}
-                &middot; {listener.listen_addr}:{listener.https_port}
-              {/if}
-              &middot; {listener.management_bound_addr}:{listener.management_port}
-              &middot; {listener.grpc_port}
-            </td>
-          </tr>
-        {/if}
-        <tr>
-          <th scope="row">{copy.machine.rows.serialPorts}</th>
-          <td>
-            {#if ports.length === 0}
-              <span class="dim">{copy.machine.noSerialPorts}</span>
-            {:else}
-              <ul>
-                {#each ports as port (port.device)}
-                  <li>
-                    <code>{port.stable_device ?? port.device}</code>
-                    {#if port.description}
-                      — {port.description}
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </td>
-        </tr>
-      </tbody>
-    </Table>
-  {:else}
-    <p class="dim">{common.loading}</p>
-  {/if}
-  {#if failure}
-    <p class="error">{failure.summary}</p>
-  {/if}
-  <p class="blurb">{copy.machine.unavailable}</p>
-</Box>
+<PageHeader title={copy.machine.title} />
+
+{#if failure}
+  <div class="fail"><Notice tone="danger" role="alert" title={failure.summary} /></div>
+{/if}
+
+{#if info}
+  <dl class="facts">
+    <dt>{copy.machine.rows.version}</dt>
+    <dd>{info.version}</dd>
+    <dt>{copy.machine.rows.target}</dt>
+    <dd>{info.target}</dd>
+    <dt>{copy.machine.rows.hostname}</dt>
+    <dd>{info.hostname}</dd>
+    <dt>{copy.machine.rows.os}</dt>
+    <dd>{info.os}</dd>
+    <dt>{copy.machine.rows.started}</dt>
+    <dd>{stamp(info.started_at)}</dd>
+    <dt>{copy.machine.rows.uptime}</dt>
+    <dd>{duration(info.uptime_seconds)}</dd>
+    <dt>{copy.machine.rows.pid}</dt>
+    <dd>{info.pid}</dd>
+    {#if listener}
+      <dt>{copy.machine.rows.listening}</dt>
+      <dd>
+        <ul class="plain">
+          <li>
+            Website <code>{listener.listen_addr}:{listener.http_port}</code>{#if listener.https_port}
+              , <code>{listener.listen_addr}:{listener.https_port}</code>{/if}
+          </li>
+          <li>
+            Admin <code>{listener.management_bound_addr}:{listener.management_port}</code>
+          </li>
+          <li>Peers <code>{listener.grpc_port}</code></li>
+        </ul>
+      </dd>
+    {/if}
+    <dt>{copy.machine.rows.serialPorts}</dt>
+    <dd>
+      {#if ports.length === 0}
+        <span class="muted">{copy.machine.noSerialPorts}</span>
+      {:else}
+        <ul class="plain">
+          {#each ports as port (port.device)}
+            <li>
+              <code>{port.stable_device ?? port.device}</code>
+              {#if port.description}<span class="muted"> {port.description}</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </dd>
+  </dl>
+{:else if !failure}
+  <p class="loading muted"><Spinner /> {common.loading}</p>
+{/if}
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
+  .fail {
+    margin-bottom: var(--space-5);
+    max-width: var(--form-max);
   }
-
-  .blurb,
-  .dim {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
+  .facts {
+    max-width: 760px;
   }
-
-  ul {
+  .plain {
+    list-style: none;
     margin: 0;
-    padding-inline-start: 1.1rem;
+    padding: 0;
   }
-
-  .error {
-    color: var(--color-danger);
-    font-size: var(--text-sm);
+  .loading {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
   }
 </style>

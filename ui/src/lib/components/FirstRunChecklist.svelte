@@ -1,140 +1,125 @@
 <!--
-  §0.7's checklist: "the most important screen in the application", and a local component
-  because chonky has no step list (it is `Box` + `Icon check` + `Button` plus this).
-
-  A checklist rather than a modal wizard, because step 3's success criterion is "readings
-  are arriving", which can take minutes -- and a wizard that must be finished in one
-  sitting is the wrong shape for a step you have to wait for.
+  Getting started: a resumable checklist (not a wizard), because "readings are arriving"
+  can take minutes. Collapses to one line once the required steps are done.
 -->
 <script lang="ts">
-  import { Box, Icon } from '@chrissnell/chonky-ui';
-  import { auth, common } from '$lib/copy';
+  import { auth } from '$lib/copy';
   import type { Step } from '$lib/live/firstrun';
   import { complete, current } from '$lib/live/firstrun';
 
   interface Props {
     steps: Step[];
-    /** Set once the operator hides the finished line; the pages stay reachable. */
     dismissed?: boolean;
     ondismiss?: () => void;
   }
-
   let { steps: list, dismissed = false, ondismiss }: Props = $props();
 
   const done = $derived(complete(list));
-  // **"You are here" only while there is a here.** §0.7's first-run is over when steps 1-3
-  // are complete; the optional ones stay available and are "not nagged about". Pointing at
-  // one under a heading that says all done is the nagging, and it contradicts itself on
-  // the same screen.
   const here = $derived(done ? null : current(list));
+  const count = $derived(list.filter((s) => s.done).length);
 </script>
 
 {#if !(done && dismissed)}
-  <Box title={done ? auth.firstRun.collapsed : auth.firstRun.heading}>
-    {#if done}
-      <div class="finished">
-        <p>{auth.firstRun.doneWhen}</p>
-        {#if ondismiss}
-          <button class="btn btn-sm btn-ghost" type="button" onclick={ondismiss}>
-            {auth.firstRun.dismiss}
-          </button>
-        {/if}
-      </div>
-    {:else}
-      <p class="blurb">{auth.setup.blurb}</p>
-    {/if}
-
-    <ol>
-      {#each list as step, index (step.key)}
-        <li class:done={step.done} class:here={step === here}>
-          <span class="mark" aria-hidden="true">
+  <section class="checklist" aria-labelledby="gs-h">
+    <header>
+      <h2 id="gs-h">{done ? auth.firstRun.collapsed : auth.firstRun.heading}</h2>
+      <span class="dim">{count} of {list.length} done</span>
+      {#if done && ondismiss}
+        <button class="btn btn-quiet btn-sm" type="button" onclick={ondismiss}>{auth.firstRun.dismiss}</button>
+      {/if}
+    </header>
+    {#if !done}
+      <ol>
+        {#each list as step, index (step.key)}
+          <li class:done={step.done} class:here={step === here}>
+            <span class="n" aria-hidden="true">
+              {#if step.done}
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
+              {:else}{index + 1}{/if}
+            </span>
+            <a href={step.href}>{step.label}</a>
             {#if step.done}
-              <Icon name="check" size="sm" />
-            {:else}
-              {index + 1}.
+              <span class="visually-hidden">({auth.firstRun.done})</span>
+            {:else if step.optional}
+              <span class="tag">{auth.firstRun.optional}</span>
             {/if}
-          </span>
-          <a href={step.href}>{step.label}</a>
-          {#if step.done}
-            <span class="tag">{auth.firstRun.done}</span>
-          {:else if step.optional}
-            <span class="tag">{auth.firstRun.optional}</span>
-          {/if}
-          {#if step === here}
-            <span class="tag here-tag">&larr; {auth.firstRun.youAreHere}</span>
-          {/if}
-        </li>
-      {/each}
-    </ol>
-
-    {#if here?.optional}
-      <a class="btn btn-sm btn-ghost" href={here.href}>{common.skipForNow}</a>
+            {#if step === here}
+              <a class="btn btn-primary btn-sm go" href={step.href}>Start</a>
+            {/if}
+          </li>
+        {/each}
+      </ol>
     {/if}
-  </Box>
+  </section>
 {/if}
 
 <style>
-  .blurb,
-  .finished p {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
+  .checklist {
+    margin-bottom: var(--space-7);
   }
-
-  .finished {
+  header {
     display: flex;
-    justify-content: space-between;
     align-items: baseline;
-    gap: 1rem;
-    flex-wrap: wrap;
+    gap: var(--space-3);
+    min-height: 30px;
+    padding-bottom: var(--space-2);
+    border-bottom: 1px solid var(--rule-strong);
   }
-
-  .finished p {
-    flex: 1 1 24rem;
-    margin: 0;
+  h2 {
+    font-size: var(--text-sm);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
   }
-
+  header .btn {
+    margin-left: auto;
+  }
   ol {
     list-style: none;
     margin: 0;
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
   }
-
   li {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    font-size: var(--text-sm);
+    gap: var(--space-3);
+    min-height: 44px;
+    border-bottom: 1px solid var(--rule);
   }
-
-  .mark {
-    display: inline-flex;
-    width: 1.5rem;
-    justify-content: center;
-    color: var(--color-text-muted);
-  }
-
-  li.done .mark {
-    color: var(--color-success);
-  }
-
-  li.done a {
-    color: var(--color-text-muted);
-  }
-
-  li.here a {
+  .n {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1.5px solid var(--field-border);
+    font-size: 12px;
     font-weight: 700;
+    color: var(--ink-2);
+    flex: none;
   }
-
+  .done .n {
+    background: var(--ok);
+    border-color: var(--ok);
+    color: #fff;
+  }
+  .done a {
+    color: var(--ink-2);
+  }
+  .here .n {
+    border-color: var(--link);
+    color: var(--link);
+  }
+  .here > a:not(.btn) {
+    font-weight: 650;
+  }
   .tag {
-    font-size: var(--text-xs);
-    color: var(--color-text-muted);
+    font-size: var(--text-sm);
+    color: var(--ink-3);
   }
-
-  .here-tag {
-    color: var(--color-primary);
+  .go {
+    margin-left: auto;
   }
 </style>

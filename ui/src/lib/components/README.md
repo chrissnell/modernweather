@@ -1,12 +1,15 @@
-# The local components
+# App-level components
 
-**Seven, and §6.3 names all seven**: `AppShell`, `Field`, `CopyField`, `StatusBadge`,
-`ScheduleLine`, `CheckResult`, `FirstRunChecklist`. Each one is a composition of chonky
-primitives that exists because of a named gap in the toolkit, each gap is proposed
-upstream, and "any eighth needs a reason in the PR description".
+Built from the primitives in `../ui/`, each owning one product concept:
 
-This directory is therefore **exactly that inventory** and nothing else, so it stays
-auditable by listing it. Fragments shared between routes -- a form that two pages render,
-the reconciliation banner the shell hoists -- are not new component vocabulary and live in
-`../fragments/` instead. They introduce no look of their own: every control inside them is
-a chonky primitive or one of the seven.
+| Component | What it is |
+|---|---|
+| `AppShell` | sidebar in setup order with per-section state, connection indicator, theme menu, ⌘K page finder, phone drawer |
+| `StatusBadge` | a running thing's state as the server words it (`badge.label` / `badge.tone`) |
+| `ScheduleLine` | "Uploads every 10 minutes. Last run 2 min ago…" |
+| `CheckResult` | one diagnostic check as a row: what it checks, result, Run, details |
+| `CopyField` | a value to copy exactly, with a fallback for plain-http clipboard refusal |
+| `FirstRunChecklist` | the resumable getting-started list on Overview |
+
+Generic controls and layout pieces (buttons are classes in `app.css`; `Field`, `Switch`,
+`Dialog`, `Notice`, `Section`, `PageHeader`, `Status`…) live in `../ui/`.

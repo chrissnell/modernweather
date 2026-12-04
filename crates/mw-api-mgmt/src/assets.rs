@@ -144,7 +144,7 @@ fn content_type(path: &str) -> &'static str {
 
 /// What the management root answers on a build with no bundle.
 const NO_BUNDLE: &str = "The management interface was not built into this copy of \
-                         RemoteWeather. The API is working; the pages are not here.\n";
+                         ModernWeather. The API is working; the pages are not here.\n";
 
 /// Serve one path out of the bundle, with the SPA fallback (§6.4).
 /// Standard base64, for the one CSP hash below. Twelve lines against a new direct

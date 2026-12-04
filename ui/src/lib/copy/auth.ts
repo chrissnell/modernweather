@@ -2,19 +2,13 @@ import { field, type FieldCopy } from './types';
 
 export const auth = {
   setup: {
-    title: 'Welcome to RemoteWeather',
-    blurb: "Let's get your weather station online. This takes about 5 minutes.",
-    step1: 'Create your administrator account',
-    codeHeading: 'The Setup Code',
-    codeNote:
-      'RemoteWeather printed a one-time setup code to the console when it started. Paste it here. It works once.',
-    codeMissing:
-      "Can't find it? Run `modernweather reset-setup-token` on this machine to print a new one.",
+    title: 'Welcome to ModernWeather',
+    blurb: 'Create the administrator account to get started.',
     create: 'Create my account',
     creating: 'Creating…',
     claimed: {
-      heading: 'Already Set Up',
-      body: 'This machine already has an administrator account. Sign in instead.'
+      heading: 'Already set up',
+      body: 'This machine already has an administrator account.'
     }
   },
   signIn: {
@@ -29,7 +23,7 @@ export const auth = {
     sessionExpired: 'Your session expired. Sign in again to carry on.'
   },
   firstRun: {
-    heading: 'Getting Started',
+    heading: 'Getting started',
     collapsed: 'Getting started — all done',
     dismiss: 'Hide this',
     steps: {
@@ -49,20 +43,23 @@ export const auth = {
   fields: {
     setupCode: field({
       label: 'Setup code',
-      hint: 'The code RemoteWeather printed to the console when it started.',
-      more: 'It is printed to the console only and is never written to the log, so the only copy is the one you can see. Dashes and spaces are ignored and lower case is fine.'
+      hint: 'Printed to the console when ModernWeather started.',
+      more: "Dashes, spaces and lower case are fine. It works once. Can't find it? Run modernweather reset-setup-token on this machine to print a new one."
     }),
     username: field({
       label: 'Username',
-      hint: 'What you will sign in with. Anything you will remember.'
+      hint: 'What you will sign in with.'
     }),
     password: field({
       label: 'Password',
-      hint: 'At least 12 characters. A short phrase you can type beats a short jumble you cannot.'
+      hint: 'At least 12 characters. A phrase is easier to type than a jumble.'
     }),
     passwordAgain: field({
       label: 'Password again',
-      hint: 'Type it a second time, so a typo does not lock you out.'
-    })
+      hint: 'Type it again to catch typos.'
+    }),
+    // Sign-in shows no hints: the account already exists.
+    signInUsername: field({ label: 'Username', hint: '' }),
+    signInPassword: field({ label: 'Password', hint: '' })
   } satisfies Record<string, FieldCopy>
 };

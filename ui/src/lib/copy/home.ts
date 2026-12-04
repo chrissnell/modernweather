@@ -1,15 +1,17 @@
 export const home = {
-  title: 'Home',
-  blurb: 'What your weather station is doing right now.',
+  title: 'Overview',
+  getStarted: "Let's get your station online",
   attention: {
-    heading: 'Something Needs Attention',
-    because: (n: number) =>
-      n === 1 ? 'Because of this, 1 thing is waiting:' : `Because of this, ${n} things are waiting:`,
-    details: 'Details'
+    heading: (n: number) => (n === 1 ? 'One thing needs attention' : `${n} things need attention`),
+    cause: (name: string) => `${name} isn’t working`,
+    showError: 'Show the error',
+    because: 'Waiting because of this',
+    nothingWaiting: 'Nothing else is affected.',
+    details: 'Details',
+    fix: 'Open settings'
   },
   allWell: {
-    heading: 'Everything Is Running',
-    body: 'Nothing needs attention.'
+    heading: 'Everything is running'
   },
   counts: {
     running: 'Running',
@@ -26,7 +28,7 @@ export const home = {
     off: 'Not running'
   },
   stations: {
-    heading: 'Your Stations',
+    heading: 'Stations',
     noneYet: 'No stations yet.',
     addOne: 'Add a station',
     ago: (human: string) => `${human} ago`,

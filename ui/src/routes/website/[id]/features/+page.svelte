@@ -1,16 +1,15 @@
 <!--
-  §7.1's "Website — Extras": the radar map's registration, whose failure is a remote call's
-  failure and is shown inline rather than as a save error.
+  Website extras: the radar map's registration. Its failure is a remote call's failure, so it
+  is shown inline rather than as a save error.
 -->
 <script lang="ts">
-  import { Badge, Box, Button, Input, toast } from '@chrissnell/chonky-ui';
   import { page } from '$app/state';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import { common, website as copy } from '$lib/copy';
   import { stamp } from '$lib/format';
-  import Field from '$lib/components/Field.svelte';
   import { config } from '$lib/live/config.svelte';
   import { saves } from '$lib/live/save.svelte';
+  import { Field, Notice, Section, Status, toast } from '$lib/ui';
 
   const id = $derived(Number(page.params.id));
   const site = $derived(config.website(id));
@@ -36,7 +35,7 @@
       saves.accept(applied);
       await config.refresh();
       token = '';
-      toast('Registered.', 'success');
+      toast(copy.extras.registered, 'success');
     } catch (e) {
       failure = asFailure(e);
     } finally {
@@ -61,83 +60,59 @@
   }
 </script>
 
-<Box title={copy.extras.radarHeading}>
-  <p class="blurb">{copy.extras.radarBlurb}</p>
-
-  {#if site?.radar_enabled}
-    <p class="row">
-      <Badge variant="success">{common.on}</Badge>
-      {#if site.radar_registered_at}
-        <span class="dim">{copy.extras.registeredOn(stamp(site.radar_registered_at))}</span>
-      {/if}
-    </p>
-  {:else}
-    <p class="row">
-      <Badge variant="default">{common.off}</Badge>
-      <span class="dim">{copy.extras.notRegistered}</span>
-    </p>
-  {/if}
-
-  <Field
-    copy={{
-      label: 'Registration token',
-      hint: 'The token the radar provider issued for this website address.'
+<Section title={copy.extras.radarHeading}>
+  <form
+    class="form"
+    novalidate
+    onsubmit={(e) => {
+      e.preventDefault();
+      if (!busy && token) void register();
     }}
-    error={failure?.fields.get('token')}
   >
-    {#snippet children({ id: fid, describedBy, invalid })}
-      <Input
-        id={fid}
-        value={token}
-        oninput={(e) => (token = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        aria-invalid={invalid}
-        autocomplete="off"
-      />
-    {/snippet}
-  </Field>
+    <p class="muted">{copy.extras.radarBlurb}</p>
 
-  {#if failure}
-    <p class="error" role="alert">{copy.extras.registerFailed} {failure.summary}</p>
-  {/if}
-
-  <div class="actions">
-    <Button variant="primary" onclick={register} disabled={busy || !token}>
-      {site?.radar_enabled ? copy.extras.reregister : copy.extras.register}
-    </Button>
     {#if site?.radar_enabled}
-      <Button variant="default" onclick={turnOff} disabled={busy}>{copy.extras.turnOff}</Button>
+      <Status
+        tone="success"
+        label={common.on}
+        sentence={site.radar_registered_at
+          ? copy.extras.registeredOn(stamp(site.radar_registered_at))
+          : null}
+      />
+    {:else}
+      <Status tone="neutral" label={common.off} sentence={copy.extras.notRegistered} />
     {/if}
-  </div>
-</Box>
 
-<style>
-  .blurb,
-  .dim {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-    max-width: 70ch;
-  }
+    <Field copy={copy.fields.radarToken} error={failure?.fields.get('token')}>
+      {#snippet children({ id: fid, describedBy, invalid })}
+        <input
+          id={fid}
+          class="w-md"
+          type="text"
+          bind:value={token}
+          autocomplete="off"
+          spellcheck="false"
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
+        />
+      {/snippet}
+    </Field>
 
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    margin: 0 0 0.75rem;
-  }
+    {#if failure}
+      <Notice tone="danger" title={copy.extras.registerFailed} role="alert">
+        <p>{failure.summary}</p>
+      </Notice>
+    {/if}
 
-  .row .dim {
-    margin: 0;
-  }
-
-  .actions {
-    display: flex;
-    gap: 0.75rem;
-  }
-
-  .error {
-    color: var(--color-danger);
-    font-size: var(--text-sm);
-  }
-</style>
+    <div class="actions">
+      <button class="btn btn-primary" type="submit" disabled={busy || !token}>
+        {site?.radar_enabled ? copy.extras.reregister : copy.extras.register}
+      </button>
+      {#if site?.radar_enabled}
+        <button class="btn" type="button" onclick={turnOff} disabled={busy}>
+          {copy.extras.turnOff}
+        </button>
+      {/if}
+    </div>
+  </form>
+</Section>

@@ -24,13 +24,13 @@ export interface PageEntry {
 }
 
 export const inventory: readonly PageEntry[] = [
-  { route: '/', label: 'Home', href: '/' },
-  { route: '/stations', label: 'My weather stations', href: '/stations' },
+  { route: '/', label: 'Overview', href: '/' },
+  { route: '/stations', label: 'Stations', href: '/stations' },
   { route: '/stations/new', label: 'Add a station', href: '/stations/new' },
   { route: '/stations/[key]', label: 'Station — Settings' },
   { route: '/stations/[key]/status', label: 'Station — Status' },
   { route: '/stations/[key]/diagnostics', label: 'Station — Diagnostics' },
-  { route: '/share', label: 'Share my data', href: '/share' },
+  { route: '/share', label: 'Sharing', href: '/share' },
   {
     route: '/share/weather-underground',
     label: 'Weather Underground',
@@ -39,24 +39,24 @@ export const inventory: readonly PageEntry[] = [
   { route: '/share/pws-weather', label: 'PWS Weather', href: '/share/pws-weather' },
   { route: '/share/aprs', label: 'APRS / CWOP', href: '/share/aprs' },
   { route: '/share/forecasts', label: 'Forecasts & alerts', href: '/share/forecasts' },
-  { route: '/website', label: 'My website', href: '/website' },
+  { route: '/website', label: 'Website', href: '/website' },
   { route: '/website/[id]', label: 'Website — Settings' },
   { route: '/website/[id]/features', label: 'Website — Extras' },
   { route: '/website/[id]/certificate', label: 'Website — Security certificate' },
-  { route: '/data-storage', label: 'Data storage', href: '/data-storage' },
+  { route: '/data-storage', label: 'Storage', href: '/data-storage' },
   { route: '/data-storage/database', label: 'Weather database', href: '/data-storage/database' },
   {
     route: '/data-storage/send',
-    label: 'Send my readings to another RemoteWeather',
+    label: 'Send my readings to another ModernWeather',
     href: '/data-storage/send'
   },
   {
     route: '/data-storage/receive',
-    label: 'Receive readings from another RemoteWeather',
+    label: 'Receive readings from another ModernWeather',
     href: '/data-storage/receive'
   },
   { route: '/system', label: 'System', href: '/system' },
-  { route: '/system/activity', label: 'Activity', href: '/system/activity' },
+  { route: '/system/activity', label: 'Activity log', href: '/system/activity' },
   { route: '/system/diagnostics', label: 'Diagnostics', href: '/system/diagnostics' },
   { route: '/system/machine', label: 'This machine', href: '/system/machine' },
   { route: '/system/administrator', label: 'Administrator', href: '/system/administrator' },

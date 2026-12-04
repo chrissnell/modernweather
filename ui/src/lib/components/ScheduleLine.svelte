@@ -54,6 +54,6 @@
   }
 
   .dim {
-    color: var(--color-text-muted);
+    color: var(--ink-2);
   }
 </style>

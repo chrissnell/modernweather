@@ -10,38 +10,7 @@
  * `applied_generation` comparison.
  */
 
-/** chonky's `Badge` variants. §6.3 gap G3: there is no `pending`, so `info` carries it. */
-export type BadgeVariant = 'default' | 'success' | 'warning' | 'danger' | 'info';
-
-/**
- * §0.4's tone, as a chonky variant.
- *
- * `neutral` is chonky's `default`. Everything else is a straight name match, which is
- * deliberate: the server owns which state gets which tone, and a client-side remapping
- * would be a second opinion about the same question.
- */
-export function variantFor(tone: string): BadgeVariant {
-  switch (tone) {
-    case 'success':
-      return 'success';
-    case 'warning':
-      return 'warning';
-    case 'danger':
-      return 'danger';
-    case 'info':
-      return 'info';
-    default:
-      return 'default';
-  }
-}
-
-/**
- * Whether a badge gets a spinner beside it.
- *
- * §6.3 gap G3: `Starting` and `Stopping` have no honest colour in chonky's five variants
- * -- `info` reads as a notice rather than as work in progress -- so they are `info` plus a
- * spinner until a `pending` variant exists upstream.
- */
+/** Whether a state is work in progress, shown with a spinner instead of a mark. */
 export function spins(state: string): boolean {
   return state === 'starting' || state === 'stopping';
 }
@@ -54,12 +23,13 @@ export function needsAttention(state: string): boolean {
 export const statusCopy = {
   /** The live-connection indicator, §5.2. */
   stream: {
-    live: 'live',
-    reconnecting: (seconds: number) => `reconnecting (${seconds}s)`,
-    disconnected: 'disconnected',
+    live: 'Live',
+    connecting: 'Connecting…',
+    reconnecting: (seconds: number) => `Reconnecting in ${seconds}s`,
+    disconnected: 'Disconnected',
     retry: 'Retry',
     staleNote: (when: string) => `last updated ${when}`,
-    restarted: 'RemoteWeather restarted. Reconnected.'
+    restarted: 'ModernWeather restarted. Reconnected.'
   },
   /** §0.4's freshness sentences, which are rendered apart from state on purpose. */
   freshness: {

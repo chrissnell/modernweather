@@ -13,7 +13,7 @@
 -->
 <script lang="ts">
   import '../app.css';
-  import { Box, Spinner } from '@chrissnell/chonky-ui';
+  import { Notice, Spinner } from '$lib/ui';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import AppShell from '$lib/components/AppShell.svelte';
@@ -90,15 +90,17 @@
 
 {#if !ready}
   <div class="boot">
-    <Spinner size={20} />
+    <Spinner size={18} />
     <span>{common.loading}</span>
   </div>
 {:else if session.error}
-  <div class="boot">
-    <Box title={common.offline}>
-      <p>{common.offlineHint}</p>
-      <p class="detail">{session.error.summary}</p>
-    </Box>
+  <div class="plain">
+    <div class="offline">
+      <Notice tone="danger" role="alert" title={common.offline}>
+        <p>{common.offlineHint}</p>
+        <p class="dim">{session.error.summary}</p>
+      </Notice>
+    </div>
   </div>
 {:else if !guarded}
   <div class="plain">
@@ -113,7 +115,7 @@
   </AppShell>
 {:else}
   <div class="boot">
-    <Spinner size={20} />
+    <Spinner size={18} />
     <span>{auth.signIn.sessionExpired}</span>
   </div>
 {/if}
@@ -123,22 +125,20 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 0.75rem;
+    gap: var(--space-3);
     min-height: 60vh;
-    color: var(--color-text-muted);
-    padding: 1rem;
+    color: var(--ink-2);
+    padding: var(--space-4);
   }
-
   .plain {
-    display: flex;
-    align-items: center;
-    justify-content: center;
     min-height: 100vh;
-    padding: 1rem;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 12vh var(--space-4) var(--space-7);
+    background: var(--bg-side);
   }
-
-  .detail {
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
+  .offline {
+    width: min(560px, 100%);
   }
 </style>

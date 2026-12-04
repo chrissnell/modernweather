@@ -1,21 +1,18 @@
 <!--
-  §7.1's "Website — Settings". The hostname is the field `plan()` can reject with
-  `RouteConflict { scope, pattern, a, b }` (W3 §6.2), and §7.2 says that error lands **on
-  the field**: "Another website already uses weather.example.com." That is only possible
-  because `plan()` is pure and runs before anything stops, so the preview behind Save is
-  the same call that will do the work.
+  Website settings. A hostname another site already uses is rejected by the preview
+  (RouteConflict), and that error lands on the hostname field.
 -->
 <script lang="ts">
-  import { AlertDialog, Badge, Box, Button, Checkbox, Input, Select, Toggle, toast } from '@chrissnell/chonky-ui';
+  import FailureNotice from '$lib/components/FailureNotice.svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { untrack } from 'svelte';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
   import { common, website as copy } from '$lib/copy';
-  import Field from '$lib/components/Field.svelte';
   import { config } from '$lib/live/config.svelte';
   import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
+  import { Dialog, Field, Notice, Section, Switch, toast } from '$lib/ui';
 
   const id = $derived(Number(page.params.id));
   const site = $derived(config.website(id));
@@ -44,8 +41,8 @@
     if (!config.value) void config.load();
   });
 
-  // Seeded when the configuration arrives and again after a save, and not in between:
-  // a form that re-reads itself mid-edit throws away what the operator typed.
+  // Seeded when the configuration arrives and again after a save, not in between:
+  // re-reading mid-edit would throw away what was typed.
   $effect(() => {
     const current = site;
     const stamp = `${id}:${config.generation}`;
@@ -77,11 +74,6 @@
       }
     })();
   });
-
-  const stationOptions = $derived([
-    { value: '', label: common.none },
-    ...config.stations.map((s) => ({ value: s.key, label: s.name }))
-  ]);
 
   function build(): Schemas['WebsiteInput'] {
     return {
@@ -149,222 +141,226 @@
   const err = (p: string) => failure?.fields.get(p);
 </script>
 
+{#snippet stationSelect(fid: string, describedBy: string, value: string, set: (v: string) => void)}
+  <select
+    id={fid}
+    class="w-md"
+    onchange={(e) => set(e.currentTarget.value)}
+    aria-describedby={describedBy}
+  >
+    <option value="" selected={value === ''}>{common.none}</option>
+    {#each config.stations as s (s.key)}
+      <option value={s.key} selected={s.key === value}>{s.name}</option>
+    {/each}
+  </select>
+{/snippet}
+
 {#if site}
-  <Box title={copy.settings.sections.identity}>
-    <Field copy={copy.fields.name} required error={err('name')}>
-      {#snippet children({ id: fid, describedBy, invalid })}
-        <Input
-          id={fid}
-          value={name}
-          oninput={(e) => (name = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-          aria-invalid={invalid}
-        />
-      {/snippet}
-    </Field>
-    <Field copy={copy.fields.hostname} error={err('hostname')}>
-      {#snippet children({ id: fid, describedBy, invalid })}
-        <Input
-          id={fid}
-          value={hostname}
-          oninput={(e) => (hostname = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-          aria-invalid={invalid}
-        />
-      {/snippet}
-    </Field>
-    <Field copy={copy.fields.isDefaultTls}>
-      {#snippet children({ id: fid, describedBy })}
-        <Toggle
-          id={fid}
-          checked={isDefaultTls}
-          aria-describedby={describedBy}
-          onCheckedChange={(n) => (isDefaultTls = n)}
-        />
-      {/snippet}
-    </Field>
-  </Box>
-
-  <Box title={copy.settings.sections.content}>
-    <Field copy={copy.fields.pageTitle} error={err('page_title')}>
-      {#snippet children({ id: fid, describedBy })}
-        <Input
-          id={fid}
-          value={pageTitle}
-          oninput={(e) => (pageTitle = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-        />
-      {/snippet}
-    </Field>
-    <Field copy={copy.fields.aboutHtml} error={err('about_station_html')}>
-      {#snippet children({ id: fid, describedBy })}
-        <textarea
-          id={fid}
-          class="area"
-          rows="6"
-          value={aboutHtml}
-          oninput={(e) => (aboutHtml = (e.currentTarget as HTMLTextAreaElement).value)}
-          aria-describedby={describedBy}
-        ></textarea>
-      {/snippet}
-    </Field>
-    <Field copy={copy.fields.primaryStation} error={err('primary_station_key')}>
-      {#snippet children({ id: fid, describedBy })}
-        <Select
-          id={fid}
-          aria-describedby={describedBy}
-          value={primaryStation}
-          onValueChange={(v) => (primaryStation = v)}
-          options={stationOptions}
-        />
-      {/snippet}
-    </Field>
-  </Box>
-
-  <Box title={copy.settings.sections.features}>
-    <Field copy={copy.fields.snowEnabled}>
-      {#snippet children({ id: fid, describedBy })}
-        <Checkbox
-          id={fid}
-          checked={snowEnabled}
-          aria-describedby={describedBy}
-          onCheckedChange={(n) => (snowEnabled = n === true)}
-        />
-      {/snippet}
-    </Field>
-    {#if snowEnabled}
-      <Field copy={copy.fields.snowStation} error={err('snow_station_key')}>
-        {#snippet children({ id: fid, describedBy })}
-          <Select
-            id={fid}
-            aria-describedby={describedBy}
-            value={snowStation}
-            onValueChange={(v) => (snowStation = v)}
-            options={stationOptions}
-          />
-        {/snippet}
-      </Field>
-    {/if}
-    <Field copy={copy.fields.airQualityEnabled}>
-      {#snippet children({ id: fid, describedBy })}
-        <Checkbox
-          id={fid}
-          checked={airEnabled}
-          aria-describedby={describedBy}
-          onCheckedChange={(n) => (airEnabled = n === true)}
-        />
-      {/snippet}
-    </Field>
-    {#if airEnabled}
-      <Field copy={copy.fields.airQualityStation} error={err('air_quality_station_key')}>
-        {#snippet children({ id: fid, describedBy })}
-          <Select
-            id={fid}
-            aria-describedby={describedBy}
-            value={airStation}
-            onValueChange={(v) => (airStation = v)}
-            options={stationOptions}
-          />
-        {/snippet}
-      </Field>
-    {/if}
-    <Field copy={copy.fields.isPortal}>
-      {#snippet children({ id: fid, describedBy })}
-        <Checkbox
-          id={fid}
-          checked={isPortal}
-          aria-describedby={describedBy}
-          onCheckedChange={(n) => (isPortal = n === true)}
-        />
-      {/snippet}
-    </Field>
-  </Box>
-
-  <Box title={copy.settings.sections.app}>
-    <Field copy={copy.fields.appleAppId} error={err('apple_app_id')}>
-      {#snippet children({ id: fid, describedBy })}
-        <Input
-          id={fid}
-          value={appleAppId}
-          oninput={(e) => (appleAppId = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-        />
-      {/snippet}
-    </Field>
-  </Box>
-
-  {#if failure}
-    <p class="error" role="alert">{failure.summary}</p>
-  {/if}
-
-  {#if preview}
-    <Box>
-      <p class="preview">{preview}</p>
-      <div class="actions">
-        <Button variant="default" onclick={() => (preview = null)}>{common.cancel}</Button>
-        <Button variant="primary" onclick={save} disabled={busy}>
-          {busy ? common.saving : common.save}
-        </Button>
+  <form
+    class="settings"
+    novalidate
+    onsubmit={(e) => {
+      e.preventDefault();
+      if (!busy) void propose();
+    }}
+  >
+    <Section title={copy.settings.sections.identity}>
+      <div class="form">
+        <Field copy={copy.fields.name} required error={err('name')}>
+          {#snippet children({ id: fid, describedBy, invalid })}
+            <input
+              id={fid}
+              class="w-md"
+              type="text"
+              bind:value={name}
+              aria-describedby={describedBy}
+              aria-invalid={invalid}
+            />
+          {/snippet}
+        </Field>
+        <Field copy={copy.fields.hostname} error={err('hostname')}>
+          {#snippet children({ id: fid, describedBy, invalid })}
+            <input
+              id={fid}
+              class="w-md"
+              type="text"
+              bind:value={hostname}
+              placeholder="weather.example.com"
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby={describedBy}
+              aria-invalid={invalid}
+            />
+          {/snippet}
+        </Field>
+        <Field copy={copy.fields.isDefaultTls}>
+          {#snippet children({ id: fid, describedBy })}
+            <Switch
+              id={fid}
+              {describedBy}
+              checked={isDefaultTls}
+              onchange={(n) => (isDefaultTls = n)}
+            />
+          {/snippet}
+        </Field>
       </div>
-    </Box>
-  {:else}
-    <div class="actions">
-      <Button variant="primary" onclick={propose} disabled={busy}>{common.save}</Button>
-    </div>
-  {/if}
+    </Section>
 
-  <Box>
-    <AlertDialog.Root bind:open={confirmDelete}>
-      <AlertDialog.Trigger>
-        <Badge variant="danger">{common.remove}</Badge>
-      </AlertDialog.Trigger>
-      <AlertDialog.Content>
-        <AlertDialog.Title>{copy.settings.deleteTitle}</AlertDialog.Title>
-        <AlertDialog.Description>{copy.settings.deleteBody}</AlertDialog.Description>
-        {#if deletionConsequence}
-          <p class="preview">{deletionConsequence}</p>
+    <Section title={copy.settings.sections.content}>
+      <div class="form">
+        <Field copy={copy.fields.pageTitle} error={err('page_title')}>
+          {#snippet children({ id: fid, describedBy, invalid })}
+            <input
+              id={fid}
+              type="text"
+              bind:value={pageTitle}
+              aria-describedby={describedBy}
+              aria-invalid={invalid}
+            />
+          {/snippet}
+        </Field>
+        <Field copy={copy.fields.aboutHtml} error={err('about_station_html')}>
+          {#snippet children({ id: fid, describedBy, invalid })}
+            <textarea
+              id={fid}
+              class="code"
+              rows="6"
+              bind:value={aboutHtml}
+              aria-describedby={describedBy}
+              aria-invalid={invalid}
+            ></textarea>
+          {/snippet}
+        </Field>
+        <Field copy={copy.fields.primaryStation} error={err('primary_station_key')}>
+          {#snippet children({ id: fid, describedBy })}
+            {@render stationSelect(fid, describedBy, primaryStation, (v) => (primaryStation = v))}
+          {/snippet}
+        </Field>
+      </div>
+    </Section>
+
+    <Section title={copy.settings.sections.features}>
+      <div class="form">
+        <Field copy={copy.fields.snowEnabled}>
+          {#snippet children({ id: fid, describedBy })}
+            <Switch id={fid} {describedBy} checked={snowEnabled} onchange={(n) => (snowEnabled = n)} />
+          {/snippet}
+        </Field>
+        {#if snowEnabled}
+          <Field copy={copy.fields.snowStation} error={err('snow_station_key')}>
+            {#snippet children({ id: fid, describedBy })}
+              {@render stationSelect(fid, describedBy, snowStation, (v) => (snowStation = v))}
+            {/snippet}
+          </Field>
         {/if}
-        <AlertDialog.Cancel>{common.cancel}</AlertDialog.Cancel>
-        <Button variant="danger" onclick={remove}>{copy.settings.deleteConfirm}</Button>
-      </AlertDialog.Content>
-    </AlertDialog.Root>
-  </Box>
+        <Field copy={copy.fields.airQualityEnabled}>
+          {#snippet children({ id: fid, describedBy })}
+            <Switch id={fid} {describedBy} checked={airEnabled} onchange={(n) => (airEnabled = n)} />
+          {/snippet}
+        </Field>
+        {#if airEnabled}
+          <Field copy={copy.fields.airQualityStation} error={err('air_quality_station_key')}>
+            {#snippet children({ id: fid, describedBy })}
+              {@render stationSelect(fid, describedBy, airStation, (v) => (airStation = v))}
+            {/snippet}
+          </Field>
+        {/if}
+        <Field copy={copy.fields.isPortal}>
+          {#snippet children({ id: fid, describedBy })}
+            <Switch id={fid} {describedBy} checked={isPortal} onchange={(n) => (isPortal = n)} />
+          {/snippet}
+        </Field>
+      </div>
+    </Section>
+
+    <Section title={copy.settings.sections.app}>
+      <div class="form">
+        <Field copy={copy.fields.appleAppId} error={err('apple_app_id')}>
+          {#snippet children({ id: fid, describedBy, invalid })}
+            <input
+              id={fid}
+              class="w-md"
+              type="text"
+              bind:value={appleAppId}
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby={describedBy}
+              aria-invalid={invalid}
+            />
+          {/snippet}
+        </Field>
+      </div>
+    </Section>
+
+    <div class="form end">
+      {#if failure}
+        <FailureNotice {failure} shown={["about_station_html", "air_quality_station_key", "apple_app_id", "hostname", "name", "page_title", "primary_station_key", "snow_station_key"]} />
+      {/if}
+
+      {#if preview}
+        <Notice tone="neutral" title={preview}>
+          {#snippet actions()}
+            <button class="btn btn-primary" type="button" onclick={save} disabled={busy}>
+              {busy ? common.saving : common.save}
+            </button>
+            <button class="btn" type="button" onclick={() => (preview = null)}>{common.cancel}</button>
+          {/snippet}
+        </Notice>
+      {:else}
+        <div class="actions">
+          <button class="btn btn-primary" type="submit" disabled={busy}>{common.save}</button>
+        </div>
+      {/if}
+    </div>
+  </form>
+
+  <div class="danger">
+  <Section title={copy.settings.sections.danger}>
+    <div class="remove">
+      <p class="muted">{copy.settings.deleteBody}</p>
+      <button class="btn" type="button" onclick={() => (confirmDelete = true)}>
+        {copy.settings.deleteButton}
+      </button>
+    </div>
+  </Section>
+  </div>
+
+  <Dialog role="alertdialog" bind:open={confirmDelete} title={copy.settings.deleteTitle}>
+    <p>{copy.settings.deleteBody}</p>
+    {#if deletionConsequence}
+      <p class="muted consequence">{deletionConsequence}</p>
+    {/if}
+    {#snippet actions()}
+      <button class="btn" type="button" onclick={() => (confirmDelete = false)}>{common.cancel}</button>
+      <button class="btn btn-danger" type="button" onclick={remove}>{copy.settings.deleteConfirm}</button>
+    {/snippet}
+  </Dialog>
 {:else if config.loading}
   <p class="dim">{common.loading}</p>
 {:else}
-  <p class="dim">There is no website with that number.</p>
+  <p class="dim">{copy.settings.notFound}</p>
 {/if}
 
 <style>
-  .area {
-    width: 100%;
+  .danger {
+    margin-top: var(--space-7);
+  }
+  .code {
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    background: var(--color-surface-raised);
-    color: var(--color-text);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius);
-    padding: 0.4rem 0.5rem;
   }
-
-  .preview {
-    margin: 0 0 0.75rem;
-    font-size: var(--text-sm);
+  .end {
+    margin-top: var(--space-6);
   }
-
-  .actions {
+  .remove {
     display: flex;
-    gap: 0.75rem;
-    margin-block: 1rem;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    flex-wrap: wrap;
+    max-width: var(--form-max);
   }
-
-  .dim {
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-  }
-
-  .error {
-    color: var(--color-danger);
-    font-size: var(--text-sm);
+  .consequence {
+    margin-top: var(--space-2);
   }
 </style>

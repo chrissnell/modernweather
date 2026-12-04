@@ -1,9 +1,9 @@
 <!--
-  §7.1's "Station — Settings". The save is §2.4's full sequence: preview on the button,
-  commit, then the shell's banner reports the reconciliation.
+  Station settings. Save previews first (what it will restart), then commits; the shell's
+  banner reports whether it took.
 -->
 <script lang="ts">
-  import { AlertDialog, Badge, Box, Button, toast } from '@chrissnell/chonky-ui';
+  import { tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
@@ -12,6 +12,7 @@
   import { config } from '$lib/live/config.svelte';
   import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
   import StationForm from '$lib/fragments/StationForm.svelte';
+  import { Dialog, Notice, Section, toast } from '$lib/ui';
 
   const key = $derived(page.params.key ?? '');
   const station = $derived(config.station(key));
@@ -21,14 +22,11 @@
   let pending = $state<Schemas['StationInput'] | null>(null);
   let preview = $state<string | null>(null);
   let previewing = $state(false);
+  let previewEl = $state<HTMLElement | null>(null);
   let confirmDelete = $state(false);
   let deletionConsequence = $state<string | null>(null);
 
-  /**
-   * §8.7: the consequences of a deletion come from the **same** `plan()` dry run the save
-   * preview uses -- A-M7-1-1's whole point -- so "this also stops your website" is a fact
-   * rather than a warning somebody remembered to write.
-   */
+  // A deletion's consequences come from the same `plan()` dry run as the save preview.
   $effect(() => {
     if (!confirmDelete) return;
     void (async () => {
@@ -42,10 +40,7 @@
     })();
   });
 
-  /**
-   * §2.4 ①: the preview runs `plan()` against the proposed configuration and names
-   * exactly what the save will restart, before the operator agrees to it.
-   */
+  /** Runs `plan()` on the proposed configuration and names what the save will restart. */
   async function propose(input: Schemas['StationInput']) {
     pending = input;
     previewing = true;
@@ -55,10 +50,11 @@
       preview = previewSentence(
         await previewChange({ change: 'put_station', key, station: input })
       );
+      await tick();
+      previewEl?.scrollIntoView({ block: 'nearest' });
     } catch (e) {
       const f = asFailure(e);
-      // A 422 from the preview is a validation failure and belongs on the fields; it is
-      // not a reason to hide the Save button, because the operator may be mid-edit.
+      // A 422 belongs on the fields; it is not a reason to hide Save mid-edit.
       failure = f;
       if (f.status !== 422) preview = null;
     } finally {
@@ -108,103 +104,110 @@
 
 {#if station}
   <!--
-    Keyed on the station. SvelteKit reuses this component when only the route parameter
-    changes, and `StationForm` seeds its fields once from `untrack` -- so navigating from
-    one station to another left every field holding the previous station's values under
-    the new one's heading, and saving wrote them to it. The key is what forces the seed.
+    Keyed on the station: SvelteKit reuses this component across stations and the form seeds
+    once, so without the key it would show (and save) the previous station's values.
   -->
   {#key station.key}
-    <StationForm {station} busy={busy || previewing} {failure} onsubmit={propose} />
+    <StationForm
+      {station}
+      busy={busy || previewing}
+      {failure}
+      onsubmit={propose}
+      confirm={preview && pending ? confirmSave : undefined}
+    />
   {/key}
 
-  {#if preview && pending}
-    <!-- §2.4 ①: the consequence, then the confirmation. -->
-    <Box>
-      <p class="preview">{preview}</p>
-      <div class="actions">
-        <Button
-          variant="default"
-          onclick={() => {
-            pending = null;
-            preview = null;
-          }}
-        >
-          {common.cancel}
-        </Button>
-        <Button variant="primary" onclick={save} disabled={busy}>
-          {busy ? common.saving : common.save}
-        </Button>
+  {#snippet confirmSave()}
+    <div class="preview" bind:this={previewEl}>
+      <Notice tone="neutral" title={preview} role="status">
+        {#snippet actions()}
+          <button type="button" class="btn btn-primary" onclick={save} disabled={busy}>
+            {busy ? common.saving : common.save}
+          </button>
+          <button
+            type="button"
+            class="btn"
+            onclick={() => {
+              pending = null;
+              preview = null;
+            }}
+          >
+            {common.cancel}
+          </button>
+        {/snippet}
+      </Notice>
+    </div>
+  {/snippet}
+
+  <div class="after">
+    <Section title={copy.settings.sections.sharing}>
+      {#if sharedWith.length === 0}
+        <p class="muted">{copy.settings.sharedWithNone}</p>
+      {:else}
+        <ul class="shared">
+          {#each sharedWith as d (d.service)}
+            <li><a href={d.href}>{d.label}</a></li>
+          {/each}
+        </ul>
+      {/if}
+    </Section>
+
+    <Section title={copy.settings.sections.remove}>
+      <div class="remove">
+        <button type="button" class="btn" onclick={() => (confirmDelete = true)}>
+          {copy.settings.removeButton}
+        </button>
+        <span class="dim">{copy.settings.removeHint}</span>
       </div>
-    </Box>
-  {/if}
+    </Section>
+  </div>
 
-  <Box title={copy.settings.sections.sharing}>
-    {#if sharedWith.length === 0}
-      <p class="dim">{copy.settings.sharedWithNone}</p>
-    {:else}
-      <ul class="shared">
-        {#each sharedWith as d (d.service)}
-          <li><a href={d.href}>{d.label}</a></li>
-        {/each}
-      </ul>
+  <Dialog role="alertdialog" bind:open={confirmDelete} title={copy.settings.deleteTitle}>
+    <p>{copy.settings.deleteBody}</p>
+    {#if deletionConsequence}
+      <p class="consequence">{deletionConsequence}</p>
     {/if}
-  </Box>
-
-  <Box>
-    <AlertDialog.Root bind:open={confirmDelete}>
-      <AlertDialog.Trigger>
-        <Badge variant="danger">{common.remove}</Badge>
-      </AlertDialog.Trigger>
-      <AlertDialog.Content>
-        <AlertDialog.Title>{copy.settings.deleteTitle}</AlertDialog.Title>
-        <AlertDialog.Description>{copy.settings.deleteBody}</AlertDialog.Description>
-        {#if deletionConsequence}
-          <!-- §8.7: a deletion that breaks something else says so first. The sentence
-               comes from the same `plan()` dry run the save preview uses. -->
-          <p class="consequence">{deletionConsequence}</p>
-        {/if}
-        <AlertDialog.Cancel>{common.cancel}</AlertDialog.Cancel>
-        <!--
-          The handler is on a `Button` rather than on `AlertDialog.Action`: the sub-component
-          spreads its rest props at runtime but declares only `class` and `children`, so an
-          `onclick` on it is a type error (gap **G14**). The dialog's `open` is bound here,
-          which is what lets a plain control close it.
-        -->
-        <Button variant="danger" onclick={remove}>{copy.settings.deleteConfirm}</Button>
-      </AlertDialog.Content>
-    </AlertDialog.Root>
-  </Box>
+    {#snippet actions()}
+      <button type="button" class="btn" onclick={() => (confirmDelete = false)}>
+        {common.cancel}
+      </button>
+      <button type="button" class="btn btn-danger" onclick={remove}>
+        {copy.settings.deleteConfirm}
+      </button>
+    {/snippet}
+  </Dialog>
 {:else if config.loading}
-  <p class="dim">{common.loading}</p>
+  <p class="muted">{common.loading}</p>
 {:else}
-  <p class="dim">There is no station by that name.</p>
+  <p class="muted">{copy.settings.notFound}</p>
 {/if}
-
 
 <style>
   .preview {
-    margin: 0 0 0.75rem;
-    font-size: var(--text-sm);
+    max-width: var(--form-max);
+    margin-top: var(--space-5);
+    scroll-margin-bottom: var(--space-5);
   }
-
-  .actions {
-    display: flex;
-    gap: 0.75rem;
+  .after {
+    max-width: var(--form-max);
+    margin-top: var(--space-8);
   }
-
-  .dim {
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-  }
-
-  .consequence {
-    margin: 0.5rem 0;
-    font-size: var(--text-sm);
-  }
-
   .shared {
     margin: 0;
-    padding-inline-start: 1.2rem;
-    font-size: var(--text-sm);
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  .remove {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+  }
+  .consequence {
+    margin-top: var(--space-2);
+    color: var(--ink-2);
   }
 </style>

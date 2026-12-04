@@ -1,24 +1,16 @@
 <!--
-  Weather Underground and PWS Weather. §7.1 describes the second as "Same shape" in as
-  many words, and the shape is: one account credential, a per-station identifier, an
-  interval, and the status of the thing that does the uploading.
-
-  §7.2's last rule is the one this page exists to honour: **a connectivity failure is not
-  a validation failure.** Saving a station ID the service rejects is a legitimate save --
-  the service may be down, or the ID may not be registered yet -- so the save succeeds,
-  the component moves to a failed state, and the status panel says what the service
-  answered. Conflating the two is how a UI ends up refusing to let an operator fix a
-  configuration while the thing it configures is down.
+  Weather Underground and PWS Weather: one account credential, a station ID per station, an
+  interval. A connectivity failure is not a validation failure: an ID the service rejects
+  still saves, and the state at the top says what the service answered.
 -->
 <script lang="ts">
-  import { Badge, Box, Button, Input, Table, Toggle, toast } from '@chrissnell/chonky-ui';
+  import FailureNotice from '$lib/components/FailureNotice.svelte';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
   import { common, share as copy } from '$lib/copy';
-  import { stamp } from '$lib/format';
-  import Field from '$lib/components/Field.svelte';
+  import { Field, PageHeader, Section, Status, Switch, Notice, toast } from '$lib/ui';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
-  import ScheduleLine from '$lib/components/ScheduleLine.svelte';
+  import ServiceState from '../../routes/share/ServiceState.svelte';
   import { config } from '$lib/live/config.svelte';
   import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
   import { stream } from '$lib/sse/stream.svelte';
@@ -66,9 +58,10 @@
     loadedFor = `${service}:${config.generation}`;
   });
 
-  const component = $derived(
-    stream.components.find((c) => c.id.startsWith(`${shortId(service)}:`))
+  const parts = $derived(
+    stream.components.filter((c) => c.id.startsWith(`${shortId(service)}:`))
   );
+  const component = $derived(parts[0]);
 
   /** The component id prefix for this service, as `mw-api-mgmt`'s vocabulary assigns it. */
   function shortId(name: string): string {
@@ -79,7 +72,7 @@
     const n = Number(interval);
     if (!interval || !Number.isFinite(n)) return undefined;
     return n < minimumIntervalSeconds
-      ? `This service asks for no more than one upload every ${minimumIntervalSeconds} seconds. It may refuse this.`
+      ? copy.upload.intervalWarning(minimumIntervalSeconds)
       : undefined;
   });
 
@@ -98,7 +91,8 @@
     };
   }
 
-  async function propose() {
+  async function propose(e?: SubmitEvent) {
+    e?.preventDefault();
     failure = null;
     preview = null;
     try {
@@ -134,180 +128,145 @@
   const err = (path: string) => failure?.fields.get(path);
 </script>
 
-<h1>{title}</h1>
-<p class="blurb">{blurb}</p>
+<svelte:head><title>{title} · ModernWeather</title></svelte:head>
 
-<Box title={copy.upload.statusSection}>
-  {#if component}
-    <StatusBadge
-      badge={component.badge}
-      state={component.state}
-      sentence={component.sentence}
-    />
-    <ScheduleLine schedule={component.schedule} now={stream.now} />
-    {#if component.last_error}
-      <p class="label">{copy.upload.lastError}</p>
-      <pre>{component.last_error}</pre>
+<PageHeader {title} description={blurb} back={{ href: '/share', label: copy.upload.back }}>
+  {#snippet status()}
+    {#if component}
+      <StatusBadge badge={component.badge} state={component.state} sentence={component.sentence} />
+    {:else}
+      <Status tone="neutral" label={common.off} />
     {/if}
-    {#if component.schedule.last_run}
-      <p class="dim">{copy.upload.lastUpload}: {stamp(component.schedule.last_run)}</p>
-    {/if}
-  {:else}
-    <Badge variant="default">{common.off}</Badge>
-    <p class="dim">Nothing is uploading to this service yet.</p>
-  {/if}
-  <p class="dim">{copy.upload.rejectedNote}</p>
-</Box>
+  {/snippet}
+</PageHeader>
 
-<Box title={copy.upload.globalSection}>
-  <Field copy={copy.fields.enabled}>
-    {#snippet children({ id, describedBy })}
-      <Toggle
-        id={id}
-        checked={enabled}
-        aria-describedby={describedBy}
-        onCheckedChange={(next) => (enabled = next)}
-      />
-    {/snippet}
-  </Field>
+<ServiceState {parts} errorNote={copy.upload.rejectedNote} />
 
-  <Field
-    copy={copy.fields.apiKey}
-    note={view?.api_key.is_set ? 'A password is stored. Leave empty to keep it.' : undefined}
-    error={err('api_key')}
-  >
-    {#snippet children({ id, describedBy, invalid })}
-      <Input
-        {id}
-        type="password"
-        value={apiKey}
-        oninput={(e) => (apiKey = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        aria-invalid={invalid}
-        autocomplete="off"
-      />
-    {/snippet}
-  </Field>
+<form class="form" onsubmit={propose} novalidate>
+  <Section title={copy.upload.globalSection}>
+    <div class="fields">
+      <Field copy={copy.fields.enabled}>
+        {#snippet children({ id, describedBy })}
+          <Switch {id} {describedBy} checked={enabled} onchange={(next) => (enabled = next)} />
+        {/snippet}
+      </Field>
 
-  <Field copy={copy.fields.interval} error={err('interval_seconds') ?? intervalWarning}>
-    {#snippet children({ id, describedBy, invalid })}
-      <Input
-        {id}
-        type="number"
-        value={interval}
-        oninput={(e) => (interval = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        aria-invalid={invalid}
-      />
-    {/snippet}
-  </Field>
+      <Field
+        copy={copy.fields.apiKey}
+        note={view?.api_key.is_set ? copy.upload.passwordStored : undefined}
+        error={err('api_key')}
+      >
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            class="w-md"
+            type="password"
+            bind:value={apiKey}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+            autocomplete="off"
+          />
+        {/snippet}
+      </Field>
 
-  <Field copy={copy.fields.apiEndpoint} error={err('api_endpoint')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        value={apiEndpoint}
-        oninput={(e) => (apiEndpoint = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-      />
-    {/snippet}
-  </Field>
-</Box>
+      <Field
+        copy={copy.fields.interval}
+        error={err('interval_seconds') ?? intervalWarning}
+      >
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            class="w-xs"
+            type="number"
+            min="1"
+            value={interval}
+            oninput={(e) => (interval = e.currentTarget.value)}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
 
-<Box title={copy.upload.perStationSection}>
-  {#if config.stations.length === 0}
-    <p class="dim">{copy.upload.noStations}</p>
-  {:else}
-    <Table>
-      <thead>
-        <tr><th>Station</th><th>{copy.fields.stationId.label}</th></tr>
-      </thead>
-      <tbody>
-        {#each config.stations as station (station.key)}
-          <tr>
-            <td>{station.name}</td>
-            <td>
-              <Input
-                value={pairings[station.key] ?? ''}
-                aria-label={`${copy.fields.stationId.label} for ${station.name}`}
-                oninput={(e) =>
-                  (pairings = {
-                    ...pairings,
-                    [station.key]: (e.currentTarget as HTMLInputElement).value
-                  })}
-              />
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </Table>
-    <p class="dim">{copy.fields.stationId.hint}</p>
-  {/if}
-</Box>
-
-{#if failure}
-  <p class="error" role="alert">{failure.summary}</p>
-{/if}
-
-{#if preview}
-  <Box>
-    <p class="preview">{preview}</p>
-    <div class="actions">
-      <Button variant="default" onclick={() => (preview = null)}>{common.cancel}</Button>
-      <Button variant="primary" onclick={save} disabled={busy}>
-        {busy ? common.saving : common.save}
-      </Button>
+      <Field copy={copy.fields.apiEndpoint} error={err('api_endpoint')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            type="url"
+            bind:value={apiEndpoint}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
     </div>
-  </Box>
-{:else}
-  <div class="actions">
-    <Button variant="primary" onclick={propose} disabled={busy}>{common.save}</Button>
-  </div>
-{/if}
+  </Section>
+
+  <Section title={copy.upload.perStationSection}>
+    {#if config.stations.length === 0}
+      <p class="muted">{copy.upload.noStations} <a href="/stations/new">{copy.upload.addStation}</a></p>
+    {:else}
+      <p class="muted hint">{copy.fields.stationId.hint}</p>
+      <div class="scroll">
+        <table class="table">
+          <thead>
+            <tr><th>{copy.upload.stationColumn}</th><th>{copy.fields.stationId.label}</th></tr>
+          </thead>
+          <tbody>
+            {#each config.stations as station (station.key)}
+              <tr>
+                <td class="name">{station.name}</td>
+                <td>
+                  <input
+                    class="w-sm"
+                    value={pairings[station.key] ?? ''}
+                    aria-label={copy.upload.stationIdFor(station.name)}
+                    oninput={(e) =>
+                      (pairings = { ...pairings, [station.key]: e.currentTarget.value })}
+                  />
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  </Section>
+
+  {#if failure}
+    <FailureNotice {failure} shown={["api_endpoint", "api_key", "interval_seconds"]} />
+  {/if}
+
+  {#if preview}
+    <Notice tone="neutral" role="status">
+      {preview}
+      {#snippet actions()}
+        <div class="actions">
+          <button type="button" class="btn btn-primary" onclick={save} disabled={busy}>
+            {busy ? common.saving : common.save}
+          </button>
+          <button type="button" class="btn" onclick={() => (preview = null)}>{common.cancel}</button>
+        </div>
+      {/snippet}
+    </Notice>
+  {:else}
+    <div class="actions">
+      <button type="submit" class="btn btn-primary" disabled={busy}>{common.save}</button>
+    </div>
+  {/if}
+</form>
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
-  }
-
-  .blurb,
-  .dim {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-    max-width: 75ch;
-  }
-
-  .label {
-    margin: 0.5rem 0 0.15rem;
-    font-size: var(--text-xs);
-    color: var(--color-text-muted);
-  }
-
-  pre {
-    margin: 0;
-    padding: 0.5rem;
-    overflow-x: auto;
-    font-size: var(--text-xs);
-    background: var(--color-surface-raised);
-    border: 1px solid var(--color-border-subtle);
-    border-radius: var(--radius);
-  }
-
-  .preview {
-    margin: 0 0 0.75rem;
-    font-size: var(--text-sm);
-  }
-
-  .actions {
+  .fields {
     display: flex;
-    gap: 0.75rem;
-    margin-block-start: 1rem;
+    flex-direction: column;
+    gap: var(--space-5);
   }
-
-  .error {
-    color: var(--color-danger);
+  .hint {
     font-size: var(--text-sm);
+    margin-bottom: var(--space-3);
+  }
+  .name {
+    font-weight: 550;
+    vertical-align: middle;
   }
 </style>

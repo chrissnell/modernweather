@@ -32,15 +32,11 @@ test('a second browser is listed, is revocable, and is turned away', async ({
   await other.getByLabel('Username').fill(ADMIN.username);
   await other.getByLabel('Password', { exact: true }).fill(ADMIN.password);
   await other.getByRole('button', { name: 'Sign in' }).click();
-  await expect(other.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible();
+  await expect(other.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
 
   // It is listed, and exactly one row is marked as the one being looked at.
   await page.reload();
-  // By text rather than by role: chonky's `Box` renders its `title` as a styled `div`, so
-  // a page built from boxes has no heading outline at all. Reported upstream as gap G15;
-  // every page in this application has an `<h1>` of its own, which is what keeps the
-  // outline from being empty in the meantime.
-  await expect(page.getByText('Where You Are Signed In')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Where you are signed in' })).toBeVisible();
   await expect(rows).toHaveCount(before + 1);
   await expect(page.getByText('This browser')).toHaveCount(1);
 

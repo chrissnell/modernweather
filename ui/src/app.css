@@ -1,234 +1,495 @@
-/* chonky's tokens first, then its component styles, then this application's few rules. */
-@import '@chrissnell/chonky-ui/tokens';
-@import '@chrissnell/chonky-ui/css';
+/* ModernWeather console: tokens and element defaults. Components add only what is theirs. */
 
-/* W5 §6.3 gap G9: the toolkit names the family and ships no font. Two weights, woff2
-   only, Latin subset -- src/lib/fonts/README.md has the whole argument. Relative urls so
-   Vite hashes them into /assets/ with the rest of the bundle. */
 @font-face {
-  font-family: 'Inconsolata';
+  font-family: 'Public Sans';
   font-style: normal;
+  font-weight: 100 900;
   font-display: swap;
-  font-weight: 400;
-  src: url('./lib/fonts/inconsolata-latin-400-normal.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Inconsolata';
-  font-style: normal;
-  font-display: swap;
-  font-weight: 700;
-  src: url('./lib/fonts/inconsolata-latin-700-normal.woff2') format('woff2');
+  src: url('./lib/fonts/public-sans-latin.woff2') format('woff2');
 }
 
-/* The toolkit's scale tops out at 0.9rem for body text and drops to 0.72rem for hints,
-   which is small for a console read at arm's length. These are plain custom properties,
-   so raising them here lifts every chonky component at once rather than forking any of
-   them. The small end moves most: a hint nobody can read is not a hint.
-
-   The colours below are chonky's, carried here until the fix ships. chrissnell/chonky#4
-   makes all of them upstream and adds a check that keeps them that way; delete these
-   three blocks and bump the dependency once it is released. Values are identical to
-   that PR's, so nothing shifts when they come from the package instead.
-
-   chonky's --color-primary is #ffaa00, which is 1.80:1 on --color-surface -- under half
-   of what WCAG asks of body text, and it is the colour every link on every page is
-   painted in. The light theme gets the same hue dark enough to read, with
-   --color-primary-fg flipped to white so the pair still works where primary is a fill.
-   The dark theme keeps #ffaa00, which has ~9.9:1 against #111 and was never the
-   problem. */
 :root {
-  --text-xs: 0.9rem;
-  --text-sm: 1rem;
-  --text-base: 1.0625rem;
-  --text-lg: 1.2rem;
-  --text-xl: 1.5rem;
-  --text-2xl: 1.9rem;
+  color-scheme: light;
 
-  --color-primary: #8a5500; /* 5.85:1 on the panel; #ffaa00 was 1.80:1 */
-  --color-primary-hover: #6b4200;
-  --color-primary-fg: #fff; /* 6.21:1 on the fill above */
-  --color-primary-muted: rgba(138, 85, 0, 0.1);
-  --color-warning: #8a5500;
-  --color-warning-fg: #fff;
-  --color-warning-muted: rgba(138, 85, 0, 0.12);
-  --color-text-dim: #717171; /* 4.60:1; #999 was 2.68:1, and #767676 only 4.28:1 */
-}
+  --font: 'Public Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
-/* Both of chonky's dark selectors, because the block above lands on :root and would
-   otherwise follow the page into the dark theme and paint every link dark brown on
-   near-black. The greys, green and red here were failing on their own account. */
-[data-theme='dark'] {
-  --color-primary: #ffaa00;
-  --color-primary-hover: #ffbb33;
-  --color-primary-fg: #000;
-  --color-primary-muted: rgba(255, 170, 0, 0.12);
-  --color-warning: #ffaa00;
-  --color-warning-fg: #000;
-  --color-warning-muted: rgba(255, 170, 0, 0.15);
-  --color-text-muted: #8a8a8a; /* 5.47:1; #555 was 2.53:1 */
-  --color-text-dim: #808080; /* 4.78:1; #444 was 1.94:1, and #6f6f6f only 3.8:1 */
-  --color-accent: #34a334; /* 5.79:1; #2a8a2a was 4.29:1 */
-  --color-danger: #ef4444; /* 5.02:1; #d60202 was 3.48:1 */
-  --color-danger-hover: #f87171;
-  --color-success: #34a334;
-  /* A fill light enough to read on #111 is too light to carry white text. */
-  --color-danger-fg: #0a0a0a;
-  --color-info-fg: #0a0a0a;
+  /* Three text sizes and a title. Rank otherwise comes from weight and colour. */
+  --text-sm: 0.8125rem; /* 13 */
+  --text-md: 0.9375rem; /* 15 */
+  --text-lg: 1.125rem; /* 18 */
+  --text-title: 1.625rem; /* 26 */
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  --radius: 6px;
+  --control-h: 36px;
+  --sidebar-w: 240px;
+  --content-max: 1200px;
+  --form-max: 640px;
+
+  --bg: #ffffff;
+  --bg-side: #f4f5f7;
+  --bg-sunk: #f7f8fa;
+  --bg-hover: #eceef2;
+  --ink: #111418;
+  --ink-2: #4e5662;
+  --ink-3: #6b7380;
+  --rule: #dde1e6;
+  --rule-strong: #111418;
+  --field-border: #b9c0c9;
+
+  --accent: #1d5c3a;
+  --accent-hover: #16482d;
+  --accent-ink: #ffffff;
+  --accent-soft: #e7f2ec;
+  /* Text links and focus rings; separate from the button fill so dark mode can differ. */
+  --link: #1d5c3a;
+
+  --ok: #1a8a43;
+  --wait: #64748b;
+  --warn: #e0a200;
+  --warn-ink: #8a5f00;
+  --bad: #d92d20;
+  --off: #9aa1ab;
+
+  --bad-soft: #fdeeed;
+  --warn-soft: #fdf6dc;
+  --wait-soft: #f1f3f6;
+  --ok-soft: #e9f6ee;
+
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--link);
+  --overlay-shadow: 0 12px 32px rgba(17, 20, 24, 0.18), 0 2px 6px rgba(17, 20, 24, 0.08);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --color-primary: #ffaa00;
-    --color-primary-hover: #ffbb33;
-    --color-primary-fg: #000;
-    --color-primary-muted: rgba(255, 170, 0, 0.12);
-    --color-warning: #ffaa00;
-    --color-warning-fg: #000;
-    --color-warning-muted: rgba(255, 170, 0, 0.15);
-    --color-text-muted: #8a8a8a; /* 5.47:1; #555 was 2.53:1 */
-    --color-text-dim: #808080; /* 4.78:1; #444 was 1.94:1, and #6f6f6f only 3.8:1 */
-    --color-accent: #34a334; /* 5.79:1; #2a8a2a was 4.29:1 */
-    --color-danger: #ef4444; /* 5.02:1; #d60202 was 3.48:1 */
-    --color-danger-hover: #f87171;
-    --color-success: #34a334;
-    /* A fill light enough to read on #111 is too light to carry white text. */
-    --color-danger-fg: #0a0a0a;
-    --color-info-fg: #0a0a0a;
+    color-scheme: dark;
+    --bg: #14171b;
+    --bg-side: #1b1f24;
+    --bg-sunk: #191c21;
+    --bg-hover: #252a31;
+    --ink: #e8ebef;
+    --ink-2: #b1b8c2;
+    --ink-3: #8f97a3;
+    --rule: #2c323a;
+    --rule-strong: #c9ced6;
+    --field-border: #48505b;
+    --accent: #2e7d52;
+    --accent-hover: #36905f;
+    --accent-ink: #ffffff;
+    --accent-soft: #1a2c22;
+    --link: #a8c8b5;
+    --ok: #4cc77a;
+    --wait: #9aa6b8;
+    --warn: #f2c14b;
+    --warn-ink: #f2c14b;
+    --bad: #ff6b61;
+    --off: #8a929d;
+    --bad-soft: #3a1d1b;
+    --warn-soft: #342a12;
+    --wait-soft: #252a31;
+    --ok-soft: #16301f;
+    --overlay-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
   }
 }
-
-html,
-body {
-  margin: 0;
-  padding: 0;
-  background: var(--color-bg);
-  color: var(--color-text);
-  font-family: var(--font-mono);
-  font-size: var(--text-base);
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #14171b;
+  --bg-side: #1b1f24;
+  --bg-sunk: #191c21;
+  --bg-hover: #252a31;
+  --ink: #e8ebef;
+  --ink-2: #b1b8c2;
+  --ink-3: #8f97a3;
+  --rule: #2c323a;
+  --rule-strong: #c9ced6;
+  --field-border: #48505b;
+  --accent: #2e7d52;
+  --accent-hover: #36905f;
+  --accent-ink: #ffffff;
+  --accent-soft: #1a2c22;
+  --link: #a8c8b5;
+  --ok: #4cc77a;
+  --wait: #9aa6b8;
+  --warn: #f2c14b;
+  --warn-ink: #f2c14b;
+  --bad: #ff6b61;
+  --off: #8a929d;
+  --bad-soft: #3a1d1b;
+  --warn-soft: #342a12;
+  --wait-soft: #252a31;
+  --ok-soft: #16301f;
+  --overlay-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
-/* A Box stacks its children with no gap of its own, so a status badge and the sentence
-   explaining it end up flush against each other. Give every Box a vertical rhythm.
-   Adjacent margins collapse, so anything that already spaces itself is left alone, and
-   inline badges sitting side by side are excluded.
-
-   The second selector carries the `.box` ancestor it does not strictly need: the page
-   components each scope a `.dim { margin: 0 0 0.75rem }` rule of their own, and without
-   the extra class this would tie with them on specificity and lose. */
-.box:not(.box--titled) > * + *:not(.badge),
-.box .box-body > * + *:not(.badge) {
-  margin-block-start: 0.75rem;
+html {
+  -webkit-text-size-adjust: 100%;
 }
 
-/* A page title, its one-line summary and the first panel under them were running
-   together. chonky gives .box a bottom margin and no top one; adding a top margin here
-   separates the header from the first panel, and collapses against the existing bottom
-   margin between two stacked panels rather than doubling it. */
-.box {
-  margin-block-start: 1.5rem;
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
 }
 
-/* The three rules below are chonky's, carried here until the fix ships.
-   chrissnell/chonky#3 adds all of them upstream; delete this block and bump the
-   dependency once it is released.
-
-   1. td.actions was right-aligned and th.actions was not, so an action column's header
-      and its cells sat at opposite ends of the same column.
-   2. Spacing two buttons in a cell by making it `display: flex` discards that alignment,
-      and then a row with one button and a row with two stop lining up with each other.
-      Providing the gap means the cell can stay inline and keep its alignment.
-   3. A control inside a table cell should not carry the stacked-form bottom margin; in a
-      row it only pushes the control off the baseline of whatever sits beside it. */
-th.actions {
-  text-align: right;
+::selection {
+  background: var(--accent-soft);
+  color: var(--ink);
 }
 
-td.actions > * + * {
-  margin-inline-start: 0.4rem;
+h1,
+h2,
+h3,
+p {
+  margin: 0;
 }
 
-td :is(input, select, textarea) {
-  margin-bottom: 0;
+h1 {
+  font-size: var(--text-title);
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
 }
 
-/* A control and the button that acts on it, on one line and actually aligned: `input`
-   and `select` carry `margin-bottom: 1rem` for stacked forms and `.btn` does not, which
-   leaves the button half a rem high against the control it belongs to. */
-.control-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+h2 {
+  font-size: var(--text-lg);
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: -0.005em;
 }
 
-.control-row > :is(input, select, textarea, .btn, button) {
-  margin-bottom: 0;
+h3 {
+  font-size: var(--text-md);
+  font-weight: 650;
 }
 
-.control-row > :is(input, select, textarea) {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-/* Rows need a little more height now that the text in them is larger. */
-th {
-  padding-block: 0.4rem;
-}
-
-td {
-  padding-block: 0.55rem;
-}
-
-/* The toolkit strips the underline from every link, which leaves colour as the only cue
-   that a station name in a table is the way into that station. Put it back for content
-   links; the sidebar and anything styled as a button opt out. */
 a {
-  color: var(--color-primary);
+  color: var(--link);
+  text-decoration: none;
+  text-underline-offset: 3px;
+}
+a:hover {
   text-decoration: underline;
-  text-underline-offset: 0.2em;
 }
 
-nav a,
-a.btn,
-a[role='button'],
-a[data-no-underline] {
+code,
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+  border-radius: var(--radius);
+}
+
+.muted {
+  color: var(--ink-2);
+}
+.dim {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.visually-hidden,
+.mw-visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- Buttons: <button class="btn"> or <a class="btn"> ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--control-h);
+  padding: 0 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--field-border);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background 150ms var(--ease),
+    border-color 150ms var(--ease);
+}
+.btn:hover {
+  background: var(--bg-hover);
   text-decoration: none;
 }
-
-/* §7.4: every control is at least a 44px touch target, because checking a station from
-   the garden on a phone is the real case. */
-@media (pointer: coarse) {
-  button,
-  a[role='button'],
-  input,
-  select {
-    min-height: 44px;
-  }
+.btn:disabled,
+.btn[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.btn-primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.btn-danger {
+  background: var(--bad);
+  border-color: var(--bad);
+  color: #fff;
+}
+.btn-danger:hover {
+  filter: brightness(0.92);
+  background: var(--bad);
+}
+.btn-quiet,
+.btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--link);
+  padding: 0 8px;
+}
+.btn-quiet:hover,
+.btn-ghost:hover {
+  background: var(--accent-soft);
+}
+.btn-sm {
+  height: 30px;
+  padding: 0 10px;
+  font-size: var(--text-sm);
 }
 
-/* §7.4: prefers-reduced-motion stops the Backoff countdown's and the live Dot's
-   animation. The countdown still counts; it just does not pulse. */
+/* ---------- Form controls ---------- */
+input[type='text'],
+input[type='password'],
+input[type='number'],
+input[type='email'],
+input[type='url'],
+input[type='search'],
+input:not([type]),
+select,
+textarea {
+  font: inherit;
+  font-size: var(--text-md);
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  height: var(--control-h);
+  padding: 0 10px;
+  width: 100%;
+  transition: border-color 150ms var(--ease);
+}
+textarea {
+  height: auto;
+  min-height: 96px;
+  padding: 8px 10px;
+  line-height: 1.5;
+  resize: vertical;
+}
+select {
+  appearance: none;
+  padding-right: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7380' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+input:hover,
+select:hover,
+textarea:hover {
+  border-color: var(--ink-3);
+}
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  border-color: var(--link);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-radius: var(--radius);
+}
+input[aria-invalid='true'],
+select[aria-invalid='true'],
+textarea[aria-invalid='true'] {
+  border-color: var(--bad);
+}
+input:disabled,
+select:disabled,
+textarea:disabled {
+  background: var(--bg-sunk);
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--ink-3);
+}
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+/* Default widths: text fields get a readable measure, numbers stay short, fields side by
+   side fill their column. Zero-specificity so the width classes below always win. */
+:where(.form) :where(input:not([type='checkbox']):not([type='radio']), select) {
+  max-width: 28rem;
+}
+:where(.form) :where(textarea),
+:where(.form .form-row) :where(input:not([type='checkbox']):not([type='radio']), select) {
+  max-width: 100%;
+}
+:where(input[type='number'], input[inputmode='numeric'], input[inputmode='decimal']) {
+  max-width: 11rem;
+}
+
+/* Width hints so a port is not 1000px wide. */
+.w-xs {
+  max-width: 7rem;
+}
+.w-sm {
+  max-width: 12rem;
+}
+.w-md {
+  max-width: 22rem;
+}
+
+/* ---------- Tables ---------- */
+/* A table that may not fit a phone scrolls sideways inside this, not the page. Positioned
+   so a visually hidden label inside cannot widen the page. */
+.scroll {
+  position: relative;
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-md);
+}
+.table th {
+  text-align: left;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+  padding: 0 var(--space-4) var(--space-2) 0;
+  border-bottom: 1px solid var(--rule);
+  white-space: nowrap;
+}
+.table td {
+  padding: var(--space-3) var(--space-4) var(--space-3) 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+}
+.table th:last-child,
+.table td:last-child {
+  padding-right: 0;
+}
+.table .num {
+  text-align: right;
+}
+.table .end {
+  text-align: right;
+  white-space: nowrap;
+}
+.table .sub {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+.table a.rowlink {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* Key/value lists: label column + value column, aligned. */
+.facts {
+  display: grid;
+  grid-template-columns: minmax(9rem, max-content) 1fr;
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+}
+.facts dt {
+  color: var(--ink-2);
+}
+.facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Form layout: stacked fields with a fixed measure, actions after. */
+.form {
+  max-width: var(--form-max);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: var(--space-4);
+}
+.actions {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  flex-wrap: wrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.001ms !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
   }
 }
 
-.mw-visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
+@media (max-width: 720px) {
+  :root {
+    --control-h: 44px;
+  }
+  .facts {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .facts dd {
+    margin-bottom: var(--space-3);
+  }
 }

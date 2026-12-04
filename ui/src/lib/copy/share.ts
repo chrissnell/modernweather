@@ -1,9 +1,8 @@
 import { field, type FieldCopy } from './types';
 
 /**
- * §0.2: the four destinations, named by what they are to the operator. "APRS / CWOP"
- * keeps its own words on purpose (§0.3) -- a person configuring it has a callsign and a
- * passcode, and "share with amateur radio" as a service name would be worse.
+ * The destinations, named by what they are to the operator. "APRS / CWOP" keeps its own
+ * words: a person configuring it has a callsign and a passcode.
  */
 export interface DestinationCopy {
   /** The `service` value the API uses. */
@@ -36,49 +35,79 @@ export const destinations: readonly DestinationCopy[] = [
 
 export const share = {
   index: {
-    title: 'Data Sharing',
-    blurb: 'Where your readings go, besides your own website.',
+    title: 'Sharing',
+    blurb: 'Where your readings go besides your own website.',
     columns: {
-      destination: 'Where',
-      station: 'Which station',
+      destination: 'Service',
+      station: 'Station',
       enabled: 'On',
-      status: 'Status',
+      status: 'State',
       lastSent: 'Last sent'
     },
-    empty: {
-      heading: 'Not Sharing with Anyone Yet',
-      body: 'Pick a service below to start sending your readings to it.'
-    },
-    forecastsLabel: 'Forecasts & Alerts',
+    setUp: 'Set up',
+    toggleLabel: (service: string) => `Send to ${service}`,
+    forecastsLabel: 'Forecasts & alerts',
+    forecastsSummary: 'Show forecasts and weather alerts on your website.',
+    notSetUpHeading: 'Not set up yet',
     forecastsHref: '/share/forecasts'
   },
+  /** Shown at the top of a page whose service is held up by something else. */
+  waiting: {
+    title: (what: string) => `Waiting for ${what}`,
+    body: 'This starts on its own once that is fixed. You can still change the settings.',
+    open: 'Go there'
+  },
   upload: {
+    back: 'Sharing',
     globalSection: 'Account',
-    perStationSection: 'Which Stations to Send',
-    statusSection: 'How It Is Going',
-    lastUpload: 'Last upload',
+    perStationSection: 'Stations',
     lastError: 'Last error',
-    noStations: 'No stations are being sent to this service.',
+    addStation: 'Add a station',
+    passwordStored: 'A password is stored. Leave empty to keep it.',
+    noStations: 'No stations yet.',
+    stationColumn: 'Station',
+    stationIdFor: (station: string) => `Station ID for ${station}`,
+    intervalWarning: (seconds: number) =>
+      `This service asks for no more than one upload every ${seconds} seconds. It may refuse this.`,
     rejectedNote:
-      "A rejected upload is not a bad setting here — the service may be down, or the station ID may not be registered with them yet. The status above says what they answered."
+      "A rejected upload isn't always a bad setting: the service may be down, or the station ID not registered yet."
+  },
+  aprs: {
+    beaconSection: 'Beacon',
+    transportSection: 'Send over',
+    passcodeStored: 'A passcode is stored. Leave empty to keep it.',
+    intervalWarning: 'APRS asks for no more than one beacon every 300 seconds.',
+    noCallsigns: 'No station has a callsign yet. Set one on the station’s settings page.',
+    stationsLink: 'Stations',
+    choosePort: 'Choose a port',
+    beaconIt: 'Beacon',
+    beaconFor: (station: string) => `Beacon ${station}`,
+    transports: [
+      { value: 'aprs-is', label: 'APRS-IS', hint: 'Over the internet.' },
+      { value: 'kiss-serial', label: 'TNC by cable', hint: 'A radio TNC on a serial port.' },
+      { value: 'kiss-tcp', label: 'TNC on the network', hint: 'A radio TNC reached by host:port.' }
+    ]
   },
   forecasts: {
-    title: 'Forecasts & Alerts',
-    blurb: 'A forecast for your website, fetched from a weather data provider.',
-    vendorNote: 'Supplied by Aeris Weather. An account with them is needed.',
-    lastForecast: 'Forecast',
-    lastAlert: 'Alerts',
-    credentialTestNote:
-      'Saving is not a credentials check. If the account details are wrong the fetch fails and says so here, which is what you want when the provider is simply down.'
+    title: 'Forecasts & alerts',
+    blurb: 'A forecast for your website, from Aeris Weather.',
+    secretStored: 'A secret is stored. Leave empty to keep it.',
+    stationsSection: 'Stations',
+    stationsHint: 'A forecast uses the coordinates on the station’s settings page.',
+    noStations: 'No stations yet.'
   },
   fields: {
     enabled: field({
       label: 'Send my readings',
       hint: 'Turn off to stop sending without losing the settings.'
     }),
+    fetchEnabled: field({
+      label: 'Fetch forecasts',
+      hint: 'Turn off to stop fetching without losing the settings.'
+    }),
     stationId: field({
       label: 'Station ID',
-      hint: 'The ID the weather service issued for this station.'
+      hint: 'The ID the weather service issued for each station. Leave empty to not send it.'
     }),
     apiKey: field({
       label: 'Password',
@@ -86,11 +115,15 @@ export const share = {
     }),
     apiEndpoint: field({
       label: 'Upload address',
-      hint: "Leave empty unless the service has told you to send somewhere else."
+      hint: 'Leave empty unless the service gave you a different address.'
     }),
     interval: field({
       label: 'Upload interval',
-      hint: 'How often to send a reading. Weather Underground asks for no more than one every 60 seconds.'
+      hint: 'Seconds between uploads.'
+    }),
+    beaconInterval: field({
+      label: 'Beacon interval',
+      hint: 'Seconds between beacons. APRS asks for 300 or more.'
     }),
     callsign: field({
       label: 'Callsign',
@@ -98,19 +131,20 @@ export const share = {
     }),
     passcode: field({
       label: 'Passcode',
-      hint: "The numeric passcode for your callsign. If you don't have one, your station can still receive but not transmit."
+      hint: 'The numeric APRS-IS passcode for your callsign.',
+      more: "If you don't have one, your station can still receive but not transmit."
     }),
     symbolTable: field({
       label: 'Symbol table',
-      hint: "Which APRS symbol set to use. '/' is the primary table."
+      hint: "'/' is the primary table."
     }),
     symbolCode: field({
       label: 'Symbol',
-      hint: "The APRS symbol shown on the map. '_' is a weather station."
+      hint: "'_' is a weather station."
     }),
     comment: field({
       label: 'Comment',
-      hint: 'A short line sent with every beacon. Your website address is a good use for it.'
+      hint: 'A short line sent with each beacon, such as your website address.'
     }),
     aprsTransport: field({
       label: 'Send over',
@@ -118,39 +152,44 @@ export const share = {
     }),
     aprsServer: field({
       label: 'APRS-IS server',
-      hint: 'The APRS-IS server to connect to. Leave as it is unless you have a reason.'
+      hint: 'Leave as it is unless you have a reason to change it.'
     }),
     kissSerialDevice: field({
       label: 'TNC serial port',
-      hint: 'Which cable the TNC is plugged into.'
+      hint: 'The port the TNC is plugged into.'
     }),
     kissSerialBaud: field({
       label: 'Baud rate',
-      hint: 'How fast the TNC talks over the cable. Most KISS TNCs use 9600.'
+      hint: 'Most KISS TNCs use 9600.'
     }),
     kissTcpAddress: field({
       label: 'TNC network address',
-      hint: 'host:port of a TNC that is reached over the network rather than a cable.'
+      hint: 'host:port of the TNC.'
     }),
     kissPath: field({
       label: 'Digipeater path',
-      hint: 'Which digipeaters to route through. WIDE1-1 is the usual answer.'
+      hint: 'WIDE1-1 is the usual answer.'
     }),
     kissDestination: field({
       label: 'Destination',
-      hint: 'The AX.25 destination callsign for the beacon. APRS is the usual answer.'
+      hint: 'The AX.25 destination callsign. APRS is the usual answer.'
     }),
     clientId: field({
       label: 'Client ID',
-      hint: 'The client ID from your forecast provider account.'
+      hint: 'From your Aeris Weather account.',
+      more: 'Saving does not check the account details. If they are wrong, fetching fails and the state at the top of this page says so.'
     }),
     clientSecret: field({
       label: 'Client secret',
-      hint: 'The client secret from your forecast provider account.'
+      hint: 'From your Aeris Weather account.'
+    }),
+    forecastEndpoint: field({
+      label: 'Address',
+      hint: 'Leave empty unless Aeris Weather gave you a different address.'
     }),
     refreshInterval: field({
       label: 'Refresh interval',
-      hint: 'How often to fetch a new forecast. Hourly is plenty.'
+      hint: 'Seconds between fetches. Hourly (3600) is plenty.'
     })
   } satisfies Record<string, FieldCopy>
 };
