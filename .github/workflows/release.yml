@@ -272,25 +272,6 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  packages:
-    name: validate the Arch PKGBUILD
-    needs: config
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      # The AUR package is published by hand: pushing to the AUR needs the maintainer's
-      # SSH key, and keeping that out of CI is the same rule as everything else here.
-      # What CI can do is refuse to let the PKGBUILD fall out of step with the tag.
-      - name: Check pkgver against the release version
-        run: |
-          want='${{ needs.config.outputs.version }}'
-          got="$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)"
-          echo "PKGBUILD pkgver=$got, release version=$want"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "$got" != "$want" ]; then
-            echo "::error::packaging/arch/PKGBUILD says pkgver=$got but this release is $want"
-            exit 1
-          fi
-
   containers:
     name: container images
     needs: [config, build]
@@ -360,7 +341,7 @@ jobs:
 
   publish:
     name: GitHub Release
-    needs: [config, build, packages]
+    needs: [config, build]
     if: needs.config.outputs.publish_release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -401,7 +382,7 @@ jobs:
 
   summary:
     name: release summary
-    needs: [config, build, packages, containers, publish]
+    needs: [config, build, containers, publish]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -412,12 +393,11 @@ jobs:
             echo "| Stage | Result |"
             echo "|---|---|"
             echo "| build matrix | ${{ needs.build.result }} |"
-            echo "| Arch PKGBUILD check | ${{ needs.packages.result }} |"
             echo "| containers | ${{ needs.containers.result }} |"
             echo "| GitHub Release | ${{ needs.publish.result }} |"
           } >> "$GITHUB_STEP_SUMMARY"
           # A skipped publish is the configured default and not a failure; a failed one is.
-          for r in "${{ needs.build.result }}" "${{ needs.packages.result }}" \
+          for r in "${{ needs.build.result }}" \
                    "${{ needs.containers.result }}" "${{ needs.publish.result }}"; do
             case "$r" in success|skipped) ;; *) echo "::error::stage $r"; exit 1 ;; esac
           done

@@ -30,7 +30,7 @@ stronger than comparing union-view text. See §2 and the proposed amendment A-1 
 | `ci/spike/probe/` | the platform probe: the non-pure-Rust parts of the crate stack |
 | `ci/spike/armv6-cross-spike.sh` | builds the probe for a target and runs it under qemu |
 | `xtask/` | every gate and release step, runnable locally with the same command |
-| `packaging/` | systemd unit, sysusers, deb/rpm scriptlets, Arch PKGBUILD, Dockerfile |
+| `packaging/` | systemd unit, sysusers, deb/rpm scriptlets, Dockerfile |
 | `Cargo.toml`, `rust-toolchain.toml`, `rustfmt.toml` | the workspace the gate builds |
 
 The workspace contains one crate, `xtask`. **No application crate was created**, because
@@ -405,9 +405,9 @@ actually on a machine is answerable rather than inferred.
 | windows/amd64 | **dropped** | Owner decision, 2026-10-28. Decision 32 |
 | Docker image | multi-arch manifest over the four Linux platforms | **no QEMU** |
 | deb / rpm | `cargo-deb`, `cargo-generate-rpm` | plus systemd unit and sysusers |
-| Arch package | PKGBUILD in-tree, version-checked by CI, **published by hand** | `x86_64`, `aarch64`, `armv7h`, `armv6h` |
+| Arch package | **dropped** | Owner decision, 2026-12-04 |
 
-Nothing in the Go matrix is silently dropped. Two are consciously narrowed, with reasons:
+Nothing in the Go matrix is silently dropped. Some are consciously narrowed, with reasons:
 
 - **Windows amd64 is dropped**, by owner decision on 2026-10-28 in answer to what was OQ-3.
   It did cross-compile — that was measured, and the row is kept in the table above and in
@@ -421,10 +421,9 @@ Nothing in the Go matrix is silently dropped. Two are consciously narrowed, with
   the matrix in `ci/release.toml` is exactly what ships. If it comes back, give it a
   `windows-latest` job that at least runs `--version`, and prefer
   `x86_64-pc-windows-msvc` — the idiomatic Windows target — over the mingw cross build.
-- **The Arch package is published by hand**, because pushing to the AUR needs the
-  maintainer's SSH key and keeping that out of CI is the same rule as everything else here.
-  CI's contribution is to refuse to let `packaging/arch/PKGBUILD`'s `pkgver` fall out of
-  step with the tag.
+- **The Arch package is dropped**, by owner decision on 2026-12-04. It was published to the
+  AUR by hand, and its only CI presence was a check that blocked the GitHub Release whenever
+  the PKGBUILD's `pkgver` had not been bumped to the tag.
 
 ### Docker without QEMU
 
@@ -484,9 +483,6 @@ Two related choices:
 - **CI has no write access to the repository.** `permissions: contents: read` at the
   workflow level; the `publish` job raises it to `contents: write` only when it is enabled.
   This is also why the coverage floor is bumped by hand (§1).
-- **The AUR is published by hand.** Pushing there needs the maintainer's SSH key. What CI
-  does instead is refuse to let `packaging/arch/PKGBUILD`'s `pkgver` fall out of step with
-  the tag being released.
 - **Signing signs the checksum file, not each artefact.** The checksums cover the artefacts,
   so one keyless signature over that file is a complete chain and a verifier has one thing
   to check.
@@ -822,10 +818,8 @@ filename collision that §4 documents, which is the real defect sitting behind i
     Windows runner, so it would have shipped untested. The target block and the zip
     packaging branch are removed rather than left dormant, so `ci/release.toml` is exactly
     what ships.
-33. The Arch package covers `x86_64`, `aarch64`, `armv7h` and `armv6h`. Arch Linux ARM does
-    have an ARMv6 port — it is their Raspberry Pi 1/Zero target.
-34. The Arch package is published to the AUR by hand. CI only asserts the PKGBUILD's
-    `pkgver` matches the tag.
+33. The Arch package was dropped by owner decision on 2026-12-04.
+34. (Withdrawn with 33: the AUR was published by hand.)
 35. **Publishing is off until the owner sets `MW_PUBLISH_RELEASE`, `MW_PUBLISH_CONTAINERS`
     or `MW_SIGN_ARTIFACTS`.** Unset means off; a tag still builds and attaches the whole
     matrix to the workflow run.

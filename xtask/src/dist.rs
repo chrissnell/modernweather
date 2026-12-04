@@ -34,8 +34,6 @@ struct Target {
     deb_arch: String,
     #[serde(default)]
     rpm_arch: String,
-    #[serde(default)]
-    arch_arch: String,
 }
 
 fn load_config() -> Result<Config, String> {
@@ -69,8 +67,8 @@ pub fn targets(args: &[String]) -> Result<(), String> {
         .filter(|t| !linux_only || !t.docker_platform.is_empty())
         .map(|t| {
             format!(
-                r#"{{"triple":"{}","label":"{}","docker_platform":"{}","deb_arch":"{}","rpm_arch":"{}","arch_arch":"{}"}}"#,
-                t.triple, t.label, t.docker_platform, t.deb_arch, t.rpm_arch, t.arch_arch
+                r#"{{"triple":"{}","label":"{}","docker_platform":"{}","deb_arch":"{}","rpm_arch":"{}"}}"#,
+                t.triple, t.label, t.docker_platform, t.deb_arch, t.rpm_arch
             )
         })
         .collect();
