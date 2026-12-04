@@ -263,7 +263,7 @@ mod tests {
             "radar-config",
             "contract-radar-token",
             "6755874087",
-            "RemoteWeather 5.10.22",
+            "ModernWeather 5.10.22",
             "mw-config",
         ] {
             assert!(html.contains(needle), "{needle:?} is missing");

@@ -20,6 +20,12 @@
 //! the **recording**, so any *other* difference is a failure -- a tolerance would have made
 //! this test say nothing.
 //!
+//! # The rename, as a second patch
+//!
+//! The Go daemon was RemoteWeather; this one is ModernWeather. The weather page's footer and
+//! the support page name the product and link to its repository, so [`renamed`] rewrites
+//! both in the recording before comparing. Nothing else in either page may differ.
+//!
 //! §7.4 predicted a second delta, "a changed `src` attribute on the weather-app script tag",
 //! and it does not happen: `/js/weather-app.js` keeps its path because §7.2's mime table
 //! freezes that exact path's `Content-Type` and `contract/fixtures/asset-weather-app-js`
@@ -147,6 +153,13 @@ fn assert_same_bytes(what: &str, expected: &str, got: &str) {
     );
 }
 
+/// The recording with the product's name and repository changed from the Go daemon's.
+fn renamed(recorded: &str) -> String {
+    recorded
+        .replace("github.com/chrissnell/remoteweather", "github.com/chrissnell/modernweather")
+        .replace("RemoteWeather", "ModernWeather")
+}
+
 /// The headline done-criterion of implementation-plan.md M4-3.
 #[test]
 fn the_weather_page_is_byte_identical_to_the_recording_plus_one_block() {
@@ -155,7 +168,7 @@ fn the_weather_page_is_byte_identical_to_the_recording_plus_one_block() {
         recorded.contains(ANCHOR),
         "the recording must contain the anchor the block is inserted before"
     );
-    let expected = recorded.replacen(ANCHOR, &format!("{MW_CONFIG}{ANCHOR}"), 1);
+    let expected = renamed(&recorded.replacen(ANCHOR, &format!("{MW_CONFIG}{ANCHOR}"), 1));
     let rendered = page::weather_station(&suncrest(), CAPTURED_VERSION).expect("the page renders");
     assert_same_bytes("html-weather-station", &expected, &rendered);
 }
@@ -182,7 +195,7 @@ fn the_privacy_and_support_pages_are_byte_identical_to_their_recordings() {
     );
     assert_same_bytes(
         "html-support",
-        &recorded("html-support"),
+        &renamed(&recorded("html-support")),
         str::from_utf8(page::support()).expect("utf-8"),
     );
 }
