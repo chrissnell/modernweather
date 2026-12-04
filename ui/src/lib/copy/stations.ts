@@ -23,14 +23,14 @@ export interface StationKindCopy {
  * pairing, which is where §0.6 puts it.
  */
 export const stationKinds: readonly StationKindCopy[] = [
-  { kind: 'davis', label: 'Davis Vantage Pro or Vue', how: 'Connects by cable or network' },
+  { kind: 'davis', label: 'Davis Vantage Pro or Vue', how: 'Connects by cable or over your network' },
   { kind: 'weatherlink-live', label: 'Davis WeatherLink Live', how: 'Connects over your network' },
   {
     kind: 'campbellscientific',
     label: 'Campbell Scientific logger',
-    how: 'Connects by cable or network'
+    how: 'Connects by cable or over your network'
   },
-  { kind: 'ambient-customized', label: 'Ambient Weather station', how: 'Sends readings to us' },
+  { kind: 'ambient-customized', label: 'Ambient Weather station', how: 'Sends its readings to this machine' },
   {
     kind: 'airgradient',
     label: 'AirGradient air-quality sensor',
@@ -48,74 +48,64 @@ export const stationKinds: readonly StationKindCopy[] = [
  */
 export const receivedFromPeer = {
   label: 'Another RemoteWeather',
-  how: 'Receives readings from a peer',
+  how: 'Sends readings from another install',
   href: '/data-storage/receive',
-  note: 'A peer link is set up under Data storage. The stations it sends appear here on their own.'
+  note: 'Set up under Storage. Its stations then appear here on their own.'
 } as const;
 
 export const stations = {
   list: {
-    title: 'My Weather Stations',
-    blurb: 'The hardware that sends readings to this machine.',
+    title: 'Weather stations',
     addButton: 'Add a station',
     columns: {
-      name: 'Name',
-      kind: 'Kind',
+      name: 'Station',
+      kind: 'Type',
       collecting: 'Collecting readings',
-      status: 'Status',
+      status: 'State',
       lastReading: 'Last reading'
     },
     receivedFrom: (peer: string) => `Received from ${peer}`,
-    receivedNote: 'Sent to us by another RemoteWeather. Edit it where it is configured.',
+    receivedNote: 'Edit it on the install that sends it.',
     stopTitle: 'Stop collecting readings?',
     stopBody: (name: string) =>
-      `${name} stays configured and the readings already saved are kept. Nothing new arrives from it until you turn it back on.`,
+      `${name} stays set up and its saved readings are kept. Nothing new arrives until you turn it back on.`,
     stopConfirm: 'Stop collecting',
     empty: {
-      heading: 'No Weather Stations Yet',
-      body: 'Nothing is sending readings to this machine. Adding a station is the first step.',
+      heading: 'No weather stations yet',
+      body: 'Add a station to start collecting readings.',
       action: 'Add a station'
     }
   },
   add: {
-    title: 'Add a Station',
-    blurb: 'Pick what you have. Only the settings that kind needs are shown.',
+    title: 'Add a station',
     chooserTitle: 'What kind of weather station do you have?',
-    found: (address: string) => `We found one on your network at ${address}`,
-    useThis: 'Use this',
-    discoveryUnavailable:
-      'Automatic discovery is not in this version. Type the address below instead.',
-    noSerialPorts:
-      'No serial ports found. If your console is plugged in by USB, check the cable — or choose network instead.',
-    chooseNetworkInstead: 'Choose network instead',
+    change: 'Change',
+    noSerialPorts: 'No serial ports found. Check the USB cable, or connect over the network.',
+    chooseNetworkInstead: 'Use the network instead',
     testFirst: 'Test connection',
-    testPassed: 'The station answered.',
-    testFailedPrefix: "Couldn't reach it:",
-    saveAnyway: 'Save',
-    saveAnywayHint:
-      "A failed test doesn't stop you saving. A station that isn't plugged in yet is a perfectly good reason to save now and plug it in later.",
-    testUnavailable:
-      'Testing a connection before saving is not in this version. Save it and the status page will say whether readings arrive.'
   },
   settings: {
     title: 'Settings',
     sections: {
-      identity: 'Name and Kind',
-      connection: 'How It Connects',
-      location: 'Where It Is',
-      calibration: 'Calibration',
-      sharing: 'Shared with'
+      identity: 'Station',
+      connection: 'Connection',
+      location: 'Location',
+      calibration: 'Adjustments',
+      sharing: 'Shared with',
+      remove: 'Remove'
     },
-    sharedWithNone: 'Not shared with any weather service yet.',
+    sharedWithNone: 'Not shared with any weather service.',
+    removeButton: 'Remove station',
+    removeHint: 'Saved readings are kept.',
+    notFound: 'There is no station by that name.',
     deleteTitle: 'Remove this station?',
-    deleteBody:
-      'Readings already saved are kept. Nothing new will arrive from it, and anything that depended on it stops.',
+    deleteBody: 'Saved readings are kept. Nothing new arrives from it.',
     deleteConfirm: 'Remove the station'
   },
   status: {
     device: {
       heading: 'What the gauge reports',
-      intro: 'Read from the sensor just now. These are the gauge\u2019s own settings, not this daemon\u2019s.',
+      intro: 'Read from the gauge when this page opened.',
       baseDistance: 'Calibrated distance to the ground',
       depth: 'Depth it last worked out',
       calibration: 'Calibration',
@@ -126,103 +116,109 @@ export const stations = {
       sensor: 'Sensor',
       sensorOk: 'Reporting',
       unreachable: 'The gauge did not answer.',
-      calibrateHint: 'Calibrate from the gauge\u2019s own web page. The depth starts arriving on the next reading, with nothing to change here.',
+      calibrateHint: 'Calibrate on the gauge’s own web page. Depth starts with the next reading.',
       reread: 'Read it again'
     },
     title: 'Status',
-    livePanelHeading: 'Live Readings',
+    notCollecting: 'Not collecting',
+    livePanelHeading: 'Live readings',
     noReadingsYet: 'No readings yet.',
     noReadingsDiagnostic:
-      'Nothing has arrived since this page opened. Check the connection, then look at the activity log.',
-    checkActivity: 'Check the activity log',
-    readingsArriving: 'Readings are arriving.',
-    lastReading: (ago: string) => `last reading: ${ago}`,
-    counters: 'Counters',
-    rejected: (n: number, reason: string) => `${n} readings rejected: ${reason}`
+      'Nothing has arrived since you opened this page. Check the connection, then the activity log.',
+    checkActivity: 'Open the activity log',
+    lastReading: (ago: string) => `Last reading ${ago}`,
+    counters: 'Activity'
   },
   diagnostics: {
     title: 'Diagnostics',
-    blurb: 'Check that this station answers, and read what it is reporting right now.',
-    readValues: 'Read current values',
-    perStationLog: 'Show only this station in the activity log',
-    unavailable:
-      'On-demand connection checks are not in this version. The status page and the activity log are what to read instead.'
+    current: 'What it reports now',
+    nothingRunning: 'Nothing is running for this station yet.',
+    perStationLog: 'Show this station in the activity log',
+    showError: 'Show the error',
   },
   fields: {
     name: field({
       label: 'Name',
-      hint: 'What you call this station. It appears on your website and in the phone app.'
+      hint: 'Shown on your website and in the phone app.'
     }),
-    kind: field({
-      label: 'Kind',
-      hint: 'What hardware this is. Changing it changes which settings apply.'
+    key: field({
+      label: 'Short name',
+      hint: 'Used in web addresses. Lower-case letters, digits and dashes.'
     }),
     collecting: field({
       label: 'Collecting readings',
-      hint: 'Turn off to stop reading from this station without removing it.',
-      more: 'Turning it off is a saved setting, not a pause: it survives a restart, and the station stays configured so you can turn it back on. Readings already saved are untouched.'
+      hint: 'Turn off to stop reading from it without removing it.',
+      more: 'This is saved, so it stays off after a restart. Readings already saved are kept.'
+    }),
+    transport: field({
+      label: 'How it connects',
+      hint: 'By cable, or over the network.'
     }),
     host: field({
       label: 'Address',
-      hint: 'The hostname or IP address of the station on your network.'
+      hint: 'Hostname or IP address on your network.'
     }),
     port: field({
       label: 'Port',
-      hint: 'The TCP port it listens on. Davis consoles over a network bridge usually use 22222.'
+      hint: 'Davis network bridges usually use 22222.'
     }),
     device: field({
       label: 'Serial port',
-      hint: 'Which cable it is plugged into. Pick the one that names your adapter.',
-      more: 'Port names like /dev/ttyUSB0 are handed out in the order things are plugged in, so two adapters can swap places across a reboot. Where a stable name exists it is offered first, and it is the one to choose.'
+      hint: 'Pick the one that names your adapter.',
+      more: 'Names like /dev/ttyUSB0 can swap between reboots when two adapters are plugged in. Choose the stable name when one is offered.'
     }),
     baud: field({
       label: 'Baud rate',
-      hint: 'How fast the station talks over the cable. Davis consoles use 19200.'
+      hint: 'Davis consoles use 19200.'
+    }),
+    mount: field({
+      label: 'Where it sends to',
+      hint: 'The path on this machine the station posts its readings to.'
+    }),
+    url: field({
+      label: 'Address to read from',
+      hint: 'The full address the sensor answers on, such as http://192.168.1.40'
     }),
     pollInterval: field({
       label: 'How often to read',
-      hint: 'Seconds between reads. Davis consoles answer comfortably every 2 seconds.'
+      hint: 'Seconds between reads.'
     }),
     latitude: field({
       label: 'Latitude',
-      hint: 'Decimal degrees, north positive. Used for sunrise, sunset and the clear-sky model.',
-      more: 'This is not decoration. Sunrise and sunset on your website come from it, and so does the maximum solar radiation a clear sky could produce at your location — so a latitude that is a degree out is a wrong answer that still looks like weather.'
+      hint: 'Decimal degrees, north positive.',
+      more: 'Sunrise, sunset and the clear-sky solar maximum on your website come from it.'
     }),
     longitude: field({
       label: 'Longitude',
-      hint: 'Decimal degrees, east positive — so North America is negative.',
-      more: 'A wrong longitude moves sunrise and sunset by four minutes per degree. It is the single most common wrong value in a hand-written configuration, because the minus sign is easy to drop.'
+      hint: 'Decimal degrees, east positive. North America is negative.',
+      more: 'A degree off moves sunrise and sunset by four minutes. Check the minus sign.'
     }),
     altitude: field({
       label: 'Altitude',
-      hint: 'Metres above sea level. Used to turn station pressure into sea-level pressure.',
-      more: "It also feeds the clear-sky model through air pressure, so leaving it at a default makes the maximum-solar figure wrong by a few percent even when everything else is right."
+      hint: 'Above sea level. Used for sea-level pressure.'
     }),
     timezone: field({
       label: 'Time zone',
-      hint: "Used to decide when 'today' starts for daily rain and snow totals."
+      hint: "Decides when 'today' starts for daily rain and snow totals."
     }),
     windDirCorrection: field({
       label: 'Wind direction correction',
-      hint: "Degrees to add if your wind vane isn't pointing true north. Leave at 0 if you aligned it.",
-      more: 'Nothing downstream can tell that a vane is misaligned: every direction simply reads wrong by the same amount, consistently, forever. If you know the offset, this is where it goes.'
+      hint: "Add this if the vane doesn't point true north. Leave at 0 if it does.",
+      more: 'A misaligned vane reads wrong by the same amount on every reading, and nothing else can tell.'
     }),
     snowBaseDistance: field({
       label: 'Base snow distance',
-      // §0.5 caps a hint at 90 characters and W5's own worked example for this field is
-      // 98, so it is said in two lines instead of one over-long one -- which is what the
-      // `more` disclosure is for.
-      hint: 'Millimetres from your snow sensor down to bare ground.',
-      more: 'Set this on the gauge itself, through its own web interface \u2014 it keeps the number and reports the depth from it, and the station page shows you what it is set to. This box is only a fallback for a gauge that reports a distance and no depth, and a stale number in it is worse than an empty one. Leave it empty unless you know you need it.'
+      hint: 'From the sensor down to bare ground. Leave empty if the gauge reports depth.',
+      more: 'Set this on the gauge’s own web page when you can. This box is only for a gauge that reports a distance and no depth.'
     }),
     snowSeasonAdjustment: field({
       label: 'Snow missed by the sensor',
-      hint: 'Inches to add to this season\u2019s total.',
-      more: 'For snow that fell before the sensor was measuring \u2014 a storm you missed because the gauge was not up yet. It is added to the season total only, never to today or the last 24 hours, and never to the current depth, which the sensor measures for itself. It counts toward the season you enter it in and stops when that season ends on 1 October; to carry it into a new season, type the amount in again.'
+      hint: 'Inches to add to this season’s total.',
+      more: 'For snow that fell before the sensor was measuring. It is added to the season total only, not to today or the current depth. Seasons end on 1 October; type it again to carry it into a new season.'
     }),
     aprsCallsign: field({
       label: 'Callsign',
-      hint: 'The amateur-radio callsign this station reports under, if it has one.'
+      hint: 'Your amateur-radio callsign, if this station reports under one.'
     }),
     sensorMapping: field({
       label: 'Which sensor is which',
@@ -230,11 +226,7 @@ export const stations = {
     }),
     presentedKey: field({
       label: 'Station identifier',
-      hint: 'The name this station announces itself with when it sends readings to us.'
-    }),
-    protocolSecret: field({
-      label: 'Shared secret',
-      hint: 'The password the station sends with its readings, if it uses one.'
+      hint: 'The name this station sends with its readings.'
     })
   } satisfies Record<string, FieldCopy>
 };

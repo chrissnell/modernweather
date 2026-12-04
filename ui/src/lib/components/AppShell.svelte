@@ -1,384 +1,560 @@
 <!--
-  §6.3 gap **G1**: chonky has no app-shell or sidebar primitive, and the owner's own docs
-  site hand-rolls its sidebar in `+layout.svelte`. Built from `Box`, `Separator`,
-  `ScrollArea` and `Drawer`, following that structure, and worth promoting upstream as
-  `AppShell` -- which is not this project's call to make.
-
-  Three things this owns besides layout, each of them a §5 or §7.4 requirement:
-
-  * the **one** live-connection indicator (§5.2) -- `live` / `reconnecting (3s)` /
-    `disconnected [Retry]`, never a page that silently shows stale data as current;
-  * the mobile `Drawer` and a 44px minimum touch target (§7.4), because checking a station
-    from the garden is the real case;
-  * the `Command` palette (§6.2), which is how an admin tool with twenty-six pages stays
-    navigable by keyboard.
+  The shell: grey sidebar in setup order (each section shows its state when it needs
+  attention), the live-connection indicator, the theme choice, a "Go to" page finder (⌘K),
+  and a drawer for the same navigation on a phone.
 -->
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import {
-    Button,
-    Command,
-    Dot,
-    Drawer,
-    Icon,
-    ScrollArea,
-    Separator,
-    StatusBar,
-    ThemeToggle,
-    Toaster
-  } from '@chrissnell/chonky-ui';
-  import type { Snippet } from 'svelte';
   import { page } from '$app/state';
-  import { appName, common, nav, statusCopy } from '$lib/copy';
+  import type { Snippet } from 'svelte';
+  import { appName, nav, systemNav, statusCopy } from '$lib/copy';
   import { stream } from '$lib/sse/stream.svelte';
   import { secondsUntil } from '$lib/sse/machine';
+  import { session } from '$lib/live/session.svelte';
   import { allPages } from '$lib/pages';
+  import { StatusMark, Toaster } from '$lib/ui';
 
   interface Props {
     children: Snippet;
-    /** The reconciliation banner (§2.4), hoisted here so every page shows it. */
     banner?: Snippet;
   }
-
   let { children, banner }: Props = $props();
 
-  let drawerOpen = $state(false);
-  let paletteOpen = $state(false);
-
-  /**
-   * The theme, and the three states it actually has.
-   *
-   * chonky's `tokens.css` tracks the device on its own -- `:root` is light,
-   * `[data-theme="dark"]` is dark, and `@media (prefers-color-scheme: dark)
-   * :root:not([data-theme="light"])` is the device -- so **"no explicit choice" is a
-   * state**, not a synonym for one of the other two. Collapsing it to "dark" is how this
-   * shipped looking wrong on a light laptop with no way back.
-   *
-   * `theme` is chonky's own storage key. The first version used a key of ours, so the
-   * toggle wrote one key and the boot script read another: the choice was lost on every
-   * reload and `ThemeToggle`'s own mount-time initialiser re-pinned whatever it liked.
-   */
+  // ---- theme: "match my system" is a real third state, not an alias for light or dark.
   const STORAGE_KEY = 'theme';
-
-  function stored(): 'dark' | 'light' | null {
+  type Theme = 'system' | 'light' | 'dark';
+  function storedTheme(): Theme {
     try {
-      const value = localStorage.getItem(STORAGE_KEY);
-      return value === 'dark' || value === 'light' ? value : null;
+      const v = localStorage.getItem(STORAGE_KEY);
+      return v === 'light' || v === 'dark' ? v : 'system';
     } catch {
-      return null;
+      return 'system';
     }
   }
-
-  function device(): 'dark' | 'light' {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  }
-
-  /** The explicit choice, or `null` while the device decides. */
-  let chosen = $state<'dark' | 'light' | null>(stored());
-  /** What is actually on screen. */
-  let theme = $state<'dark' | 'light'>(stored() ?? device());
-
-  function apply(next: 'dark' | 'light') {
+  let theme = $state<Theme>(storedTheme());
+  function setTheme(next: Theme) {
     theme = next;
-    document.documentElement.setAttribute('data-theme', next);
-  }
-
-  function setTheme(next: 'dark' | 'light') {
-    chosen = next;
     try {
-      localStorage.setItem(STORAGE_KEY, next);
+      if (next === 'system') localStorage.removeItem(STORAGE_KEY);
+      else localStorage.setItem(STORAGE_KEY, next);
     } catch {
-      // A browser with storage denied still gets the theme for this visit.
+      // Storage refused: the choice still holds for this visit.
     }
-    apply(next);
+    if (next === 'system') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', next);
   }
 
-  /** Back to tracking the device, which is otherwise a one-way door. */
-  function followDevice() {
-    chosen = null;
-    try {
-      localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // Nothing to remove.
+  // ---- per-section state, worst first.
+  function sectionState(section: string): { tone: string; label: string } | null {
+    const mine =
+      section === 'home'
+        ? stream.components
+        : stream.components.filter((c) => c.display.section === section);
+    const bad = mine.filter((c) => c.badge.tone === 'danger').length;
+    const warn = mine.filter((c) => c.badge.tone === 'warning').length;
+    const wait = mine.filter((c) => c.badge.tone === 'info').length;
+    if (section === 'home') {
+      const n = bad + warn;
+      return n > 0 ? { tone: bad ? 'danger' : 'warning', label: n === 1 ? '1 problem' : `${n} problems` } : null;
     }
-    apply(device());
+    if (bad) return { tone: 'danger', label: bad === 1 ? 'Stopped' : `${bad} stopped` };
+    if (warn) {
+      const worst = mine.find((c) => c.badge.tone === 'warning');
+      return { tone: 'warning', label: warn === 1 && worst ? worst.badge.label : `${warn} need a look` };
+    }
+    if (wait) return { tone: 'info', label: `${wait} waiting` };
+    return null;
   }
 
-  $effect(() => {
-    // **`ThemeToggle` writes `data-theme` on mount from whatever it was passed**, which
-    // pins the attribute even when nobody has chosen -- so the media query that would have
-    // tracked the device never applies again. Listening here is what puts the tracking
-    // back: while there is no explicit choice, an OS change is followed live, without a
-    // reload. Reported upstream as gap G17.
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const follow = () => {
-      if (chosen === null) apply(device());
-    };
-    follow();
-    media.addEventListener('change', follow);
-    return () => media.removeEventListener('change', follow);
+  // Settings and detail pages are one column: header, tabs, notices and sections share a
+  // right edge with the form instead of each stopping at its own width.
+  const narrow = $derived(
+    /^\/(stations\/[^/]+|data-storage\/[^/]+|share\/[^/]+|website\/[^/]+|system\/(administrator|advanced|machine))(\/|$)/.test(
+      page.url.pathname
+    )
+  );
+
+  const activeHref = $derived.by(() => {
+    const path = page.url.pathname;
+    const all = [...nav, ...systemNav];
+    const match = all
+      .filter((n) => n.href !== '/' && (path === n.href || path.startsWith(n.href + '/')))
+      .sort((a, b) => b.href.length - a.href.length)[0];
+    if (match) return match.href;
+    if (path === '/system') return '/system';
+    return path === '/' ? '/' : '';
   });
 
+  const retrySeconds = $derived(secondsUntil(stream.state.retryAt, stream.now));
+  const phase = $derived(stream.state.phase);
+
+  // ---- phone drawer
+  let drawer: HTMLDialogElement | undefined = $state();
+  function openDrawer() {
+    drawer?.showModal();
+  }
+  $effect(() => {
+    void page.url.pathname;
+    drawer?.close();
+    finder?.close();
+  });
+
+  // ---- page finder
+  let finder: HTMLDialogElement | undefined = $state();
+  let query = $state('');
+  let cursor = $state(0);
+  const matches = $derived(
+    allPages.filter((p) => p.label.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 10)
+  );
+  function openFinder() {
+    query = '';
+    cursor = 0;
+    finder?.showModal();
+  }
+  function choose(href: string) {
+    finder?.close();
+    void goto(href);
+  }
+  function finderKeys(e: KeyboardEvent) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      cursor = Math.min(cursor + 1, matches.length - 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      cursor = Math.max(cursor - 1, 0);
+    } else if (e.key === 'Enter' && matches[cursor]) {
+      e.preventDefault();
+      choose(matches[cursor].href);
+    }
+  }
   function onkeydown(e: KeyboardEvent) {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      paletteOpen = !paletteOpen;
+      if (finder?.open) finder.close();
+      else openFinder();
     }
   }
-
-  const retrySeconds = $derived(secondsUntil(stream.state.retryAt, stream.now));
-  const activeSection = $derived.by(() => {
-    const path = page.url.pathname;
-    const match = nav
-      .filter((n) => n.href !== '/' && path.startsWith(n.href))
-      .sort((a, b) => b.href.length - a.href.length)[0];
-    return match?.href ?? '/';
-  });
 </script>
 
 <svelte:window {onkeydown} />
 
-<div class="shell">
-  <aside>
-    <div class="brand">
-      <a href="/">{appName}</a>
-    </div>
-    <ScrollArea.Root class="navscroll">
-      <ScrollArea.Viewport>
-        <nav aria-label="Sections">
-          <ul>
-            {#each nav as item (item.href)}
-              <li>
-                <a
-                  href={item.href}
-                  aria-current={activeSection === item.href ? 'page' : undefined}
-                  class:active={activeSection === item.href}
-                >
-                  <span class="label">{item.label}</span>
-                  <span class="summary">{item.summary}</span>
-                </a>
-              </li>
-            {/each}
-          </ul>
-        </nav>
-      </ScrollArea.Viewport>
-    </ScrollArea.Root>
-    <Separator />
-    <div class="asidefoot">
-      <ThemeToggle {theme} onThemeChange={setTheme} />
-      <!--
-        Without this the toggle is a one-way door: chonky's control is binary, so the first
-        click replaces "follow my device" with a fixed choice and there is no way back to
-        it. A device that switches theme at sunset is the ordinary case, not an exotic one.
-      -->
-      {#if chosen !== null}
-        <button class="btn btn-sm btn-ghost" type="button" onclick={followDevice}>
-          {common.followSystem}
+{#snippet navList()}
+  <nav aria-label="Sections">
+    <ul>
+      {#each nav as item (item.href)}
+        {@const st = sectionState(item.section)}
+        <li>
+          <a href={item.href} aria-current={activeHref === item.href ? 'page' : undefined}>
+            <span>{item.label}</span>
+            {#if st}
+              <span class="state t-{st.tone}"><StatusMark tone={st.tone} size={8} />{st.label}</span>
+            {/if}
+          </a>
+        </li>
+      {/each}
+    </ul>
+    <p class="group"><a href="/system" class:on={activeHref === '/system'}>System</a></p>
+    <ul>
+      {#each systemNav as item (item.href)}
+        <li>
+          <a href={item.href} aria-current={activeHref === item.href ? 'page' : undefined}>
+            <span>{item.label}</span>
+          </a>
+        </li>
+      {/each}
+    </ul>
+  </nav>
+{/snippet}
+
+{#snippet foot()}
+  <div class="foot">
+    <div class="live" role="status" aria-label="Connection">
+      {#if phase === 'live'}
+        <StatusMark tone="success" size={9} />{statusCopy.stream.live}
+      {:else if phase === 'backfilling' || phase === 'connecting'}
+        <StatusMark tone="neutral" size={9} />{statusCopy.stream.connecting}
+      {:else if phase === 'reconnecting'}
+        <StatusMark tone="warning" size={9} />{statusCopy.stream.reconnecting(retrySeconds)}
+      {:else}
+        <StatusMark tone="danger" size={9} />{statusCopy.stream.disconnected}
+        <button class="btn btn-quiet btn-sm" type="button" onclick={() => stream.retryNow()}>
+          {statusCopy.stream.retry}
         </button>
       {/if}
     </div>
+    <label class="theme">
+      <span class="visually-hidden">Theme</span>
+      <select value={theme} onchange={(e) => setTheme(e.currentTarget.value as Theme)}>
+        <option value="system">Match my system</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </label>
+    {#if session.username}
+      <p class="who">Signed in as <a href="/system/administrator">{session.username}</a></p>
+    {/if}
+  </div>
+{/snippet}
+
+<div class="shell">
+  <aside class="side">
+    <div class="brand"><a href="/">{appName}</a></div>
+    <button class="find" type="button" onclick={openFinder}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+      <span>Go to a page</span>
+      <kbd>⌘K</kbd>
+    </button>
+    {@render navList()}
+    {@render foot()}
   </aside>
 
   <div class="main">
-    <header>
-      <Button
-        class="menu"
-        variant="ghost"
-        size="sm"
-        onclick={() => (drawerOpen = true)}
-        aria-label="Sections"
-      >
-        <Icon name="more-vertical" size="sm" />
-      </Button>
-
-      <StatusBar>
-        <span class="stream" aria-live="polite">
-          {#if stream.state.phase === 'live'}
-            <Dot on={true} /> {statusCopy.stream.live}
-          {:else if stream.state.phase === 'backfilling' || stream.state.phase === 'connecting'}
-            <Dot on={false} /> {statusCopy.stream.live}
-          {:else if stream.state.phase === 'reconnecting'}
-            <Dot on={false} /> {statusCopy.stream.reconnecting(retrySeconds)}
-          {:else}
-            <Dot on={false} /> {statusCopy.stream.disconnected}
-            <Button variant="ghost" size="sm" onclick={() => stream.retryNow()}>
-              {statusCopy.stream.retry}
-            </Button>
-          {/if}
-        </span>
-      </StatusBar>
-
-      <Button variant="ghost" size="sm" onclick={() => (paletteOpen = true)}>
-        <Icon name="search" size="sm" /> Go to…
-      </Button>
+    <header class="topbar">
+      <button class="menu" type="button" aria-label="Open menu" onclick={openDrawer}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+      </button>
+      <a class="brand-sm" href="/">{appName}</a>
+      {#if sectionState('home')}
+        {@const st = sectionState('home')!}
+        <a class="state t-{st.tone}" href="/"><StatusMark tone={st.tone} size={8} />{st.label}</a>
+      {/if}
     </header>
-
-    {#if banner}
-      <div class="banner">{@render banner()}</div>
-    {/if}
-
-    <main>{@render children()}</main>
+    {#if banner}<div class="banner">{@render banner()}</div>{/if}
+    <main id="content" class:narrow>{@render children()}</main>
   </div>
 </div>
 
-<Drawer.Root bind:open={drawerOpen}>
-  <Drawer.Header>{appName}</Drawer.Header>
-  <Drawer.Body>
-    <nav aria-label="Sections">
-      <ul class="drawernav">
-        {#each nav as item (item.href)}
-          <li>
-            <a href={item.href} onclick={() => (drawerOpen = false)}>{item.label}</a>
+<dialog class="drawer" bind:this={drawer} onclick={(e) => e.target === drawer && drawer?.close()}>
+  <div class="drawer-inner">
+    <div class="drawer-head">
+      <span class="brand">{appName}</span>
+      <button class="menu" type="button" aria-label="Close menu" onclick={() => drawer?.close()}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+      </button>
+    </div>
+    {@render navList()}
+    {@render foot()}
+  </div>
+</dialog>
+
+<dialog class="finder" bind:this={finder} onclick={(e) => e.target === finder && finder?.close()}>
+  <div class="finder-inner">
+    <input
+      type="search"
+      placeholder="Go to a page…"
+      aria-label="Page name"
+      bind:value={query}
+      oninput={() => (cursor = 0)}
+      onkeydown={finderKeys}
+    />
+    {#if matches.length === 0}
+      <p class="none">No page by that name.</p>
+    {:else}
+      <ul role="listbox" aria-label="Pages">
+        {#each matches as m, i (m.href)}
+          <li role="option" aria-selected={i === cursor}>
+            <button type="button" class:cur={i === cursor} onmouseenter={() => (cursor = i)} onclick={() => choose(m.href)}>{m.label}</button>
           </li>
         {/each}
       </ul>
-    </nav>
-  </Drawer.Body>
-</Drawer.Root>
-
-<Command.Dialog bind:open={paletteOpen}>
-  <Command.Root>
-    <Command.Input placeholder="Go to a page…" />
-    <Command.List>
-      <Command.Empty>No page by that name.</Command.Empty>
-      {#each allPages as item (item.href)}
-        <Command.Item
-          onSelect={() => {
-            paletteOpen = false;
-            // `goto`, not `location.assign`: a full document load drops the one
-            // `EventSource` and `saves.awaiting` with it, so using the palette straight
-            // after a save threw away the banner that reports the save going live.
-            void goto(item.href);
-          }}
-        >
-          {item.label}
-        </Command.Item>
-      {/each}
-    </Command.List>
-  </Command.Root>
-</Command.Dialog>
+    {/if}
+  </div>
+</dialog>
 
 <Toaster />
 
 <style>
   .shell {
     display: grid;
-    grid-template-columns: 17rem 1fr;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
     min-height: 100vh;
+    /* The sidebar's ground runs the full height of a long page. */
+    background: linear-gradient(to right, var(--bg-side) var(--sidebar-w), var(--bg) var(--sidebar-w));
   }
 
-  aside {
-    border-inline-end: 1px solid var(--color-border);
-    background: var(--color-surface);
+  .side {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    background: var(--bg-side);
+    border-right: 1px solid var(--rule);
     display: flex;
     flex-direction: column;
+    padding: var(--space-5) var(--space-3) var(--space-4);
   }
 
   .brand {
-    padding: 1rem;
-    border-block-end: 1px solid var(--color-border);
+    padding: 0 var(--space-3);
+    font-weight: 750;
+    font-size: var(--text-lg);
+    letter-spacing: -0.01em;
   }
-
   .brand a {
-    color: var(--color-text);
+    color: var(--ink);
+  }
+  .brand a:hover {
     text-decoration: none;
-    font-weight: 700;
   }
 
-  nav ul,
-  .drawernav {
-    list-style: none;
-    margin: 0;
-    padding: 0.5rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.15rem;
-  }
-
-  nav a {
-    display: flex;
-    flex-direction: column;
-    gap: 0.1rem;
-    padding: 0.5rem 0.6rem;
-    border-radius: var(--radius);
-    color: var(--color-text);
-    text-decoration: none;
-    border: 1px solid transparent;
-  }
-
-  nav a:hover {
-    background: var(--color-surface-raised);
-  }
-
-  nav a.active {
-    border-color: var(--color-border);
-    background: var(--color-surface-raised);
-  }
-
-  .label {
-    font-size: var(--text-sm);
-  }
-
-  .summary {
-    font-size: var(--text-xs);
-    color: var(--color-text-muted);
-  }
-
-  .asidefoot {
-    padding: 0.75rem;
+  .find {
+    margin: var(--space-4) 0 var(--space-4);
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
+    gap: var(--space-2);
+    height: 34px;
+    padding: 0 var(--space-3);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--ink-3);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+    text-align: left;
+  }
+  .find span {
+    flex: 1;
+  }
+  .find:hover {
+    border-color: var(--field-border);
+    color: var(--ink-2);
+  }
+  kbd {
+    font: inherit;
+    font-size: 11px;
+    color: var(--ink-3);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 0 4px;
+  }
+
+  nav ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  nav li a {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    height: 34px;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius);
+    color: var(--ink-2);
+    font-weight: 550;
+  }
+  nav li a:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+    text-decoration: none;
+  }
+  nav li a[aria-current='page'] {
+    background: var(--bg);
+    color: var(--ink);
+    font-weight: 650;
+    box-shadow: 0 0 0 1px var(--rule);
+  }
+  .group {
+    margin: var(--space-5) 0 var(--space-1);
+    padding: 0 var(--space-3);
+  }
+  .group a {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .group a.on,
+  .group a:hover {
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  .state {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .t-danger {
+    color: var(--bad);
+  }
+  .t-warning {
+    color: var(--warn-ink);
+  }
+  .t-info {
+    color: var(--wait);
+  }
+
+  .foot {
+    margin-top: auto;
+    padding: var(--space-5) var(--space-3) 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+  }
+  .live {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+  }
+  .theme select {
+    height: 30px;
+    font-size: var(--text-sm);
+    background-color: var(--bg);
+  }
+  .who {
+    color: var(--ink-3);
   }
 
   .main {
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    min-width: 0;
   }
-
-  header {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    padding: 0.5rem 1rem;
-    border-block-end: 1px solid var(--color-border);
-  }
-
-  header :global(.menu) {
+  .topbar {
     display: none;
   }
-
-  .stream {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    font-size: var(--text-xs);
-    color: var(--color-text-muted);
-  }
-
   .banner {
-    padding: 0.75rem 1rem 0;
+    padding: var(--space-4) var(--space-7) 0;
+    max-width: calc(var(--content-max) + 2 * var(--space-7));
   }
-
   main {
-    padding: 1rem;
-    min-width: 0;
+    padding: var(--space-6) var(--space-7) var(--space-8);
+    max-width: calc(var(--content-max) + 2 * var(--space-7));
+    width: 100%;
+  }
+  main.narrow {
+    max-width: calc(var(--form-max) + 2 * var(--space-7));
   }
 
-  /* §7.4: responsive down to a phone. The sidebar becomes the Drawer. */
-  @media (max-width: 860px) {
-    .shell {
-      grid-template-columns: 1fr;
-    }
+  .menu {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
 
-    aside {
+  /* drawer + finder are native dialogs */
+  dialog {
+    border: 0;
+    padding: 0;
+    color: var(--ink);
+    background: var(--bg);
+  }
+  dialog::backdrop {
+    background: rgba(17, 20, 24, 0.4);
+  }
+  .drawer {
+    margin: 0;
+    height: 100vh;
+    max-height: 100vh;
+    width: min(300px, 86vw);
+    background: var(--bg-side);
+  }
+  .drawer-inner {
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-2) var(--space-3) var(--space-4);
+  }
+  .drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: var(--space-3);
+  }
+  .drawer nav li a {
+    height: 44px;
+  }
+
+  .finder {
+    margin-top: 12vh;
+    width: min(520px, calc(100vw - 32px));
+    border-radius: 10px;
+    border: 1px solid var(--rule);
+    box-shadow: var(--overlay-shadow);
+  }
+  .finder-inner {
+    padding: var(--space-3);
+  }
+  .finder input {
+    height: 44px;
+    font-size: var(--text-lg);
+  }
+  .finder ul {
+    list-style: none;
+    margin: var(--space-2) 0 0;
+    padding: 0;
+  }
+  .finder li button {
+    width: 100%;
+    text-align: left;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    color: var(--ink);
+    padding: 10px var(--space-3);
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+  .finder li button.cur {
+    background: var(--accent-soft);
+  }
+  .none {
+    padding: var(--space-3);
+    color: var(--ink-2);
+  }
+
+  @media (max-width: 900px) {
+    .shell {
+      grid-template-columns: minmax(0, 1fr);
+      background: var(--bg);
+    }
+    .side {
       display: none;
     }
-
-    header :global(.menu) {
-      display: inline-flex;
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      height: 56px;
+      padding: 0 var(--space-2);
+      border-bottom: 1px solid var(--rule);
+      background: var(--bg-side);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .brand-sm {
+      font-weight: 750;
+      color: var(--ink);
+      flex: 1;
+    }
+    .topbar .state {
+      padding-right: var(--space-3);
+    }
+    main {
+      padding: var(--space-5) var(--space-4) var(--space-7);
+    }
+    .banner {
+      padding: var(--space-3) var(--space-4) 0;
     }
   }
 </style>

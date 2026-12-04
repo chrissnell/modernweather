@@ -1,26 +1,15 @@
 <!--
-  §7.1's "Advanced", and the **one** screen where §6.6's escape hatch is permitted.
-
-  Every internal term here is written `raw('...')` in `$lib/copy/advanced.ts` and nowhere
-  else, so `cargo xtask gate-ui-copy` can print the exception list on every run and the
-  list cannot grow quietly. The audience is a person debugging, who needs the internal name
-  verbatim because it is what the log and a support message use.
-
-  Two decisions carried from elsewhere and restated where the operator meets them:
-
-  * **A-M7-2-6**: the CORS allowlist is read at startup and no route edits it, so an added
-    origin takes effect at the next start. Said on the screen, because a setting that
-    silently does nothing until a restart is the defect this whole design exists against.
-  * **a port change moves this screen**, so it needs explicit confirmation and the new
-    address printed -- a browser does not follow.
+  Advanced: listener addresses and ports, the raw settings, metrics.
+  The CORS allowlist is read at startup only. A change to the admin address or port moves
+  this page, so saving it needs an explicit confirmation with the new address shown;
+  a browser does not follow.
 -->
 <script lang="ts">
-  import { Box, Button, Input, toast } from '@chrissnell/chonky-ui';
   import { untrack } from 'svelte';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
   import { common, system as copy } from '$lib/copy';
-  import Field from '$lib/components/Field.svelte';
+  import { Field, Notice, PageHeader, Section, toast } from '$lib/ui';
   import { config } from '$lib/live/config.svelte';
   import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
 
@@ -123,174 +112,185 @@
   const err = (p: string) => failure?.fields.get(p);
 </script>
 
-<h1>{copy.advanced.title}</h1>
-<p class="blurb">{copy.advanced.blurb}</p>
+<svelte:head><title>{copy.advanced.title} · RemoteWeather</title></svelte:head>
 
-<Box title={copy.advanced.sections.admin}>
-  <Field copy={copy.fields.managementListenAddr} error={err('management_listen_addr')}>
-    {#snippet children({ id, describedBy, invalid })}
-      <Input
-        {id}
-        value={mgmtAddr}
-        oninput={(e) => (mgmtAddr = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        aria-invalid={invalid}
-      />
-    {/snippet}
-  </Field>
-  <Field copy={copy.fields.managementPort} error={err('management_port')}>
-    {#snippet children({ id, describedBy, invalid })}
-      <Input
-        {id}
-        type="number"
-        value={mgmtPort}
-        oninput={(e) => (mgmtPort = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        aria-invalid={invalid}
-      />
-    {/snippet}
-  </Field>
-  <Field copy={copy.fields.managementTlsCert} error={err('management_tls_cert_path')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        value={mgmtCert}
-        oninput={(e) => (mgmtCert = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        spellcheck={false}
-      />
-    {/snippet}
-  </Field>
-  <Field copy={copy.fields.managementTlsKey} error={err('management_tls_key_path')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        value={mgmtKey}
-        oninput={(e) => (mgmtKey = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        spellcheck={false}
-      />
-    {/snippet}
-  </Field>
+<PageHeader title={copy.advanced.title} />
 
-  {#if listener && listener.management_bound_addr !== listener.management_listen_addr}
-    <p class="warn">
-      This screen is bound to {listener.management_bound_addr} rather than the configured
-      {listener.management_listen_addr}.
-    </p>
-  {/if}
-
-  <Field copy={copy.fields.listenAddr} error={err('listen_addr')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        value={listenAddr}
-        oninput={(e) => (listenAddr = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-      />
-    {/snippet}
-  </Field>
-  <Field copy={copy.fields.httpPort} error={err('http_port')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        type="number"
-        value={httpPort}
-        oninput={(e) => (httpPort = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-      />
-    {/snippet}
-  </Field>
-  <Field copy={copy.fields.httpsPort} error={err('https_port')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        type="number"
-        value={httpsPort}
-        oninput={(e) => (httpsPort = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-      />
-    {/snippet}
-  </Field>
-  <Field copy={copy.fields.grpcPort} error={err('grpc_port')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        type="number"
-        value={grpcPort}
-        oninput={(e) => (grpcPort = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-      />
-    {/snippet}
-  </Field>
-
-  {#if moves}
-    <p class="warn">{copy.advanced.portChangeWarning(newUrl)}</p>
-  {/if}
-  {#if failure}
-    <p class="error" role="alert">{failure.summary}</p>
-  {/if}
-
-  {#if preview}
-    <p class="preview">{preview}</p>
-    <div class="actions">
-      <Button variant="default" onclick={() => (preview = null)}>{common.cancel}</Button>
-      <Button variant={moves ? 'danger' : 'primary'} onclick={save} disabled={busy}>
-        {moves ? copy.advanced.portChangeConfirm : common.save}
-      </Button>
+<Section title={copy.advanced.sections.admin} id="addresses">
+  <div class="form">
+    <div class="form-row">
+      <Field copy={copy.fields.managementListenAddr} required error={err('management_listen_addr')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            class="w-md"
+            value={mgmtAddr}
+            oninput={(e) => (mgmtAddr = e.currentTarget.value)}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
+      <Field copy={copy.fields.managementPort} required error={err('management_port')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            class="w-xs" type="number"
+            value={mgmtPort}
+            oninput={(e) => (mgmtPort = e.currentTarget.value)}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
     </div>
-  {:else}
-    <div class="actions">
-      <Button variant="primary" onclick={propose} disabled={busy}>{common.save}</Button>
+    <Field copy={copy.fields.managementTlsCert} error={err('management_tls_cert_path')}>
+      {#snippet children({ id, describedBy })}
+        <input
+          {id}
+          class="path"
+          value={mgmtCert}
+          oninput={(e) => (mgmtCert = e.currentTarget.value)}
+          aria-describedby={describedBy}
+          spellcheck={false}
+        />
+      {/snippet}
+    </Field>
+    <Field copy={copy.fields.managementTlsKey} error={err('management_tls_key_path')}>
+      {#snippet children({ id, describedBy })}
+        <input
+          {id}
+          class="path"
+          value={mgmtKey}
+          oninput={(e) => (mgmtKey = e.currentTarget.value)}
+          aria-describedby={describedBy}
+          spellcheck={false}
+        />
+      {/snippet}
+    </Field>
+
+    {#if listener && listener.management_bound_addr !== listener.management_listen_addr}
+      <Notice tone="warning">
+        <p>
+          {copy.advanced.boundElsewhere(
+            listener.management_bound_addr,
+            listener.management_listen_addr
+          )}
+        </p>
+      </Notice>
+    {/if}
+
+    <div class="form-row">
+      <Field copy={copy.fields.listenAddr} required error={err('listen_addr')}>
+        {#snippet children({ id, describedBy })}
+          <input
+            {id}
+            class="w-md"
+            value={listenAddr}
+            oninput={(e) => (listenAddr = e.currentTarget.value)}
+            aria-describedby={describedBy}
+          />
+        {/snippet}
+      </Field>
+      <Field copy={copy.fields.httpPort} required error={err('http_port')}>
+        {#snippet children({ id, describedBy })}
+          <input
+            {id}
+            class="w-xs" type="number"
+            value={httpPort}
+            oninput={(e) => (httpPort = e.currentTarget.value)}
+            aria-describedby={describedBy}
+          />
+        {/snippet}
+      </Field>
+      <Field copy={copy.fields.httpsPort} error={err('https_port')}>
+        {#snippet children({ id, describedBy })}
+          <input
+            {id}
+            class="w-xs" type="number"
+            value={httpsPort}
+            oninput={(e) => (httpsPort = e.currentTarget.value)}
+            aria-describedby={describedBy}
+          />
+        {/snippet}
+      </Field>
     </div>
-  {/if}
-</Box>
+    <Field copy={copy.fields.grpcPort} required error={err('grpc_port')}>
+      {#snippet children({ id, describedBy })}
+        <input
+          {id}
+          class="w-xs" type="number"
+          value={grpcPort}
+          oninput={(e) => (grpcPort = e.currentTarget.value)}
+          aria-describedby={describedBy}
+        />
+      {/snippet}
+    </Field>
 
-<Box title={copy.advanced.sections.raw}>
-  <p class="blurb">{copy.advanced.rawNote}</p>
-  <Button onclick={downloadConfig} disabled={!config.value}>{common.download}</Button>
-</Box>
+    {#if moves}
+      <Notice tone="warning">
+        <p>{copy.advanced.portChangeWarning(newUrl)}</p>
+      </Notice>
+    {/if}
+    {#if failure}
+      <Notice tone="danger" role="alert" title={failure.summary} />
+    {/if}
 
-<Box title={copy.advanced.sections.metrics}>
-  <p class="blurb">{copy.advanced.metricsNote}</p>
-  <a class="btn btn-sm" href="/metrics" target="_blank" rel="noreferrer">
-    {copy.advanced.openMetrics}
-  </a>
-</Box>
+    {#if preview}
+      <p class="preview">{preview}</p>
+      <div class="actions">
+        <button
+          class="btn {moves ? 'btn-danger' : 'btn-primary'}"
+          type="button"
+          onclick={save}
+          disabled={busy}
+        >
+          {moves ? copy.advanced.portChangeConfirm : common.save}
+        </button>
+        <button class="btn" type="button" onclick={() => (preview = null)}>{common.cancel}</button>
+      </div>
+    {:else}
+      <div class="actions">
+        <button class="btn btn-primary" type="button" onclick={propose} disabled={busy}>
+          {common.save}
+        </button>
+      </div>
+    {/if}
+  </div>
+</Section>
+
+<Section title={copy.advanced.sections.raw} id="raw">
+  <div class="line">
+    <p class="muted">{copy.advanced.rawNote}</p>
+    <button class="btn btn-sm" type="button" onclick={downloadConfig} disabled={!config.value}>
+      {common.download}
+    </button>
+  </div>
+</Section>
+
+<Section title={copy.advanced.sections.metrics} id="metrics">
+  <div class="line">
+    <p class="muted">{copy.advanced.metricsNote}</p>
+    <a class="btn btn-sm" href="/metrics" target="_blank" rel="noreferrer">
+      {copy.advanced.openMetrics}
+    </a>
+  </div>
+</Section>
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
-  }
-
-  .blurb {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
+  .path {
+    font-family: var(--font-mono);
     font-size: var(--text-sm);
-    max-width: 80ch;
   }
-
-  .warn {
-    margin: 0 0 0.75rem;
-    color: var(--color-warning);
-    font-size: var(--text-sm);
-    max-width: 80ch;
-  }
-
   .preview {
-    margin: 0 0 0.75rem;
-    font-size: var(--text-sm);
+    font-weight: 600;
   }
-
-  .actions {
+  .line {
     display: flex;
-    gap: 0.75rem;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
     flex-wrap: wrap;
-  }
-
-  .error {
-    color: var(--color-danger);
-    font-size: var(--text-sm);
+    max-width: var(--form-max);
   }
 </style>

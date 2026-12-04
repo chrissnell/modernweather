@@ -1,26 +1,16 @@
 <!--
-  §7.1's "Send my readings to another RemoteWeather", plus three of **N-11**'s four
-  numbers (docs/reconciliation.md C-W7-29) -- the figures W7 specified after W5 had
-  finished designing this page:
-
-  * `spool_time_remaining_seconds`;
-  * W7 §3.5's `ceiling < max_lag x rate` advisory, which is what makes W7 D-16's ceiling
-    policy watchable rather than a coin flip;
-  * `peer_reported_depth_envelopes`, **labelled as peer-reported** (W7 D-40) -- shown with
-    the peers on `/data-storage/receive`, and the label is on the number here too.
-
-  §8.4's deep-spool state is the one worth reading twice: a backed-up sink is **not** a
-  failure, it is a sink doing its job while a peer is away, and the sentence an operator
-  needs is how long that can continue.
+  Send to another RemoteWeather. A backlog of unsent readings is not a failure: it is the
+  link doing its job while the peer is away, so the useful figure is how long that can last.
+  Peer-reported figures are labelled as such wherever they appear (W7 D-40).
 -->
 <script lang="ts">
-  import { Badge, Box, EmptyState, Meter } from '@chrissnell/chonky-ui';
   import { common, storage as copy } from '$lib/copy';
   import { bytes, duration, stamp } from '$lib/format';
   import { config } from '$lib/live/config.svelte';
   import { fleet } from '$lib/live/fleet.svelte';
   import { stream } from '$lib/sse/stream.svelte';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
+  import { Empty, Meter, Notice, PageHeader, Section } from '$lib/ui';
 
   $effect(() => {
     void config.load();
@@ -30,7 +20,7 @@
   const spool = $derived(fleet.spool);
   const uplinks = $derived(stream.components.filter((c) => c.id.startsWith('uplink:')));
 
-  /** N-11: the advisory, rendered from the comparison the server already made. */
+  /** The ceiling advisory, from the comparison the server already made. */
   const advisory = $derived.by(() => {
     if (!spool) return null;
     const ceiling = bytes(spool.ceiling_bytes);
@@ -57,184 +47,161 @@
   );
 </script>
 
-<h1>{copy.send.title}</h1>
-<p class="blurb">{copy.send.blurb}</p>
+<svelte:head><title>{copy.send.title} · RemoteWeather</title></svelte:head>
 
-<Box title={copy.send.sections.state}>
-  {#if uplinks.length === 0}
-    <EmptyState>
-      <h3>Not sending to anyone</h3>
-      <p>Nothing is forwarding readings to another RemoteWeather.</p>
-    </EmptyState>
-  {:else}
+<PageHeader
+  title={copy.send.title}
+  description={copy.send.blurb}
+  back={{ href: '/data-storage', label: copy.index.title }}
+/>
+
+<div class="top">
+{#if uplinks.length === 0}
+  <Empty title={copy.send.notSending.heading} body={copy.send.notSending.body} />
+{:else}
+  <ul class="parts">
     {#each uplinks as c (c.id)}
-      <div class="statusrow">
-        <strong>{c.display.qualifier ?? c.display.name}</strong>
-        <StatusBadge badge={c.badge} state={c.state} sentence={c.sentence} />
-        {#each c.notes as note (note)}
-          <p class="blurb">{note}</p>
-        {/each}
-        {#if c.last_error}
-          <pre>{c.last_error}</pre>
-        {/if}
-      </div>
+      <li>
+        <span class="name">{c.display.qualifier ?? c.display.name}</span>
+        <div class="detail">
+          <StatusBadge badge={c.badge} state={c.state} sentence={c.sentence} />
+          {#each c.notes as note (note)}
+            <p class="dim">{note}</p>
+          {/each}
+          {#if c.last_error}
+            <details>
+              <summary>{common.details}</summary>
+              <pre>{c.last_error}</pre>
+            </details>
+          {/if}
+        </div>
+      </li>
     {/each}
-  {/if}
-</Box>
+  </ul>
+{/if}
+</div>
 
 {#if fleet.absent}
-  <Box>
-    <p class="blurb">
-      This machine keeps no unsent readings and has no peers, so there is nothing to
-      report here.
-    </p>
-  </Box>
+  <p class="muted">{copy.send.nothingToReport}</p>
 {:else if spool}
-  <Box title={copy.send.unsent}>
-    <!-- §8.4: the depth as a Meter against the ceiling, which is the number it is
-         actually bounded by -- a bare byte count says nothing about how much room is
-         left. -->
-    <Meter
-      value={spool.depth_bytes}
-      min={0}
-      max={spool.ceiling_bytes}
-      high={Math.round(spool.ceiling_bytes * 0.75)}
-      aria-label={copy.send.unsent}
-    />
-    <p class="figure">
-      {#if spool.depth_envelopes !== undefined && spool.depth_envelopes !== null && spool.depth_envelopes > 0}
-        {copy.send.unsentWaiting(spool.depth_envelopes, bytes(spool.depth_bytes))}
-      {:else if spool.depth_bytes > 0}
-        {bytes(spool.depth_bytes)} is waiting to be sent.
-      {:else}
-        {copy.send.unsentNone}
-      {/if}
-    </p>
-
-    <!-- N-11: spool_time_remaining_seconds. -->
-    <p class="blurb">
-      {#if spool.time_remaining_seconds !== undefined && spool.time_remaining_seconds !== null}
-        {copy.send.timeRemaining(duration(spool.time_remaining_seconds))}
-      {:else}
-        {copy.send.timeRemainingUnknown}
-      {/if}
-    </p>
-
-    <!-- N-11: W7 §3.5's ceiling advisory. -->
-    {#if advisory}
-      <p
-        class="advisory"
-        class:warn={spool.ceiling_covers_max_lag === false}
-        role={spool.ceiling_covers_max_lag === false ? 'status' : undefined}
-      >
-        {advisory}
+  <Section title={copy.send.unsent}>
+    <div class="unsent">
+      <!-- Measured against the ceiling: a bare byte count says nothing about room left. -->
+      <Meter value={spool.depth_bytes} max={spool.ceiling_bytes} label={copy.send.unsent} />
+      <p class="figure">
+        {#if spool.depth_envelopes !== undefined && spool.depth_envelopes !== null && spool.depth_envelopes > 0}
+          {copy.send.unsentWaiting(spool.depth_envelopes, bytes(spool.depth_bytes))}
+        {:else if spool.depth_bytes > 0}
+          {copy.send.unsentBytes(bytes(spool.depth_bytes))}
+        {:else}
+          {copy.send.unsentNone}
+        {/if}
       </p>
-    {/if}
+      <p class="muted">
+        {#if spool.time_remaining_seconds !== undefined && spool.time_remaining_seconds !== null}
+          {copy.send.timeRemaining(duration(spool.time_remaining_seconds))}
+        {:else}
+          {copy.send.timeRemainingUnknown}
+        {/if}
+      </p>
 
-    <dl>
-      <dt>{copy.send.lastDelivery}</dt>
-      <dd>{spool.last_delivery ? stamp(spool.last_delivery) : common.never}</dd>
-      <dt>{copy.fields.spoolCeiling.label}</dt>
-      <dd>{bytes(spool.ceiling_bytes)}</dd>
-      <dt>{copy.fields.spoolMaxLag.label}</dt>
-      <dd>{duration(spool.max_lag_seconds)}</dd>
-    </dl>
-  </Box>
+      {#if advisory}
+        {#if spool.ceiling_covers_max_lag === false}
+          <Notice tone="warning" role="status"><p>{advisory}</p></Notice>
+        {:else}
+          <p class="muted">{advisory}</p>
+        {/if}
+      {/if}
 
-  <!-- N-11: peer-reported depth, labelled as such wherever it appears (W7 D-40). -->
-  <Box title={`${copy.send.peerReported} — ${copy.send.unsent.toLowerCase()}`}>
+      <dl class="facts">
+        <dt>{copy.send.lastDelivery}</dt>
+        <dd>{spool.last_delivery ? stamp(spool.last_delivery) : common.never}</dd>
+        <dt>{copy.fields.spoolCeiling.label}</dt>
+        <dd>{bytes(spool.ceiling_bytes)}</dd>
+        <dt>{copy.fields.spoolMaxLag.label}</dt>
+        <dd>{duration(spool.max_lag_seconds)}</dd>
+      </dl>
+    </div>
+  </Section>
+
+  <Section title={copy.send.peerReported}>
     {#if peerReported.length === 0}
-      <p class="blurb">{copy.send.peerReportedNone}</p>
+      <p class="muted">{copy.send.peerReportedNone}</p>
     {:else}
-      <ul>
+      <dl class="facts">
         {#each peerReported as p (p.name)}
-          <li>
-            <Badge variant="info">{copy.send.peerReported}</Badge>
-            <strong>{p.name}</strong>
-            {copy.send.peerReportedDepth(p.depth)}
-          </li>
+          <dt>{p.name}</dt>
+          <dd>{copy.send.peerReportedDepth(p.depth)}</dd>
         {/each}
-      </ul>
+      </dl>
     {/if}
-    <p class="blurb">{copy.send.peerReportedNote}</p>
-  </Box>
+    <p class="dim note">{copy.send.peerReportedNote}</p>
+  </Section>
 {/if}
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
-  }
-
-  .blurb {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-    max-width: 78ch;
-  }
-
-  .figure {
-    margin: 0.5rem 0;
-    font-size: var(--text-sm);
-  }
-
-  .advisory {
-    margin: 0 0 0.75rem;
-    font-size: var(--text-sm);
-    max-width: 78ch;
-  }
-
-  .advisory.warn {
-    color: var(--color-warning);
-  }
-
-  .statusrow {
-    margin-block-end: 0.75rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  dl {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 0.2rem 0.75rem;
-    margin: 0;
-    font-size: var(--text-sm);
-  }
-
-  dt {
-    color: var(--color-text-muted);
-  }
-
-  dd {
-    margin: 0;
-  }
-
-  ul {
+  .parts {
     list-style: none;
-    margin: 0 0 0.75rem;
+    margin: 0;
     padding: 0;
+    max-width: 880px;
+    border-top: 1px solid var(--rule);
+  }
+  .parts li {
+    display: grid;
+    grid-template-columns: 14rem minmax(0, 1fr);
+    gap: var(--space-4);
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .name {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .detail {
     display: flex;
     flex-direction: column;
-    gap: 0.3rem;
+    gap: 4px;
+    min-width: 0;
+  }
+  details summary {
     font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--link);
+    cursor: pointer;
   }
-
-  li {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
   pre {
-    margin: 0;
-    padding: 0.5rem;
+    margin: var(--space-2) 0 0;
+    padding: var(--space-3);
     overflow-x: auto;
-    font-size: var(--text-xs);
-    background: var(--color-surface-raised);
-    border: 1px solid var(--color-border-subtle);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--bg-sunk);
+    border: 1px solid var(--rule);
     border-radius: var(--radius);
+  }
+  .top {
+    margin-bottom: var(--space-7);
+  }
+  .unsent {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    max-width: var(--form-max);
+  }
+  .figure {
+    font-weight: 600;
+  }
+  .unsent .facts {
+    margin-top: var(--space-2);
+  }
+  .note {
+    margin-top: var(--space-3);
+  }
+  @media (max-width: 720px) {
+    .parts li {
+      grid-template-columns: 1fr;
+      gap: 4px;
+    }
   }
 </style>

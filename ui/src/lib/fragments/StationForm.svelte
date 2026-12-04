@@ -1,31 +1,20 @@
 <!--
-  §0.7 step 2 and §7.1's "Station — Settings", which are the same form.
+  The station form, for both add and edit. Type first, then only that type's fields
+  (`$lib/live/stationform.ts` owns the table). Serial ports are picked from a list, not
+  typed. A failed or missing test never blocks Save: a station that is not plugged in yet
+  is a fine thing to save.
 
-  Three things it does that the current UI does not, each a §7.3 entry:
-
-  * **type first, then only that type's fields** (`$lib/live/stationform.ts` owns the
-    table). Today's form shows all 50-plus `DeviceData` columns for every kind, so an
-    AirGradient sensor is asked for a radio path.
-  * **serial ports are enumerated, never typed**, with an empty list that names its cause
-    rather than reading as "you have no serial ports".
-  * **Test connection is the primary action and Save is enabled regardless** (§0.7). A
-    failed test does not block a save -- configuring a station that is not plugged in yet
-    is legitimate -- but the operator sees the failure before walking away believing it
-    worked.
-
-  The four fields M5-2 made non-negotiable are here and are not optional extras:
-  `wind_dir_correction_degrees`, `latitude`, `longitude`, `altitude_m`. M5-2 measured the
-  Go configuration's -94 degrees against this side's 0 and it made `winddir` differ on
-  100% of readings with nothing downstream able to tell.
+  Wind direction correction, latitude, longitude and altitude are always offered where the
+  type has them: a wrong default silently skews every reading.
 -->
 <script lang="ts">
-  import { Box, Button, Input, RadioGroup, Radio, Select, Toggle } from '@chrissnell/chonky-ui';
+  import type { Snippet } from 'svelte';
   import { untrack } from 'svelte';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
   import { common, receivedFromPeer, stationKinds, stations as copy } from '$lib/copy';
-  import Field from '$lib/components/Field.svelte';
   import { shapeFor } from '$lib/live/stationform';
+  import { Field, Notice, Section, Switch } from '$lib/ui';
 
   interface Props {
     /** Absent on a create. */
@@ -33,18 +22,16 @@
     busy?: boolean;
     failure?: ApiFailure | null;
     onsubmit: (input: Schemas['StationInput']) => void;
+    /** Shown in place of Save while the page asks the operator to confirm. */
+    confirm?: Snippet;
   }
 
-  let { station = null, busy = false, failure = null, onsubmit }: Props = $props();
+  let { station = null, busy = false, failure = null, onsubmit, confirm }: Props = $props();
 
   const creating = $derived(station === null);
 
-  /**
-   * The form is seeded **once**, on purpose, and `untrack` says so rather than leaving
-   * `svelte-check` to warn about it: a form that re-reads its own fields from the server
-   * while the operator is typing discards what they typed. The route remounts when the
-   * station changes, which is what makes one seeding correct.
-   */
+  // Seeded once: re-reading from the server while the operator types would discard their
+  // edits. The edit route remounts this per station, which is what makes one seed correct.
   const seed = untrack(() => station);
 
   let kind = $state(seed?.kind ?? '');
@@ -58,10 +45,8 @@
   let baud = $state(seed?.transport.baud?.toString() ?? '');
   let url = $state(seed?.transport.url ?? '');
   let mount = $state(seed?.transport.mount ?? '');
-  // The three `TransportInput` fields a form has no control for, carried through a save
-  // so that an edit does not null them. A `PUT` replaces the station, so a field this
-  // form does not send is a field the store loses -- which for `topic` on an MQTT
-  // station is the whole connection.
+  // Transport fields with no control here, carried through: a `PUT` replaces the station,
+  // so anything not sent is lost (for MQTT, `topic` is the whole connection).
   let topic = $state(seed?.transport.topic ?? '');
   let group = $state(seed?.transport.group ?? '');
   let tlsCa = $state(seed?.transport.tls_ca_path ?? '');
@@ -71,25 +56,25 @@
   let latitude = $state(seed?.latitude?.toString() ?? '');
   let longitude = $state(seed?.longitude?.toString() ?? '');
   let altitude = $state(seed?.altitude_m?.toString() ?? '');
-  let timezone = $state(seed?.timezone ?? '');
+  // A new station starts in this browser's zone: daily totals and the weather database need one.
+  let timezone = $state(
+    seed ? (seed.timezone ?? '') : (Intl.DateTimeFormat().resolvedOptions().timeZone ?? '')
+  );
   let windCorrection = $state((seed?.wind_dir_correction_degrees ?? 0).toString());
   let snowBase = $state(seed?.snow_base_distance_mm?.toString() ?? '');
-  // Inches, which is what the operator typed and what the view hands back.
+  // Inches, as typed and as the view hands back.
   let snowAdjustment = $state(seed?.snow_season_adjustment_in?.toString() ?? '');
-  // Whether the operator has typed in the box this visit -- see `build`.
+  // Whether the operator typed in the box this visit -- see `build`.
   let snowAdjustmentTouched = $state(false);
-  // **Which season the stored amount is counting toward**, from the server, because the
-  // operator never typed a date and the scoping would otherwise be invisible. `ended` is
-  // an amount whose season has rolled over: it counts toward nothing now, which is the cue
-  // to clear it or enter it again.
+  // Which season the stored amount counts toward, from the server; `ended` means it
+  // counts toward nothing now.
   const storedSeason = seed?.snow_season_adjustment_season;
   const seasonNote =
     storedSeason === undefined || storedSeason === null
       ? 'inches'
       : storedSeason === 'ended'
-        ? 'inches \u2014 the season this was entered for has ended, so it is no longer' +
-          ' counted. Retype the amount to count it toward this season, or clear the box.'
-        : `inches \u2014 counting toward the ${storedSeason} season`;
+        ? 'inches · that season has ended, so this no longer counts. Retype it or clear it.'
+        : `inches · counting toward the ${storedSeason} season`;
   let pollInterval = $state(seed?.poll_interval_seconds?.toString() ?? '');
   let callsign = $state(seed?.aprs_callsign ?? '');
   let sensorMapping = $state(seed?.sensor_mapping ?? '');
@@ -97,15 +82,8 @@
 
   const shape = $derived(shapeFor(kind));
 
-  // Picking a kind on a create sets the connection that kind actually uses, so the
-  // operator is not asked to choose between transports they have never heard of.
-  //
-  // **Tracked against the kind it was derived from, not against emptiness.** The guard
-  // used to be `!transportKind`, so it fired once and never again: picking Davis then
-  // changing to AirGradient left `transport.kind` as `serial`, which rendered the serial
-  // device and baud fields for a network sensor, rendered no address field, hid the
-  // transport selector -- and submitted a combination `mw-station::plan` refuses. A Save
-  // that cannot succeed is the defect this table exists to prevent.
+  // On a create, picking a type sets the connection that type uses. Tracked against the
+  // type it was derived from (not emptiness), so switching Davis -> AirGradient re-derives.
   let derivedFor = $state<string | null>(null);
   $effect(() => {
     if (!creating || !kind || derivedFor === kind) return;
@@ -131,9 +109,13 @@
     })();
   });
 
+  const portPath = (p: Schemas['SerialPort']) => p.stable_device ?? p.device;
+  const storedPortMissing = $derived(
+    device !== '' && ports.length > 0 && !ports.some((p) => portPath(p) === device)
+  );
+
+  // The browser's own IANA list; a browser without it gets a plain text field.
   const timezones = $derived.by(() => {
-    // `Intl.supportedValuesOf` is the browser's own IANA list -- no vendored table and no
-    // bytes in the bundle (§6.5). A browser without it gets a plain text field.
     try {
       return Intl.supportedValuesOf('timeZone');
     } catch {
@@ -147,14 +129,13 @@
     return Number.isFinite(n) ? n : null;
   }
 
+  const text = (e: Event) => (e.currentTarget as HTMLInputElement).value;
+
   function build(): Schemas['StationInput'] {
     return {
-      // **Sent only when the operator touched the box.** The amount is stamped with the
-      // instant it was entered and that stamp is what scopes it to one season, so an
-      // omitted field means "leave the amount and its season alone" -- which is what every
-      // edit to another field on this form has to do -- and a sent one means "entered now",
-      // including when it is the same number as last time. The server cannot tell those
-      // apart from the value, so the form has to say which it is.
+      // Sent only when touched: the amount is stamped with when it was entered, which
+      // scopes it to a season. Omitted means "leave it and its season alone"; sent means
+      // "entered now", even if it is the same number.
       ...(shape.snow
         ? snowAdjustmentTouched
           ? { snow_season_adjustment_in: num(snowAdjustment) }
@@ -183,23 +164,12 @@
         baud: num(baud),
         url: url || null,
         mount: mount || null,
-        // `streaming` belongs to **`grpc_out` alone**. W2a §4a.3 is `HttpOut { auth }` and
-        // `GrpcOut { streaming: bool }`, and the configuration database enforces exactly
-        // that -- `CHECK (transport_streaming IS NULL OR COALESCE(transport_kind, '') =
-        // 'grpc_out')` -- so sending it with an `http_out` station is a refusal, not a
-        // default, and omitting it for a `grpc_out` one is a 422.
-        //
-        // **The STORED value, not the kind table's.** No kind in `SHAPES` is `grpc_out`
-        // any more (the snow gauge was the one, and its firmware serves HTTP now), so
-        // `shape.streams` is `false` for every kind -- and reading it here would quietly
-        // rewrite a stored `1` to `0` on any save of a row written by an older version.
-        // That is the opposite of what this branch is for: it exists so such a row stays
-        // editable, and `mw_station::plan` is what refuses to RUN it, with a sentence
-        // naming the columns to change.
+        // `streaming` belongs to `grpc_out` alone (the database refuses it on any other
+        // transport). Use the STORED value: no current kind streams, so the shape's
+        // `false` would rewrite a stored `1` on any save of an older row.
         streaming:
           transportKind === 'grpc_out' ? (station?.transport?.streaming ?? shape.streams) : null,
-        // The rest are carried rather than offered: this form has no control for them, and
-        // a `PUT` that omitted them would null whatever is stored.
+        // Carried, not offered: omitting them would null what is stored.
         topic: topic || null,
         group: group || null,
         method: method || null,
@@ -216,471 +186,567 @@
   }
 
   const err = (path: string) => failure?.fields.get(path);
+  const formId = $props.id();
 </script>
 
-<form onsubmit={submit}>
+<form class="station-form" onsubmit={submit} novalidate>
   {#if creating}
-    <Box title={copy.add.chooserTitle}>
-      <RadioGroup value={kind} onValueChange={(v) => (kind = v)}>
+    <fieldset class="kinds">
+      <legend>{copy.add.chooserTitle}</legend>
+      <div class="rows">
         {#each stationKinds as option (option.kind)}
-          <div class="kind">
-            <Radio value={option.kind} label={option.label} />
-            <span class="how">{option.how}</span>
-          </div>
+          <label class="kind" class:chosen={kind === option.kind}>
+            <input
+              type="radio"
+              name="{formId}-kind"
+              value={option.kind}
+              checked={kind === option.kind}
+              onchange={() => (kind = option.kind)}
+            />
+            <span class="what">
+              <span class="label">{option.label}</span>
+              <span class="how">{option.how}</span>
+            </span>
+          </label>
         {/each}
-      </RadioGroup>
-      <!--
-        §0.7's seventh row, which is a link rather than a type: a received station is a
-        pairing plus whatever a peer registers, and the schema's `stations.type` constraint
-        excludes it by name. Offered here because it is what the operator is looking for,
-        and it goes to the page §0.6 puts the pairing on.
-      -->
-      <div class="kind">
-        <a href={receivedFromPeer.href}>{receivedFromPeer.label}</a>
-        <span class="how">{receivedFromPeer.how}</span>
+        <!-- Not a type: a received station is a pairing, so this row goes to where it is set up. -->
+        <a class="kind link" href={receivedFromPeer.href}>
+          <span class="arrow" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+          </span>
+          <span class="what">
+            <span class="label">{receivedFromPeer.label}</span>
+            <span class="how">{receivedFromPeer.how}. {receivedFromPeer.note}</span>
+          </span>
+        </a>
       </div>
-      <p class="note">{receivedFromPeer.note}</p>
-      <p class="note">{copy.add.discoveryUnavailable}</p>
-    </Box>
+    </fieldset>
   {/if}
 
   {#if kind}
-    <Box title={copy.settings.sections.identity}>
-      <Field copy={copy.fields.name} required error={err('name')}>
-        {#snippet children({ id, describedBy, invalid })}
-          <Input
-            {id}
-            value={name}
-            oninput={(e) => (name = (e.currentTarget as HTMLInputElement).value)}
-            aria-describedby={describedBy}
-            aria-invalid={invalid}
-          />
-        {/snippet}
-      </Field>
-
-      {#if creating}
-        <Field
-          copy={{
-            label: 'Short name',
-            hint: 'A short, lower-case name used in addresses and in the log. Letters, digits and dashes.'
-          }}
-          required
-          error={err('key')}
-        >
+    <Section title={copy.settings.sections.identity}>
+      <div class="form">
+        <Field copy={copy.fields.name} required error={err('name')}>
           {#snippet children({ id, describedBy, invalid })}
-            <Input
+            <input
               {id}
-              value={key}
-              oninput={(e) =>
-                (key = (e.currentTarget as HTMLInputElement).value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+              class="w-md"
+              bind:value={name}
               aria-describedby={describedBy}
               aria-invalid={invalid}
-            />
-          {/snippet}
-        </Field>
-      {/if}
-
-      <Field copy={copy.fields.collecting}>
-        {#snippet children({ id, describedBy })}
-          <Toggle
-            id={id}
-            checked={collecting}
-            aria-describedby={describedBy}
-            onCheckedChange={(next) => (collecting = next)}
-          />
-        {/snippet}
-      </Field>
-    </Box>
-
-    <Box title={copy.settings.sections.connection}>
-      {#if shape.connection === 'serial-or-network'}
-        <Field
-          copy={{ label: 'How it connects', hint: 'By cable, or over the network.' }}
-          error={err('transport.kind')}
-        >
-          {#snippet children({ id, describedBy })}
-            <Select
-              id={id}
-              aria-describedby={describedBy}
-              value={transportKind}
-              onValueChange={(v) => (transportKind = v)}
-              options={[
-                { value: 'serial', label: 'By cable' },
-                { value: 'tcp_out', label: 'Over the network' }
-              ]}
-            />
-          {/snippet}
-        </Field>
-      {/if}
-
-      {#if transportKind === 'serial'}
-        <Field copy={copy.fields.device} error={err('transport.device')}>
-          {#snippet children({ id, describedBy })}
-            {#if ports.length > 0}
-              <Select
-                id={id}
-                aria-describedby={describedBy}
-                value={device}
-                onValueChange={(v) => (device = v)}
-                options={ports.map((p) => ({
-                  value: p.stable_device ?? p.device,
-                  label: p.description
-                    ? `${p.stable_device ?? p.device} — ${p.description}`
-                    : (p.stable_device ?? p.device)
-                }))}
-              />
-            {:else}
-              <Input
-                {id}
-                value={device}
-                oninput={(e) => (device = (e.currentTarget as HTMLInputElement).value)}
-                aria-describedby={describedBy}
-              />
-            {/if}
-          {/snippet}
-        </Field>
-        {#if ports.length === 0}
-          <p class="note">
-            {portsError ?? copy.add.noSerialPorts}
-            <button class="linkish" type="button" onclick={() => (transportKind = 'tcp_out')}>
-              {copy.add.chooseNetworkInstead}
-            </button>
-          </p>
-        {/if}
-
-        <Field copy={copy.fields.baud} error={err('transport.baud')}>
-          {#snippet children({ id, describedBy })}
-            <Input
-              {id}
-              type="number"
-              value={baud}
-              oninput={(e) => (baud = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-            />
-          {/snippet}
-        </Field>
-      {/if}
-
-      {#if transportKind === 'tcp_out'}
-        <Field copy={copy.fields.host} error={err('transport.host')}>
-          {#snippet children({ id, describedBy, invalid })}
-            <Input
-              {id}
-              value={host}
-              oninput={(e) => (host = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-            />
-          {/snippet}
-        </Field>
-        <Field copy={copy.fields.port} error={err('transport.port')}>
-          {#snippet children({ id, describedBy, invalid })}
-            <Input
-              {id}
-              type="number"
-              value={port}
-              oninput={(e) => (port = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-            />
-          {/snippet}
-        </Field>
-      {/if}
-
-      {#if shape.connection === 'inbound'}
-        <Field
-          copy={{
-            label: 'Where it sends to',
-            hint: 'The path on this machine the station posts its readings to.'
-          }}
-          error={err('transport.mount')}
-        >
-          {#snippet children({ id, describedBy })}
-            <Input
-              {id}
-              value={mount}
-              oninput={(e) => (mount = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-            />
-          {/snippet}
-        </Field>
-      {/if}
-
-      {#if transportKind === 'http_out' || transportKind === 'grpc_out' || transportKind === 'mqtt_sub'}
-        <Field
-          copy={{ label: 'Address to read from', hint: 'The full address this sensor answers on.' }}
-          error={err('transport.url')}
-        >
-          {#snippet children({ id, describedBy })}
-            <Input
-              {id}
-              value={url}
-              oninput={(e) => (url = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-            />
-          {/snippet}
-        </Field>
-      {/if}
-
-      {#if shape.polled}
-        <Field copy={copy.fields.pollInterval} error={err('poll_interval_seconds')}>
-          {#snippet children({ id, describedBy })}
-            <Input
-              {id}
-              type="number"
-              value={pollInterval}
-              oninput={(e) => (pollInterval = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-            />
-          {/snippet}
-        </Field>
-      {/if}
-
-      {#if shape.presentsIdentity}
-        <Field copy={copy.fields.presentedKey} error={err('presented_key')}>
-          {#snippet children({ id, describedBy })}
-            <Input
-              {id}
-              value={presentedKey}
-              oninput={(e) => (presentedKey = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-            />
-          {/snippet}
-        </Field>
-      {/if}
-
-      {#if shape.sensorMapping}
-        <Field copy={copy.fields.sensorMapping} error={err('sensor_mapping')}>
-          {#snippet children({ id, describedBy })}
-            <Input
-              {id}
-              value={sensorMapping}
-              oninput={(e) => (sensorMapping = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-            />
-          {/snippet}
-        </Field>
-      {/if}
-    </Box>
-
-    {#if shape.located}
-      <Box title={copy.settings.sections.location}>
-        <Field copy={copy.fields.latitude} error={err('latitude')}>
-          {#snippet children({ id, describedBy, invalid })}
-            <Input
-              {id}
-              value={latitude}
-              oninput={(e) => (latitude = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              inputmode="decimal"
-            />
-          {/snippet}
-        </Field>
-        <Field copy={copy.fields.longitude} error={err('longitude')}>
-          {#snippet children({ id, describedBy, invalid })}
-            <Input
-              {id}
-              value={longitude}
-              oninput={(e) => (longitude = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              inputmode="decimal"
-            />
-          {/snippet}
-        </Field>
-        <Field copy={copy.fields.altitude} note="metres" error={err('altitude_m')}>
-          {#snippet children({ id, describedBy, invalid })}
-            <Input
-              {id}
-              value={altitude}
-              oninput={(e) => (altitude = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              inputmode="decimal"
-            />
-          {/snippet}
-        </Field>
-        <Field copy={copy.fields.timezone} error={err('timezone')}>
-          {#snippet children({ id, describedBy, invalid })}
-            <!--
-              A native `input` + `datalist` rather than chonky's `Combobox`, and this is a
-              **new finding** rather than a preference: `Combobox.Root` takes only `open`,
-              `value` and `children`, and `Combobox.Input` takes only `class` and
-              `placeholder` -- so it forwards neither an `id`, an `aria-describedby`, nor
-              an input handler, and a field that cannot be labelled or described cannot
-              satisfy §0.5 or §7.4. Reported as gap **G13**.
-
-              The substitute is not a compromise here: a `datalist` is searchable,
-              keyboard-reachable, screen-reader-announced, and costs zero bytes against
-              §6.5's budget, and the list itself is the browser's own IANA database rather
-              than a vendored table.
-            -->
-            <Input
-              {id}
-              value={timezone}
-              oninput={(e) => (timezone = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              list="mw-timezones"
               autocomplete="off"
             />
-            {#if timezones.length > 0}
-              <datalist id="mw-timezones">
-                {#each timezones as zone (zone)}
-                  <option value={zone}></option>
-                {/each}
-              </datalist>
-            {/if}
           {/snippet}
         </Field>
-      </Box>
-    {/if}
 
-    {#if shape.wind || shape.snow}
-      <Box title={copy.settings.sections.calibration}>
-        {#if shape.wind}
-          <Field
-            copy={copy.fields.windDirCorrection}
-            note="degrees"
-            error={err('wind_dir_correction_degrees')}
-          >
+        {#if creating}
+          <Field copy={copy.fields.key} required error={err('key')}>
             {#snippet children({ id, describedBy, invalid })}
-              <Input
+              <input
                 {id}
+                class="w-md"
+                value={key}
+                oninput={(e) => {
+                  key = text(e).toLowerCase().replace(/[^a-z0-9-]/g, '');
+                  e.currentTarget.value = key;
+                }}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+              />
+            {/snippet}
+          </Field>
+        {/if}
+
+        <Field copy={copy.fields.collecting} required>
+          {#snippet children({ id, describedBy })}
+            <Switch
+              {id}
+              {describedBy}
+              checked={collecting}
+              onchange={(next) => (collecting = next)}
+            />
+          {/snippet}
+        </Field>
+
+        {#if shape.wind || shape.snow}
+          <Field copy={copy.fields.aprsCallsign} error={err('aprs_callsign')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <input
+                {id}
+                class="w-sm"
+                value={callsign}
+                oninput={(e) => {
+                  callsign = text(e).toUpperCase();
+                  e.currentTarget.value = callsign;
+                }}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck="false"
+              />
+            {/snippet}
+          </Field>
+        {/if}
+      </div>
+    </Section>
+
+    <Section title={copy.settings.sections.connection}>
+      <div class="form">
+        {#if shape.connection === 'serial-or-network'}
+          <Field copy={copy.fields.transport} required error={err('transport.kind')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <select
+                {id}
+                class="w-sm"
+                bind:value={transportKind}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+              >
+                <option value="serial">By cable</option>
+                <option value="tcp_out">Over the network</option>
+              </select>
+            {/snippet}
+          </Field>
+        {/if}
+
+        {#if transportKind === 'serial'}
+          <div class="form-row">
+            <Field copy={copy.fields.device} required error={err('transport.device')}>
+              {#snippet children({ id, describedBy, invalid })}
+                {#if ports.length > 0}
+                  <select
+                    {id}
+                    bind:value={device}
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
+                  >
+                    <option value="" disabled>Choose a port</option>
+                    {#if storedPortMissing}
+                      <option value={device}>{device} (not plugged in)</option>
+                    {/if}
+                    {#each ports as p (portPath(p))}
+                      <option value={portPath(p)}>
+                        {p.description ? `${portPath(p)} — ${p.description}` : portPath(p)}
+                      </option>
+                    {/each}
+                  </select>
+                {:else}
+                  <input
+                    {id}
+                    class="mono"
+                    bind:value={device}
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
+                    placeholder="/dev/ttyUSB0"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                {/if}
+              {/snippet}
+            </Field>
+            <Field copy={copy.fields.baud} required error={err('transport.baud')}>
+              {#snippet children({ id, describedBy, invalid })}
+                <input
+                  {id}
+                  class="w-sm"
+                  type="number"
+                  inputmode="numeric"
+                  value={baud}
+                  oninput={(e) => (baud = text(e))}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                />
+              {/snippet}
+            </Field>
+          </div>
+          {#if ports.length === 0}
+            <p class="note">
+              {portsError ?? copy.add.noSerialPorts}
+              <button class="btn btn-quiet btn-sm" type="button" onclick={() => (transportKind = 'tcp_out')}>
+                {copy.add.chooseNetworkInstead}
+              </button>
+            </p>
+          {/if}
+        {/if}
+
+        {#if transportKind === 'tcp_out'}
+          <div class="form-row host-port">
+            <Field copy={copy.fields.host} required error={err('transport.host')}>
+              {#snippet children({ id, describedBy, invalid })}
+                <input
+                  {id}
+                  bind:value={host}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                />
+              {/snippet}
+            </Field>
+            <Field copy={copy.fields.port} required error={err('transport.port')}>
+              {#snippet children({ id, describedBy, invalid })}
+                <input
+                  {id}
+                  class="w-xs"
+                  type="number"
+                  inputmode="numeric"
+                  value={port}
+                  oninput={(e) => (port = text(e))}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                />
+              {/snippet}
+            </Field>
+          </div>
+        {/if}
+
+        {#if shape.connection === 'inbound'}
+          <Field copy={copy.fields.mount} required error={err('transport.mount')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <input
+                {id}
+                class="w-md mono"
+                bind:value={mount}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+                autocomplete="off"
+                spellcheck="false"
+              />
+            {/snippet}
+          </Field>
+        {/if}
+
+        {#if transportKind === 'http_out' || transportKind === 'grpc_out' || transportKind === 'mqtt_sub'}
+          <Field copy={copy.fields.url} required error={err('transport.url')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <input
+                {id}
+                type="url"
+                bind:value={url}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+                autocomplete="off"
+                spellcheck="false"
+              />
+            {/snippet}
+          </Field>
+        {/if}
+
+        {#if shape.polled}
+          <Field copy={copy.fields.pollInterval} note="seconds" error={err('poll_interval_seconds')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <input
+                {id}
+                class="w-xs"
                 type="number"
-                value={windCorrection}
-                oninput={(e) => (windCorrection = (e.currentTarget as HTMLInputElement).value)}
+                inputmode="numeric"
+                min="1"
+                value={pollInterval}
+                oninput={(e) => (pollInterval = text(e))}
                 aria-describedby={describedBy}
                 aria-invalid={invalid}
               />
             {/snippet}
           </Field>
         {/if}
-        {#if shape.snow}
-          <Field
-            copy={copy.fields.snowBaseDistance}
-            note="millimetres"
-            error={err('snow_base_distance_mm')}
-          >
-            {#snippet children({ id, describedBy })}
-              <Input
+
+        {#if shape.presentsIdentity}
+          <Field copy={copy.fields.presentedKey} error={err('presented_key')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <input
                 {id}
-                type="number"
-                value={snowBase}
-                oninput={(e) => (snowBase = (e.currentTarget as HTMLInputElement).value)}
+                class="w-md"
+                bind:value={presentedKey}
                 aria-describedby={describedBy}
-              />
-            {/snippet}
-          </Field>
-          <Field
-            copy={copy.fields.snowSeasonAdjustment}
-            note={seasonNote}
-            error={err('snow_season_adjustment_in')}
-          >
-            {#snippet children({ id, describedBy })}
-              <Input
-                {id}
-                type="number"
-                min="0"
-                step="0.1"
-                value={snowAdjustment}
-                oninput={(e) => {
-                  snowAdjustment = (e.currentTarget as HTMLInputElement).value;
-                  snowAdjustmentTouched = true;
-                }}
-                aria-describedby={describedBy}
+                aria-invalid={invalid}
+                autocomplete="off"
+                spellcheck="false"
               />
             {/snippet}
           </Field>
         {/if}
-        <Field copy={copy.fields.aprsCallsign} error={err('aprs_callsign')}>
-          {#snippet children({ id, describedBy })}
-            <Input
-              {id}
-              value={callsign}
-              oninput={(e) => (callsign = (e.currentTarget as HTMLInputElement).value.toUpperCase())}
-              aria-describedby={describedBy}
-            />
-          {/snippet}
-        </Field>
-      </Box>
+
+        {#if shape.sensorMapping}
+          <Field copy={copy.fields.sensorMapping} error={err('sensor_mapping')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <input
+                {id}
+                bind:value={sensorMapping}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+                autocomplete="off"
+                spellcheck="false"
+              />
+            {/snippet}
+          </Field>
+        {/if}
+      </div>
+    </Section>
+
+    {#if shape.located}
+      <Section title={copy.settings.sections.location}>
+        <div class="form">
+          <div class="form-row">
+            <Field copy={copy.fields.latitude} error={err('latitude')}>
+              {#snippet children({ id, describedBy, invalid })}
+                <input
+                  {id}
+                  bind:value={latitude}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                  inputmode="decimal"
+                  autocomplete="off"
+                />
+              {/snippet}
+            </Field>
+            <Field copy={copy.fields.longitude} error={err('longitude')}>
+              {#snippet children({ id, describedBy, invalid })}
+                <input
+                  {id}
+                  bind:value={longitude}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                  inputmode="decimal"
+                  autocomplete="off"
+                />
+              {/snippet}
+            </Field>
+            <Field copy={copy.fields.altitude} note="metres" error={err('altitude_m')}>
+              {#snippet children({ id, describedBy, invalid })}
+                <input
+                  {id}
+                  bind:value={altitude}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                  inputmode="decimal"
+                  autocomplete="off"
+                />
+              {/snippet}
+            </Field>
+          </div>
+          <Field copy={copy.fields.timezone} error={err('timezone')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <!-- input + datalist: searchable, labelled, and no extra bytes. -->
+              <input
+                {id}
+                class="w-md"
+                bind:value={timezone}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+                list={timezones.length > 0 ? `${formId}-tz` : undefined}
+                autocomplete="off"
+                spellcheck="false"
+              />
+              {#if timezones.length > 0}
+                <datalist id={`${formId}-tz`}>
+                  {#each timezones as zone (zone)}
+                    <option value={zone}></option>
+                  {/each}
+                </datalist>
+              {/if}
+            {/snippet}
+          </Field>
+        </div>
+      </Section>
     {/if}
 
-    <!--
-      **Shown whenever there is a failure, not only when no field error came with it.**
-      Suppressing it when `fields` is non-empty assumes every field path has a control on
-      this form to land on, and §7.2's paths include ones that do not -- `transport.*` on a
-      kind whose form omits the field, or a `plan()` error about a different station. The
-      operator then sees a Save that does nothing at all, which is the exact defect §2
-      exists against.
-    -->
+    {#if shape.wind || shape.snow}
+      <Section title={copy.settings.sections.calibration}>
+        <div class="form">
+          {#if shape.wind}
+            <Field
+              copy={copy.fields.windDirCorrection}
+              note="degrees"
+              error={err('wind_dir_correction_degrees')}
+            >
+              {#snippet children({ id, describedBy, invalid })}
+                <input
+                  {id}
+                  class="w-xs"
+                  type="number"
+                  value={windCorrection}
+                  oninput={(e) => (windCorrection = text(e))}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                />
+              {/snippet}
+            </Field>
+          {/if}
+          {#if shape.snow}
+            <Field
+              copy={copy.fields.snowBaseDistance}
+              note="millimetres"
+              error={err('snow_base_distance_mm')}
+            >
+              {#snippet children({ id, describedBy, invalid })}
+                <input
+                  {id}
+                  class="w-xs"
+                  type="number"
+                  value={snowBase}
+                  oninput={(e) => (snowBase = text(e))}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                />
+              {/snippet}
+            </Field>
+            <Field
+              copy={copy.fields.snowSeasonAdjustment}
+              note={seasonNote}
+              error={err('snow_season_adjustment_in')}
+            >
+              {#snippet children({ id, describedBy, invalid })}
+                <input
+                  {id}
+                  class="w-xs"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  value={snowAdjustment}
+                  oninput={(e) => {
+                    snowAdjustment = text(e);
+                    snowAdjustmentTouched = true;
+                  }}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                />
+              {/snippet}
+            </Field>
+          {/if}
+        </div>
+      </Section>
+    {/if}
+
+    <!-- Shown on every failure: some field paths have no control on this form to land on. -->
     {#if failure}
-      <p class="error" role="alert">{failure.summary}</p>
-      {#if failure.fields.size > 0}
-        <ul class="error">
-          {#each [...failure.fields] as [field, message] (field)}
-            <li>{message}</li>
-          {/each}
-        </ul>
-      {/if}
+      <Notice tone="danger" title={failure.summary} role="alert">
+        {#if failure.fields.size > 0}
+          <ul class="errors">
+            {#each [...failure.fields] as [field, message] (field)}
+              <li>{message}</li>
+            {/each}
+          </ul>
+        {/if}
+      </Notice>
     {/if}
 
-    <div class="actions">
-      <!-- §0.7: Test is the primary action and Save is enabled regardless. The check
-           itself needs `POST /api/v1/checks/*`, which no work item creates yet, so the
-           affordance says that rather than being a button that does nothing. -->
-      <Button variant="default" disabled title={copy.add.testUnavailable}>
-        {copy.add.testFirst}
-      </Button>
-      <Button type="submit" variant="primary" disabled={busy || !name || !kind}>
-        {busy ? common.saving : common.save}
-      </Button>
+    <div class="foot">
+      {#if confirm}
+        {@render confirm()}
+      {:else}
+        <div class="actions">
+          <button type="submit" class="btn btn-primary" disabled={busy || !name || !kind}>
+            {busy ? common.saving : common.save}
+          </button>
+        </div>
+      {/if}
     </div>
-    <p class="note">{copy.add.saveAnywayHint}</p>
-    <p class="note">{copy.add.testUnavailable}</p>
   {/if}
 </form>
 
 <style>
-  .kind {
+  .station-form {
+    max-width: var(--form-max);
     display: flex;
-    align-items: baseline;
-    gap: 0.75rem;
-    padding-block: 0.2rem;
+    flex-direction: column;
+    gap: var(--space-7);
+  }
+  .station-form :global(.section + .section) {
+    margin-top: 0;
   }
 
+  /* Type chooser: a list of large radio rows, not cards. */
+  .kinds {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  legend {
+    padding: 0;
+    margin-bottom: var(--space-3);
+    font-size: var(--text-lg);
+    font-weight: 650;
+  }
+  .rows {
+    border-top: 1px solid var(--rule);
+  }
+  .kind {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-3);
+    min-height: 44px;
+    border-bottom: 1px solid var(--rule);
+    cursor: pointer;
+    color: var(--ink);
+    transition: background 150ms var(--ease);
+  }
+  .kind:hover {
+    background: var(--bg-hover);
+    text-decoration: none;
+  }
+  .kind.chosen {
+    background: var(--accent-soft);
+  }
+  .kind input {
+    margin-top: 3px;
+    flex: none;
+  }
+  .kind:has(input:focus-visible) {
+    box-shadow: var(--focus);
+    border-radius: var(--radius);
+  }
+  .what {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .label {
+    font-weight: 600;
+  }
   .how {
-    font-size: var(--text-xs);
-    color: var(--color-text-muted);
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+  }
+  .link .arrow {
+    display: flex;
+    width: 16px;
+    height: 1.4em;
+    align-items: center;
+    color: var(--link);
+    flex: none;
+  }
+  .link .label {
+    color: var(--link);
+  }
+
+  .host-port {
+    grid-template-columns: minmax(0, 1fr) 7rem;
+  }
+  @media (max-width: 480px) {
+    .host-port {
+      grid-template-columns: 1fr;
+    }
   }
 
   .note {
-    margin: 0.25rem 0 0;
-    font-size: var(--text-xs);
-    color: var(--color-text-muted);
-    max-width: 70ch;
-  }
-
-  .error {
-    color: var(--color-danger);
     font-size: var(--text-sm);
+    color: var(--ink-2);
   }
-
-  .actions {
+  .foot {
     display: flex;
-    gap: 0.75rem;
-    margin-block-start: 1rem;
-    flex-wrap: wrap;
+    flex-direction: column;
+    gap: var(--space-2);
   }
-
-  .linkish {
-    background: none;
-    border: none;
-    padding: 0;
-    color: var(--color-primary);
-    cursor: pointer;
-    font: inherit;
-    text-decoration: underline;
+  .errors {
+    margin: var(--space-1) 0 0;
+    padding-left: 1.2em;
   }
 </style>

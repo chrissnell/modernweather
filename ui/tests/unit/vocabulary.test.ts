@@ -3,14 +3,14 @@ import {
   common,
   destinations,
   nav,
+  systemNav,
   needsAttention,
   spins,
   stationKinds,
   receivedFromPeer,
   stations,
   storage,
-  system,
-  variantFor
+  system
 } from '../../src/lib/copy';
 import { shapeFor, knownKinds } from '../../src/lib/live/stationform';
 import { allPages, inventory } from '../../src/lib/pages';
@@ -47,8 +47,8 @@ function offenders(text: string): string[] {
 
 describe('the user-facing vocabulary', () => {
   it('names no internal term in the navigation', () => {
-    for (const item of nav) {
-      expect(offenders(`${item.label} ${item.summary}`)).toEqual([]);
+    for (const item of [...nav, ...systemNav]) {
+      expect(offenders(item.label)).toEqual([]);
     }
   });
 
@@ -77,8 +77,6 @@ describe('the user-facing vocabulary', () => {
   it('keeps the words that are the operator’s own', () => {
     // §0.3: "station" and "website" are not jargon in the other direction, and APRS/CWOP
     // keeps its own words because the audience has a callsign.
-    // Case-insensitive: the claim is about which words the nav uses, and the labels are
-    // in title case.
     const labels = nav.map((n) => n.label).join(' ').toLowerCase();
     expect(labels).toContain('station');
     expect(labels).toContain('website');
@@ -126,19 +124,7 @@ describe('§0.5’s hint standard', () => {
 });
 
 describe('§0.4’s badge tones', () => {
-  it('maps a tone to the chonky variant of the same name', () => {
-    expect(variantFor('success')).toBe('success');
-    expect(variantFor('warning')).toBe('warning');
-    expect(variantFor('danger')).toBe('danger');
-    expect(variantFor('info')).toBe('info');
-    // chonky calls it `default`; §0.4 calls it neutral.
-    expect(variantFor('neutral')).toBe('default');
-    expect(variantFor('something-new')).toBe('default');
-  });
-
   it('spins only the two states that have no honest colour', () => {
-    // §6.3 gap G3: `Starting` and `Stopping` get `info` plus a spinner until a `pending`
-    // variant exists upstream.
     expect(spins('starting')).toBe(true);
     expect(spins('stopping')).toBe(true);
     expect(spins('running')).toBe(false);

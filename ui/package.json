@@ -13,29 +13,25 @@
     "e2e": "playwright test"
   },
   "devDependencies": {
+    "@eslint/js": "^9.16.0",
     "@playwright/test": "^1.49.0",
     "@sveltejs/adapter-static": "^3.0.6",
     "@sveltejs/kit": "^2.9.0",
     "@sveltejs/vite-plugin-svelte": "^5.0.0",
+    "@testing-library/svelte": "^5.2.4",
     "@types/node": "^22.10.0",
     "eslint": "^9.16.0",
     "eslint-plugin-svelte": "^2.46.0",
+    "globals": "^15.13.0",
+    "jsdom": "^25.0.1",
     "svelte": "^5.14.0",
     "svelte-check": "^4.1.0",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.18.0",
     "vite": "^6.0.0",
-    "vitest": "^2.1.0",
-    "@testing-library/svelte": "^5.2.4",
-    "jsdom": "^25.0.1",
-    "@eslint/js": "^9.16.0",
-    "globals": "^15.13.0"
+    "vitest": "^2.1.0"
   },
   "dependencies": {
-    "@chrissnell/chonky-ui": "^0.4.2",
-    "@internationalized/date": "^3.6.0",
-    "bits-ui": "^2.0.0",
-    "lucide-svelte": "^0.577.0",
     "openapi-fetch": "^0.13.0"
   }
 }

@@ -2,102 +2,136 @@ import { field, type FieldCopy } from './types';
 
 export const storage = {
   index: {
-    title: 'Data Storage',
+    title: 'Storage',
     blurb: 'Where your readings are kept, and who else gets them.',
     database: 'Weather database',
-    databaseSummary: 'Where your readings are kept.',
-    send: 'Send my readings to another RemoteWeather',
-    sendSummary: 'Forward every reading to a peer that keeps them too.',
-    receive: 'Receive readings from another RemoteWeather',
-    receiveSummary: 'Accept readings from peers and treat them as stations.'
+    databaseSummary: 'Keeps your history. Every install needs one.',
+    databaseMissing: 'Not set up',
+    send: 'Send to another RemoteWeather',
+    sendSummary: 'Copy every reading to another RemoteWeather.',
+    receive: 'Receive from another RemoteWeather',
+    receiveSummary: 'Accept readings from other RemoteWeather installs.',
+    open: 'Open',
+    setUp: 'Set up'
   },
   database: {
-    title: 'Weather Database',
-    blurb: 'Your readings are written here, and your website reads history from it.',
-    sections: { connection: 'Connection', state: 'How it is going' },
-    oldestReading: 'Oldest reading',
-    size: 'Size on disk',
-    summaryHistory: 'Summary history',
-    summaryHistoryNote:
-      'Hourly and daily summaries are built from your readings so a year of history draws quickly.',
+    title: 'Weather database',
+    blurb: 'PostgreSQL with TimescaleDB. Your readings and history are kept here.',
+    sections: { connection: 'Connection', state: 'Status' },
+    summaryHistoryNote: 'Hourly and daily summaries are built here so long charts draw quickly.',
+    needsZone: {
+      heading: 'Set a time zone on each station first',
+      body: 'Daily totals start at each station’s midnight. Missing a time zone:'
+    },
     noDatabase: {
-      heading: 'No Weather Database Yet',
-      body: 'Live readings still work and your phone app still works. A database is what gives you history.'
+      heading: 'No weather database yet',
+      body: 'Live readings work without one, but history needs it. Enter the connection below.'
     },
     unreachable: {
       heading: "Can't reach the weather database",
-      body: 'Readings are being held and will be written when it comes back. Your website and the phone app are unaffected.',
+      body: 'Readings are held and written when it comes back. Your website and phone app keep working.',
       held: (n: number) => `${n} readings waiting to be written.`
     },
-    connectivityNote:
-      'Saving a connection the database refuses is still a legitimate save — it may be down, or about to be set up. The save succeeds and the status above says what happened.',
+    nothingWriting: 'Nothing is writing readings yet.',
+    setup: {
+      summary: 'Setting up a database for the first time?',
+      body: 'Install PostgreSQL and TimescaleDB, then run this in psql as the postgres user:',
+      sql: "CREATE USER remoteweather WITH PASSWORD 'choose-a-password';\nCREATE DATABASE weather OWNER remoteweather;\n\\c weather\nCREATE EXTENSION IF NOT EXISTS timescaledb;",
+      after: 'Then enter localhost, weather, remoteweather and that password below.'
+    },
     credentialsNeeded:
-      'The user and password are needed to change any of this. RemoteWeather never sends a stored password back to this page, so there is nothing a blank box could keep.',
-    unavailable:
-      'Database size and oldest reading are not in this version. The status above is what the running system reports.'
+      'Enter the user and password. The stored ones are never shown, so each save needs them.',
+    missingHostOrName: 'Enter a host and a database name.',
+    storedUser: 'Stored, not shown.',
+    sslModes: [
+      { value: 'require', label: 'require: encrypt the connection' },
+      { value: 'prefer', label: 'prefer: encrypt if the server offers it' },
+      { value: 'disable', label: 'disable: no encryption (same machine only)' },
+      {
+        value: 'verify-full',
+        label: 'verify-full: encrypt and check the certificate'
+      }
+    ]
   },
   send: {
-    title: 'Send My Readings to Another RemoteWeather',
-    blurb: 'Every reading is forwarded to a peer, which keeps its own copy.',
-    sections: { connection: 'Where to send', state: 'How it is going' },
+    title: 'Send to another RemoteWeather',
+    blurb: 'Every reading is also sent to another RemoteWeather, which keeps its own copy.',
+    sections: { state: 'Status' },
+    notSending: {
+      heading: 'Not sending to anyone',
+      body: 'No other RemoteWeather is set up to receive your readings.'
+    },
+    nothingToReport: 'This machine holds no unsent readings and has no peers.',
     unsent: 'Unsent readings',
     unsentWaiting: (n: number, size: string) => `${n} readings waiting to be sent (${size}).`,
+    unsentBytes: (size: string) => `${size} waiting to be sent.`,
     unsentNone: 'Nothing is waiting. Every reading has been delivered.',
-    lastDelivery: 'Last successful delivery',
-    /** N-11: W7's `spool_time_remaining_seconds`, in the §0.4 register. */
-    timeRemaining: (human: string) =>
-      `At the current rate there is room for about ${human} more before the oldest unsent readings are given up on.`,
-    timeRemainingUnknown:
-      'There is not enough recent traffic to say how long the waiting readings will fit for.',
-    /** N-11: W7 §3.5's `ceiling < max_lag x rate` advisory. */
+    lastDelivery: 'Last delivery',
+    timeRemaining: (human: string) => `Room for about ${human} more at the current rate.`,
+    timeRemainingUnknown: 'Not enough recent traffic to say how long the room will last.',
     ceilingAdvisory: (ceiling: string, lag: string, needed: string) =>
-      `Unsent readings are allowed to use ${ceiling} and are given up on after ${lag}. At the current rate that needs ${needed}, so a peer that goes away for the full period will lose the oldest readings before the time limit does.`,
+      `Unsent readings may use ${ceiling} and are dropped after ${lag}. At the current rate that needs ${needed}, so a long outage loses the oldest readings first.`,
     ceilingAdvisoryOk: (ceiling: string, lag: string) =>
-      `Unsent readings are allowed to use ${ceiling}, which at the current rate covers the full ${lag} a peer may be away for.`,
-    /** N-11: labelled peer-reported wherever it appears (W7 D-40). */
-    peerReported: 'Peer-reported',
-    peerReportedDepth: (n: number) => `${n} readings, as reported by the peer itself`,
+      `${ceiling} of room covers the full ${lag}.`,
+    peerReported: 'Reported by the peer',
+    peerReportedDepth: (n: number) => `${n} readings`,
     peerReportedNote:
-      'This number comes from the peer, not from this machine. If the two disagree, the one above is what this machine knows it still holds.',
-    peerReportedNone: 'The peer has not reported a figure.'
+      'These figures come from the peers. The figure above is what this machine holds.',
+    peerReportedNone: 'Not reported'
   },
   receive: {
-    title: 'Receive Readings from Another RemoteWeather',
-    blurb: 'Peers send readings here, and they appear under My weather stations.',
-    sections: { listener: 'How peers reach us', peers: 'Peers', enrolment: 'Enrolment' },
-    peerColumns: { name: 'Peer', stations: 'Stations', lastSeen: 'Last seen', depth: 'Unsent' },
-    noPeers: {
-      heading: 'No Peers Yet',
-      body: 'Nothing is sending readings to this machine over a peer link.'
+    title: 'Receive from another RemoteWeather',
+    blurb: 'Readings from other installs appear under Stations.',
+    sections: { listener: 'Status', peers: 'Peers', enrolment: 'Enrolment' },
+    notAccepting: 'Not accepting readings from other installs.',
+    peerColumns: {
+      name: 'Peer',
+      stations: 'Stations',
+      lastSeen: 'Last seen',
+      depth: 'Unsent (reported)'
     },
-    /** N-11: outstanding enrolment tokens -- leaving enrolment open is the mistake. */
+    noPeers: {
+      heading: 'No peers yet',
+      body: 'Nothing is sending readings to this machine.'
+    },
+    notCollector: 'This machine doesn’t accept new peers.',
+    open: 'Open',
+    closed: 'Closed',
     enrolmentOpen: (n: number) =>
       n === 1
-        ? 'One enrolment code is still outstanding. Anyone holding it can enrol a new peer.'
-        : `${n} enrolment codes are still outstanding. Anyone holding one can enrol a new peer.`,
-    enrolmentNone: 'No enrolment codes are outstanding. Nothing new can enrol right now.',
-    enrolmentColumns: { code: 'Code', issued: 'Issued', expires: 'Expires', uses: 'Uses left' },
+        ? 'One enrolment code is outstanding. Anyone holding it can enrol a new peer.'
+        : `${n} enrolment codes are outstanding. Anyone holding one can enrol a new peer.`,
+    enrolmentNone: 'No enrolment codes are outstanding.',
+    enrolmentColumns: { peer: 'Peer', issued: 'Issued', expires: 'Expires' },
     enrolmentLog: 'Enrolment history',
-    enrolmentLogColumns: { when: 'When', peer: 'Peer', outcome: 'Outcome', source: 'From' },
+    enrolmentLogColumns: { when: 'When', peer: 'Peer', outcome: 'Outcome' },
     enrolmentLogEmpty: 'Nothing has enrolled yet.',
-    revoke: 'Revoke',
-    revokeTitle: 'Revoke this enrolment code?',
-    revokeBody: 'Anyone still holding it will be refused. Peers that already enrolled are unaffected.',
-    unavailable:
-      'Issuing and revoking enrolment codes from this screen is not in this version. What is outstanding is shown above.'
+    outcomes: {
+      used: 'Enrolled',
+      expired: 'Expired unused',
+      open: 'Still open'
+    },
+    unavailable: 'Issuing and revoking codes from here isn’t available yet.'
   },
   fields: {
-    host: field({ label: 'Host', hint: 'The machine the database runs on.' }),
-    port: field({ label: 'Port', hint: 'The port it listens on. PostgreSQL uses 5432.' }),
-    database: field({ label: 'Database', hint: 'The name of the database to write into.' }),
-    user: field({ label: 'User', hint: 'The database user to connect as.' }),
+    host: field({
+      label: 'Host',
+      hint: 'Hostname or IP address. Use localhost if it runs on this machine.'
+    }),
+    port: field({ label: 'Port', hint: 'Usually 5432.' }),
+    database: field({
+      label: 'Database',
+      hint: 'The database name, for example weather.'
+    }),
+    user: field({
+      label: 'User',
+      hint: 'The database user RemoteWeather connects as.'
+    }),
     password: field({ label: 'Password', hint: "That user's password." }),
     sslMode: field({
-      // §0.5's 90-character cap again: W5's worked example for this field is 105, so the
-      // second sentence moves into the disclosure rather than being truncated.
       label: 'SSL mode',
-      hint: 'How to encrypt the connection to the database.',
-      more: "Use 'require' unless the database is on this same machine, in which case 'disable' is honest and faster. 'verify-full' additionally checks the database's certificate, which needs a certificate authority both ends agree on."
+      hint: 'Use require, or disable if the database is on this machine.',
+      more: "'require' encrypts the connection. 'disable' is fine when the database runs on this same machine. 'verify-full' also checks the database's certificate, which needs a certificate authority both ends trust."
     }),
     timezone: field({
       label: 'Time zone',
@@ -117,15 +151,15 @@ export const storage = {
     }),
     listenPort: field({
       label: 'Listening port',
-      hint: 'The port peers connect to. The phone app uses this port too.'
+      hint: 'Other installs connect here. The phone app uses it too.'
     }),
     spoolCeiling: field({
       label: 'Room for unsent readings',
-      hint: 'How much disk unsent readings may use before the oldest are given up on.'
+      hint: 'Disk space unsent readings may use before the oldest are dropped.'
     }),
     spoolMaxLag: field({
-      label: 'Give up after',
-      hint: 'How long a peer may be away before the readings waiting for it are abandoned.'
+      label: 'Drop after',
+      hint: 'How long readings wait for a peer before they are dropped.'
     })
   } satisfies Record<string, FieldCopy>
 };

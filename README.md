@@ -102,5 +102,5 @@ Recorded with rationale in `docs/rewrite/W0-spike-and-decisions.md`, which becom
   OpenAPI and TypeScript; identifiers are allocated once and never reused
 - schema changes only via migrations — no DDL at startup
 - admin auth is a username and password, one administrator, no RBAC
-- management UI is **Svelte** on the [`chonky`](https://github.com/chrissnell/chonky) toolkit
+- management UI is **Svelte** with its own small component set (`ui/src/lib/ui/`), no UI toolkit
 - internal vocabulary is not user-facing vocabulary

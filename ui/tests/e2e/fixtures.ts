@@ -50,7 +50,7 @@ export const test = base.extend<{ daemon: Daemon; signedIn: Daemon }>({
     await page.getByLabel('Username').fill(ADMIN.username);
     await page.getByLabel('Password', { exact: true }).fill(ADMIN.password);
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
     await use(daemon);
   }
 });

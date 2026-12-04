@@ -1,0 +1,425 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-04T18:55:44.940950+00:00",
+  "title": "Design System: RemoteWeather management console",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Action Forest",
+        "canonical": "#1d5c3a",
+        "tonalRamp": [
+          "#0a193c",
+          "#102964",
+          "#183e96",
+          "#1d5c3a",
+          "#6386d8",
+          "#9bb1e6",
+          "#c7d4f1",
+          "#e9eefa"
+        ]
+      },
+      "ok": {
+        "role": "state",
+        "displayName": "Running Green",
+        "canonical": "#1a8a43",
+        "tonalRamp": [
+          "#0a2315",
+          "#103a23",
+          "#195634",
+          "#1a8a43",
+          "#649d7e",
+          "#9bc0ac",
+          "#c8dcd1",
+          "#e9f1ec"
+        ]
+      },
+      "wait": {
+        "role": "state",
+        "displayName": "Waiting Slate",
+        "canonical": "#64748b",
+        "tonalRamp": [
+          "#251232",
+          "#3d1e54",
+          "#5c2e7e",
+          "#64748b",
+          "#a277c2",
+          "#c3a8d8",
+          "#decee9",
+          "#f2ecf6"
+        ]
+      },
+      "warn": {
+        "role": "state",
+        "displayName": "Limited Amber",
+        "canonical": "#e0a200",
+        "tonalRamp": [
+          "#311c00",
+          "#522e00",
+          "#7a4500",
+          "#e0a200",
+          "#bf8d4c",
+          "#d6b68c",
+          "#e8d6bf",
+          "#f6efe6"
+        ]
+      },
+      "bad": {
+        "role": "state",
+        "displayName": "Stopped Red",
+        "canonical": "#d92d20",
+        "tonalRamp": [
+          "#3b0d0a",
+          "#621610",
+          "#932019",
+          "#d92d20",
+          "#d66b64",
+          "#e4a09b",
+          "#f0cac8",
+          "#f9eae9"
+        ]
+      },
+      "off": {
+        "role": "state",
+        "displayName": "Off Grey",
+        "canonical": "#9aa1ab",
+        "tonalRamp": [
+          "#292c2f",
+          "#45494e",
+          "#686e76",
+          "#9aa1ab",
+          "#adb3ba",
+          "#caced3",
+          "#e2e4e6",
+          "#f3f4f5"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#111418",
+        "tonalRamp": [
+          "#050607",
+          "#080a0c",
+          "#0d0f12",
+          "#111418",
+          "#585a5d",
+          "#949597",
+          "#c4c4c5",
+          "#e7e8e8"
+        ]
+      },
+      "ink-2": {
+        "role": "neutral",
+        "displayName": "Ink 2",
+        "canonical": "#4e5662",
+        "tonalRamp": [
+          "#171a1d",
+          "#272b31",
+          "#3a404a",
+          "#4e5662",
+          "#838991",
+          "#afb3b8",
+          "#d3d5d8",
+          "#edeeef"
+        ]
+      },
+      "ink-3": {
+        "role": "neutral",
+        "displayName": "Ink 3",
+        "canonical": "#6b7380",
+        "tonalRamp": [
+          "#202326",
+          "#363a40",
+          "#505660",
+          "#6b7380",
+          "#979da6",
+          "#bcc0c6",
+          "#dadcdf",
+          "#f0f1f2"
+        ]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Rule",
+        "canonical": "#dde1e6",
+        "tonalRamp": [
+          "#424445",
+          "#6e7073",
+          "#a6a9ac",
+          "#dde1e6",
+          "#e7eaee",
+          "#f0f2f4",
+          "#f6f8f9",
+          "#fcfcfc"
+        ]
+      },
+      "bg": {
+        "role": "neutral",
+        "displayName": "White Ground",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#4d4d4d",
+          "#808080",
+          "#bfbfbf",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff"
+        ]
+      },
+      "bg-side": {
+        "role": "neutral",
+        "displayName": "Sidebar Grey",
+        "canonical": "#f4f5f7",
+        "tonalRamp": [
+          "#494a4a",
+          "#7a7a7c",
+          "#b7b8b9",
+          "#f4f5f7",
+          "#f7f8f9",
+          "#fafafb",
+          "#fcfcfd",
+          "#fefefe"
+        ]
+      },
+      "bg-sunk": {
+        "role": "neutral",
+        "displayName": "Sunk Grey",
+        "canonical": "#f7f8fa",
+        "tonalRamp": [
+          "#4a4a4b",
+          "#7c7c7d",
+          "#b9babc",
+          "#f7f8fa",
+          "#f9fafc",
+          "#fbfcfd",
+          "#fdfdfe",
+          "#fefefe"
+        ]
+      },
+      "bg-hover": {
+        "role": "neutral",
+        "displayName": "Hover Grey",
+        "canonical": "#eceef2",
+        "tonalRamp": [
+          "#474749",
+          "#767779",
+          "#b1b2b6",
+          "#eceef2",
+          "#f2f3f6",
+          "#f6f7f9",
+          "#fafbfc",
+          "#fdfdfe"
+        ]
+      },
+      "field-border": {
+        "role": "neutral",
+        "displayName": "Field Border",
+        "canonical": "#b9c0c9",
+        "tonalRamp": [
+          "#383a3c",
+          "#5c6064",
+          "#8b9097",
+          "#b9c0c9",
+          "#ced3d9",
+          "#e0e3e7",
+          "#eeeff2",
+          "#f8f9fa"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Page title",
+        "purpose": "The h1 in PageHeader, one per page."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "h2 outside sections, e.g. dialog titles."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "All running text; tabular figures on."
+      },
+      "body-strong": {
+        "displayName": "Bold body",
+        "purpose": "Labels, buttons, row names."
+      },
+      "small": {
+        "displayName": "Small",
+        "purpose": "Hints, table column headings, sub-lines, counts."
+      },
+      "label": {
+        "displayName": "Section label",
+        "purpose": "Uppercase section headings on an ink rule; nowhere else."
+      },
+      "literal": {
+        "displayName": "Literal",
+        "purpose": "Values the owner copies or compares: addresses, keys, raw errors, logs."
+      }
+    },
+    "shadows": [
+      {
+        "name": "overlay",
+        "value": "0 12px 32px rgba(17, 20, 24, 0.18), 0 2px 6px rgba(17, 20, 24, 0.08)",
+        "purpose": "Dialogs, toasts and the go-to-page box only. Dark mode: 0 12px 32px rgba(0, 0, 0, 0.5)."
+      },
+      {
+        "name": "focus",
+        "value": "0 0 0 2px var(--bg), 0 0 0 4px var(--accent)",
+        "purpose": "Focus ring on everything except fields."
+      },
+      {
+        "name": "field-focus",
+        "value": "0 0 0 3px var(--accent-soft)",
+        "purpose": "Glow around a focused field, with a forest-green border."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Hover and border transitions, 150ms. Removed under prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "overview-stack",
+        "value": "1000px",
+        "purpose": "Overview problem/effect and three columns stack."
+      },
+      {
+        "name": "shell",
+        "value": "900px",
+        "purpose": "Sidebar becomes a top bar with a menu drawer."
+      },
+      {
+        "name": "phone",
+        "value": "720px",
+        "purpose": "Controls grow to 44px; key/value lists go single column."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The main action; one per group, first in order.",
+      "html": "<button class=\"ds-btn ds-btn-primary\">Save</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;height:36px;padding:0 14px;border-radius:6px;border:1px solid var(--field-border,#b9c0c9);background:var(--bg,#fff);color:var(--ink,#111418);font-family:'Public Sans',system-ui,sans-serif;font-size:15px;font-weight:600;cursor:pointer;transition:background 150ms cubic-bezier(0.16,1,0.3,1)}.ds-btn:focus-visible{outline:none;box-shadow:0 0 0 2px #fff,0 0 0 4px #1d5c3a}.ds-btn-primary{background:var(--accent,#1d5c3a);border-color:var(--accent,#1d5c3a);color:var(--accent-ink,#fff)}.ds-btn-primary:hover{background:var(--accent-hover,#16482d);border-color:var(--accent-hover,#16482d)}"
+    },
+    {
+      "name": "Default Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Secondary actions: cancel, details.",
+      "html": "<button class=\"ds-btn2\">Details</button>",
+      "css": ".ds-btn2{height:36px;padding:0 14px;border-radius:6px;border:1px solid var(--field-border,#b9c0c9);background:var(--bg,#fff);color:var(--ink,#111418);font-family:'Public Sans',system-ui,sans-serif;font-size:15px;font-weight:600;cursor:pointer}.ds-btn2:hover{background:var(--bg-hover,#eceef2)}.ds-btn2:focus-visible{outline:none;box-shadow:0 0 0 2px #fff,0 0 0 4px #1d5c3a}"
+    },
+    {
+      "name": "Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Minor in-place actions.",
+      "html": "<button class=\"ds-btn-quiet\">Use a different port</button>",
+      "css": ".ds-btn-quiet{height:36px;padding:0 8px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--accent,#1d5c3a);font-family:'Public Sans',system-ui,sans-serif;font-size:15px;font-weight:600;cursor:pointer}.ds-btn-quiet:hover{background:var(--accent-soft,#e7f2ec)}"
+    },
+    {
+      "name": "Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Label, control, one-line hint. Every control goes through Field.",
+      "html": "<div class=\"ds-field\"><label for=\"ds-n\">Station name</label><input id=\"ds-n\" class=\"ds-input\" value=\"Backyard\"><p class=\"ds-hint\">What you call it. Shown on your website.</p></div>",
+      "css": ".ds-field{display:flex;flex-direction:column;gap:6px;font-family:'Public Sans',system-ui,sans-serif;font-size:15px;color:var(--ink,#111418)}.ds-field label{font-weight:600}.ds-input{height:36px;padding:0 10px;max-width:28rem;border:1px solid var(--field-border,#b9c0c9);border-radius:6px;background:var(--bg,#fff);color:inherit;font:inherit;transition:border-color 150ms}.ds-input:hover{border-color:var(--ink-3,#6b7380)}.ds-input:focus-visible{outline:none;border-color:var(--accent,#1d5c3a);box-shadow:0 0 0 3px var(--accent-soft,#e7f2ec)}.ds-hint{margin:0;font-size:13px;color:var(--ink-2,#4e5662)}"
+    },
+    {
+      "name": "Section",
+      "kind": "custom",
+      "description": "Uppercase heading on a 1px ink rule; structure without a box.",
+      "html": "<section class=\"ds-section\"><header><h2>Connection<span>2</span></h2></header><p>Content</p></section>",
+      "css": ".ds-section{font-family:'Public Sans',system-ui,sans-serif;font-size:15px;color:var(--ink,#111418)}.ds-section header{padding-bottom:8px;border-bottom:1px solid var(--rule-strong,#111418);margin-bottom:16px}.ds-section h2{margin:0;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.07em}.ds-section h2 span{margin-left:8px;color:var(--ink-3,#6b7380);font-weight:600}"
+    },
+    {
+      "name": "Status",
+      "kind": "chip",
+      "description": "State mark plus word; never colour alone.",
+      "html": "<span class=\"ds-status\"><span class=\"ok\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"5\" r=\"4.5\" fill=\"currentColor\"/></svg>Running</span><span class=\"wait\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><path d=\"M5 0.5 9.5 5 5 9.5 0.5 5Z\" fill=\"currentColor\"/></svg>Waiting</span><span class=\"warn\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"5\" r=\"3.75\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path d=\"M5 1.25a3.75 3.75 0 0 1 0 7.5Z\" fill=\"currentColor\"/></svg>Retrying</span><span class=\"bad\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><rect x=\"1\" y=\"1\" width=\"8\" height=\"8\" rx=\"1\" fill=\"currentColor\"/></svg>Stopped</span><span class=\"off\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"5\" r=\"3.75\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg>Off</span></span>",
+      "css": ".ds-status{display:flex;flex-wrap:wrap;gap:16px;font-family:'Public Sans',system-ui,sans-serif;font-size:15px;font-weight:600}.ds-status>span{display:inline-flex;align-items:center;gap:7px}.ds-status .ok{color:var(--ok,#1a8a43)}.ds-status .wait{color:var(--wait,#64748b)}.ds-status .warn{color:var(--warn,#e0a200)}.ds-status .bad{color:var(--bad,#d92d20)}.ds-status .off{color:var(--off,#9aa1ab)}"
+    },
+    {
+      "name": "Notice",
+      "kind": "custom",
+      "refersTo": "notice-danger",
+      "description": "Inline message on a pale state tint with its mark.",
+      "html": "<div class=\"ds-notice\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><rect x=\"1\" y=\"1\" width=\"8\" height=\"8\" rx=\"1\" fill=\"currentColor\"/></svg><div><p class=\"t\">Could not reach the weather database</p><p class=\"b\">Check the address and try again.</p></div></div>",
+      "css": ".ds-notice{display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:start;padding:12px 16px;border-radius:6px;background:var(--bad-soft,#fdeeed);border:1px solid color-mix(in srgb,var(--bad,#d92d20) 30%,transparent);color:var(--bad,#d92d20);font-family:'Public Sans',system-ui,sans-serif;font-size:15px}.ds-notice svg{margin-top:6px}.ds-notice p{margin:0}.ds-notice .t{font-weight:650;color:var(--ink,#111418)}.ds-notice .b{color:var(--ink-2,#4e5662)}"
+    },
+    {
+      "name": "Sidebar",
+      "kind": "nav",
+      "refersTo": "sidebar",
+      "description": "Grey sidebar in setup order; current page is a white pill; worst state at right.",
+      "html": "<nav class=\"ds-side\"><a aria-current=\"page\">Overview</a><a>Stations<span><svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"5\" r=\"3.75\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path d=\"M5 1.25a3.75 3.75 0 0 1 0 7.5Z\" fill=\"currentColor\"/></svg>Starting</span></a><a>Storage</a></nav>",
+      "css": ".ds-side{width:240px;padding:12px;background:var(--bg-side,#f4f5f7);border-right:1px solid var(--rule,#dde1e6);display:flex;flex-direction:column;gap:2px;font-family:'Public Sans',system-ui,sans-serif;font-size:15px}.ds-side a{display:flex;justify-content:space-between;align-items:center;padding:6px 12px;border-radius:6px;color:var(--ink,#111418);font-weight:600;cursor:pointer}.ds-side a:hover{background:var(--bg-hover,#eceef2)}.ds-side a[aria-current]{background:var(--bg,#fff);box-shadow:0 0 0 1px var(--rule,#dde1e6)}.ds-side span{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--warn,#e0a200)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Surface Analysis Chart",
+    "overview": "A quiet white page, like the margin of a weather chart: black type, thin rules, small uppercase labels, and colour only where something has a state. The console's one big idea is cause beside effect: when something is broken, the problem and the list of things waiting on it sit side by side, so \"what is broken and why\" is one glance. Any page whose item is waiting on something else repeats that arrangement.\n\nPages are flat and ruled, not boxed. Sections are separated by space and a black hairline under an uppercase heading. The only forest green is for things you can click. Green, slate grey, amber, red and grey mean running, waiting, limited, stopped and off, and each comes with its own shape and its own word so nobody has to tell colours apart.\n\nWords are plain. Every label and hint comes from `src/lib/copy/*.ts`; internal names never reach the screen.",
+    "keyCharacteristics": [
+      "White ground, light grey sidebar, near-black ink, thin grey rules.",
+      "One forest green for actions and links; state colours carry meaning only.",
+      "One drawn mark per state, the same at every size, always next to a word.",
+      "Public Sans with tabular figures; three text sizes plus a page title.",
+      "Flat: no cards, no shadows except things that float over the page (dialogs, toasts, the go-to-page box)."
+    ],
+    "rules": [
+      {
+        "name": "The Shape-And-Word Rule",
+        "body": "A state is never shown by colour alone. Use `<Status tone label>` (mark plus word, optional sentence underneath) or at minimum `<StatusMark>` beside text that names the state.",
+        "section": "colors"
+      },
+      {
+        "name": "The Forest-Is-For-Clicking Rule",
+        "body": "Forest green means \"you can act on this\". Do not use it for state, decoration, or emphasis; state colours never go on buttons except the red danger button for destructive actions.",
+        "section": "colors"
+      },
+      {
+        "name": "The Three-Sizes Rule",
+        "body": "Text comes in 13, 15 and 18px plus the 26px page title. A new level of importance is made with weight or ink colour, not a new size.",
+        "section": "typography"
+      },
+      {
+        "name": "The Even-Figures Rule",
+        "body": "Tabular figures are on for the whole page so readings and counts line up in columns. Do not turn them off.",
+        "section": "typography"
+      },
+      {
+        "name": "The Only-Floating-Things-Cast-Shadows Rule",
+        "body": "If it sits in the page, it has no shadow.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do start every page with `PageHeader`, group content in `Section`s, and end forms with primary-first `.actions`.",
+      "Do show every state as mark plus word, using the five tones above.",
+      "Do put every string in `src/lib/copy/*.ts`, every field label and hint through `Field`, hints as one plain line of 90 characters or fewer. `cargo xtask gate-ui-copy` fails the build on internal terms (component, sink, controller, spool, capability, device, engine, and the rest of its list).",
+      "Do wrap every table in `.scroll`, and check the page at phone width: 44px controls, nothing wider than the screen.",
+      "Do use tokens (`var(--ink-2)`, `var(--space-5)`) rather than raw colours and sizes.",
+      "Do put the blocked items beside the problem whenever an item is waiting on something else."
+    ],
+    "donts": [
+      "Don't put cards inside cards, or box sections at all; a section is a heading on a rule.",
+      "Don't build stat tiles or big-number dashboards; readings go in tables and key/value lists.",
+      "Don't use a thick coloured stripe down one side of a box to signal state. Use a notice tone or a mark.",
+      "Don't use decorative gradients. (The shell's `linear-gradient` is a hard edge that paints the sidebar's grey down a long page, not a fade.)",
+      "Don't use monospace except for literal values the owner might copy or compare.",
+      "Don't add shadows to anything that does not float over the page.",
+      "Don't add small uppercase labels above page titles; the uppercase label belongs only to section headings.",
+      "Don't use forest green for state or a state colour for a regular button."
+    ]
+  }
+}

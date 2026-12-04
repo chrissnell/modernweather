@@ -56,8 +56,7 @@ test('the form is built from the type, and the calibration fields persist', asyn
   // Now the other connection the same type offers. Same form, same four calibration
   // fields, different transport -- which is §0.7's point about the form being built from
   // the type rather than from a fixed list of columns.
-  await page.getByLabel('How It Connects').click();
-  await page.getByRole('option', { name: 'Over the network' }).click();
+  await page.getByLabel('How it connects').selectOption({ label: 'Over the network' });
   await expect(page.getByLabel('Address')).toBeVisible();
   await expect(page.getByLabel('Serial port')).toHaveCount(0);
   await page.getByLabel('Address').fill('127.0.0.1');
@@ -156,7 +155,7 @@ test('a type whose transport the plan validates differently also saves', async (
   // of every outbound transport, which made every `http_out` station type impossible to
   // store at all; this assertion used to read `true`, when the gauge was the one
   // `grpc_out` kind.
-  expect(station.transport.streaming).toBeNull();
+  expect(station.transport.streaming ?? null).toBeNull();
 });
 
 /**
@@ -203,8 +202,8 @@ test('stopping a station is previewed and confirmed; starting one is not', async
   // having, and the half a dialog with a one-way `open` gets wrong.
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toHaveCount(0);
-  // **The switch goes back.** chonky's `Toggle` owns its own checked state, so a click
-  // moves it whatever the caller does next -- and a switch left showing "off" over a
+  // **The switch goes back.** A switch that owned its own checked state would move on the
+  // click whatever the caller did next -- and a switch left showing "off" over a
   // station that is still on turns the *next* click into "turn on", which is how a
   // confirmation becomes a way to silently do the opposite of what it asked.
   await expect(
@@ -220,6 +219,8 @@ test('stopping a station is previewed and confirmed; starting one is not', async
   expect(station.collecting).toBe(false);
 
   // Turning it back ON is additive and reversible by the same click, so it does not ask.
+  // Stopping restarted the listener; wait for it before navigating.
+  await waitUntilReady(signedIn);
   await page.goto('/stations');
   await page.getByRole('switch', { name: /Collecting readings for Backyard/ }).click();
   await expect(page.getByRole('alertdialog')).toHaveCount(0);

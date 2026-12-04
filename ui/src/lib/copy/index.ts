@@ -16,7 +16,7 @@
  */
 export { field, type FieldCopy, type PageCopy } from './types';
 export { raw } from './raw';
-export { nav, appName, common, pages, type NavItem } from './nav';
+export { nav, systemNav, appName, common, pages, type NavItem } from './nav';
 export { home, list } from './home';
 export { auth } from './auth';
 export { stations, stationKinds, receivedFromPeer, type StationKindCopy } from './stations';
@@ -25,4 +25,4 @@ export { website } from './website';
 export { storage } from './storage';
 export { system } from './system';
 export { advancedTerms } from './advanced';
-export { statusCopy, variantFor, spins, needsAttention, type BadgeVariant } from './status';
+export { statusCopy, spins, needsAttention } from './status';

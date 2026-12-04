@@ -1,20 +1,16 @@
 <!--
-  §0.3's deliberate exception: this page keeps `Callsign`, `Passcode`, `Symbol` and
-  `Digipeater path` verbatim, because a person configuring it has a callsign and a
-  passcode and those are the words on every other APRS tool and on the licence. "Share
-  with amateur radio" is the *section* heading; "APRS / CWOP" is the service name.
-
-  `plan()` owns the one constraint a form cannot check: a TNC serial port is exclusive, so
-  pointing this at a port a Davis console already uses is a save-time error on the field.
+  APRS / CWOP keeps its own words (callsign, passcode, symbol, digipeater path): they are
+  the words on the licence. A TNC serial port is exclusive, so pointing this at a port a
+  station already uses is a save-time error on the field, from the server's plan.
 -->
 <script lang="ts">
-  import { Box, Button, Input, Select, Table, Toggle, toast } from '@chrissnell/chonky-ui';
+  import FailureNotice from '$lib/components/FailureNotice.svelte';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
-  import { common, share as copy } from '$lib/copy';
-  import Field from '$lib/components/Field.svelte';
+  import { common, destinations, share as copy } from '$lib/copy';
+  import { Field, Notice, PageHeader, Section, Status, Switch, toast } from '$lib/ui';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
-  import ScheduleLine from '$lib/components/ScheduleLine.svelte';
+  import ServiceState from '../ServiceState.svelte';
   import { config } from '$lib/live/config.svelte';
   import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
   import { stream } from '$lib/sse/stream.svelte';
@@ -77,16 +73,20 @@
     })();
   });
 
-  const component = $derived(stream.components.find((c) => c.id.startsWith('aprs:')));
+  const dest = destinations.find((d) => d.service === SERVICE)!;
+  const parts = $derived(stream.components.filter((c) => c.id.startsWith('aprs:')));
+  const component = $derived(parts[0]);
 
   const callsigns = $derived(
-    config.stations.filter((s) => s.aprs_callsign).map((s) => ({ key: s.key, name: s.name, callsign: s.aprs_callsign! }))
+    config.stations
+      .filter((s) => s.aprs_callsign)
+      .map((s) => ({ key: s.key, name: s.name, callsign: s.aprs_callsign! }))
   );
 
   const intervalWarning = $derived.by(() => {
     const n = Number(interval);
     if (!interval || !Number.isFinite(n)) return undefined;
-    return n < 300 ? 'APRS asks for no more than one beacon every 300 seconds.' : undefined;
+    return n < 300 ? copy.aprs.intervalWarning : undefined;
   });
 
   function build(): Schemas['ServiceInput'] {
@@ -112,7 +112,8 @@
     };
   }
 
-  async function propose() {
+  async function propose(e?: SubmitEvent) {
+    e?.preventDefault();
     failure = null;
     preview = null;
     try {
@@ -148,311 +149,327 @@
   const err = (p: string) => failure?.fields.get(p);
 </script>
 
-<h1>APRS / CWOP</h1>
-<p class="blurb">Beacon your readings over APRS-IS or a radio.</p>
+<svelte:head><title>{dest.label} · RemoteWeather</title></svelte:head>
 
-<Box title={copy.upload.statusSection}>
-  {#if component}
-    <StatusBadge badge={component.badge} state={component.state} sentence={component.sentence} />
-    <ScheduleLine schedule={component.schedule} now={stream.now} />
-    {#if component.last_error}
-      <pre>{component.last_error}</pre>
+<PageHeader
+  title={dest.label}
+  description={dest.summary}
+  back={{ href: '/share', label: copy.upload.back }}
+>
+  {#snippet status()}
+    {#if component}
+      <StatusBadge badge={component.badge} state={component.state} sentence={component.sentence} />
+    {:else}
+      <Status tone="neutral" label={common.off} />
     {/if}
-  {:else}
-    <p class="dim">Nothing is beaconing yet.</p>
-  {/if}
-</Box>
+  {/snippet}
+</PageHeader>
 
-<Box title="Account">
-  <Field copy={copy.fields.enabled}>
-    {#snippet children({ id, describedBy })}
-      <Toggle
-        id={id}
-        checked={enabled}
-        aria-describedby={describedBy}
-        onCheckedChange={(n) => (enabled = n)}
-      />
-    {/snippet}
-  </Field>
+<ServiceState {parts} />
 
-  <Field
-    copy={copy.fields.passcode}
-    note={view?.passcode.is_set ? 'A passcode is stored. Leave empty to keep it.' : undefined}
-    error={err('passcode')}
-  >
-    {#snippet children({ id, describedBy, invalid })}
-      <Input
-        {id}
-        type="password"
-        value={passcode}
-        oninput={(e) => (passcode = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        aria-invalid={invalid}
-        inputmode="numeric"
-        autocomplete="off"
-      />
-    {/snippet}
-  </Field>
+<form class="form" onsubmit={propose} novalidate>
+  <Section title={copy.aprs.beaconSection}>
+    <div class="fields">
+      <Field copy={copy.fields.enabled}>
+        {#snippet children({ id, describedBy })}
+          <Switch {id} {describedBy} checked={enabled} onchange={(n) => (enabled = n)} />
+        {/snippet}
+      </Field>
 
-  <Field copy={copy.fields.interval} note="seconds" error={err('interval_seconds') ?? intervalWarning}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        type="number"
-        value={interval}
-        oninput={(e) => (interval = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-      />
-    {/snippet}
-  </Field>
-
-  <Field copy={copy.fields.symbolTable} error={err('aprs_symbol_table')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        value={symbolTable}
-        oninput={(e) => (symbolTable = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        maxlength={1}
-      />
-    {/snippet}
-  </Field>
-
-  <Field copy={copy.fields.symbolCode} error={err('aprs_symbol_code')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        value={symbolCode}
-        oninput={(e) => (symbolCode = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-        maxlength={1}
-      />
-    {/snippet}
-  </Field>
-
-  <Field copy={copy.fields.comment} error={err('aprs_comment')}>
-    {#snippet children({ id, describedBy })}
-      <Input
-        {id}
-        value={comment}
-        oninput={(e) => (comment = (e.currentTarget as HTMLInputElement).value)}
-        aria-describedby={describedBy}
-      />
-    {/snippet}
-  </Field>
-</Box>
-
-<Box title="How to Send It">
-  <Field copy={copy.fields.aprsTransport}>
-    {#snippet children({ id, describedBy })}
-      <Select
-        id={id}
-        aria-describedby={describedBy}
-        value={transport}
-        onValueChange={(v) => (transport = v)}
-        options={[
-          { value: 'aprs-is', label: 'APRS-IS (over the internet)' },
-          { value: 'kiss-serial', label: 'A TNC radio, by cable' },
-          { value: 'kiss-tcp', label: 'A TNC radio, over the network' }
-        ]}
-      />
-    {/snippet}
-  </Field>
-
-  {#if transport === 'aprs-is'}
-    <Field copy={copy.fields.aprsServer} error={err('aprs_server')}>
-      {#snippet children({ id, describedBy })}
-        <Input
-          {id}
-          value={server}
-          oninput={(e) => (server = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-        />
-      {/snippet}
-    </Field>
-  {:else if transport === 'kiss-serial'}
-    <Field copy={copy.fields.kissSerialDevice} error={err('aprs_kiss_serial_device')}>
-      {#snippet children({ id, describedBy, invalid })}
-        {#if ports.length > 0}
-          <Select
-            id={id}
-            aria-describedby={describedBy}
-            value={kissDevice}
-            onValueChange={(v) => (kissDevice = v)}
-            options={ports.map((p) => ({
-              value: p.stable_device ?? p.device,
-              label: p.description
-                ? `${p.stable_device ?? p.device} — ${p.description}`
-                : (p.stable_device ?? p.device)
-            }))}
-          />
-        {:else}
-          <Input
+      <Field
+        copy={copy.fields.passcode}
+        note={view?.passcode.is_set ? copy.aprs.passcodeStored : undefined}
+        error={err('passcode')}
+      >
+        {#snippet children({ id, describedBy, invalid })}
+          <input
             {id}
-            value={kissDevice}
-            oninput={(e) => (kissDevice = (e.currentTarget as HTMLInputElement).value)}
+            class="w-sm"
+            type="password"
+            bind:value={passcode}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+            inputmode="numeric"
+            autocomplete="off"
+          />
+        {/snippet}
+      </Field>
+
+      <Field
+        copy={copy.fields.beaconInterval}
+        error={err('interval_seconds') ?? intervalWarning}
+      >
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            class="w-xs"
+            type="number"
+            min="1"
+            placeholder={transport === 'aprs-is' ? '300' : undefined}
+            value={interval}
+            oninput={(e) => (interval = e.currentTarget.value)}
             aria-describedby={describedBy}
             aria-invalid={invalid}
           />
-        {/if}
-      {/snippet}
-    </Field>
-    <Field copy={copy.fields.kissSerialBaud} error={err('aprs_kiss_serial_baud')}>
-      {#snippet children({ id, describedBy })}
-        <Input
-          {id}
-          type="number"
-          value={kissBaud}
-          oninput={(e) => (kissBaud = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-        />
-      {/snippet}
-    </Field>
-    <Field copy={copy.fields.kissPath} error={err('aprs_kiss_path')}>
-      {#snippet children({ id, describedBy })}
-        <Input
-          {id}
-          value={kissPath}
-          oninput={(e) => (kissPath = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-        />
-      {/snippet}
-    </Field>
-    <Field copy={copy.fields.kissDestination} error={err('aprs_kiss_destination')}>
-      {#snippet children({ id, describedBy })}
-        <Input
-          {id}
-          value={kissDestination}
-          oninput={(e) => (kissDestination = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-        />
-      {/snippet}
-    </Field>
-  {:else}
-    <Field copy={copy.fields.kissTcpAddress} error={err('aprs_kiss_tcp_address')}>
-      {#snippet children({ id, describedBy, invalid })}
-        <Input
-          {id}
-          value={kissTcp}
-          oninput={(e) => (kissTcp = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-          aria-invalid={invalid}
-        />
-      {/snippet}
-    </Field>
-    <Field copy={copy.fields.kissPath} error={err('aprs_kiss_path')}>
-      {#snippet children({ id, describedBy })}
-        <Input
-          {id}
-          value={kissPath}
-          oninput={(e) => (kissPath = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-        />
-      {/snippet}
-    </Field>
-    <Field copy={copy.fields.kissDestination} error={err('aprs_kiss_destination')}>
-      {#snippet children({ id, describedBy })}
-        <Input
-          {id}
-          value={kissDestination}
-          oninput={(e) => (kissDestination = (e.currentTarget as HTMLInputElement).value)}
-          aria-describedby={describedBy}
-        />
-      {/snippet}
-    </Field>
-  {/if}
-</Box>
+        {/snippet}
+      </Field>
 
-<Box title={copy.upload.perStationSection}>
-  {#if callsigns.length === 0}
-    <p class="dim">
-      No station has a callsign yet. A callsign is set on the station's own settings page,
-      because it is the station's public identity rather than this service's.
-    </p>
-  {:else}
-    <Table>
-      <thead>
-        <tr><th>Station</th><th>{copy.fields.callsign.label}</th><th>Beacon it</th></tr>
-      </thead>
-      <tbody>
-        {#each callsigns as s (s.key)}
-          <tr>
-            <td>{s.name}</td>
-            <td>{s.callsign}</td>
-            <td>
-              <Toggle
-                checked={pairings[s.key] ?? false}
-                label={`Beacon ${s.name}`}
-                onCheckedChange={(n) => (pairings = { ...pairings, [s.key]: n })}
-              />
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </Table>
-  {/if}
-</Box>
+      <div class="form-row">
+        <Field copy={copy.fields.symbolTable} error={err('aprs_symbol_table')}>
+          {#snippet children({ id, describedBy, invalid })}
+            <input
+              {id}
+              class="w-xs code"
+              bind:value={symbolTable}
+              aria-describedby={describedBy}
+              aria-invalid={invalid}
+              maxlength={1}
+            />
+          {/snippet}
+        </Field>
+        <Field copy={copy.fields.symbolCode} error={err('aprs_symbol_code')}>
+          {#snippet children({ id, describedBy, invalid })}
+            <input
+              {id}
+              class="w-xs code"
+              bind:value={symbolCode}
+              aria-describedby={describedBy}
+              aria-invalid={invalid}
+              maxlength={1}
+            />
+          {/snippet}
+        </Field>
+      </div>
 
-{#if failure}
-  <!-- Always, not only when no field error came with it: a `plan()` error about an
-       exclusive serial port names a path this form has no control for, and suppressing the
-       summary would make Save look like it did nothing. -->
-  <p class="error" role="alert">{failure.summary}</p>
-{/if}
-
-{#if preview}
-  <Box>
-    <p class="preview">{preview}</p>
-    <div class="actions">
-      <Button variant="default" onclick={() => (preview = null)}>{common.cancel}</Button>
-      <Button variant="primary" onclick={save} disabled={busy}>
-        {busy ? common.saving : common.save}
-      </Button>
+      <Field copy={copy.fields.comment} error={err('aprs_comment')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            bind:value={comment}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+          />
+        {/snippet}
+      </Field>
     </div>
-  </Box>
-{:else}
-  <div class="actions">
-    <Button variant="primary" onclick={propose} disabled={busy}>{common.save}</Button>
-  </div>
-{/if}
+  </Section>
+
+  <Section title={copy.aprs.transportSection}>
+    <div class="fields">
+      <fieldset class="choice">
+        <legend class="visually-hidden">{copy.fields.aprsTransport.label}</legend>
+        {#each copy.aprs.transports as t (t.value)}
+          <label class="radio">
+            <input type="radio" name="transport" value={t.value} bind:group={transport} />
+            <span><span class="rl">{t.label}</span><span class="rh">{t.hint}</span></span>
+          </label>
+        {/each}
+      </fieldset>
+
+      {#if transport === 'aprs-is'}
+        <Field copy={copy.fields.aprsServer} error={err('aprs_server')}>
+          {#snippet children({ id, describedBy, invalid })}
+            <input
+              {id}
+              class="w-md"
+              placeholder="noam.aprs2.net:14580"
+              bind:value={server}
+              aria-describedby={describedBy}
+              aria-invalid={invalid}
+            />
+          {/snippet}
+        </Field>
+      {:else}
+        {#if transport === 'kiss-serial'}
+          <div class="form-row">
+            <Field copy={copy.fields.kissSerialDevice} error={err('aprs_kiss_serial_device')}>
+              {#snippet children({ id, describedBy, invalid })}
+                {#if ports.length > 0}
+                  <select
+                    {id}
+                    bind:value={kissDevice}
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
+                  >
+                    {#if !kissDevice}
+                      <option value="" disabled>{copy.aprs.choosePort}</option>
+                    {:else if !ports.some((p) => (p.stable_device ?? p.device) === kissDevice)}
+                      <option value={kissDevice}>{kissDevice}</option>
+                    {/if}
+                    {#each ports as p (p.stable_device ?? p.device)}
+                      <option value={p.stable_device ?? p.device}>
+                        {p.description
+                          ? `${p.stable_device ?? p.device} — ${p.description}`
+                          : (p.stable_device ?? p.device)}
+                      </option>
+                    {/each}
+                  </select>
+                {:else}
+                  <input
+                    {id}
+                    class="code"
+                    bind:value={kissDevice}
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
+                  />
+                {/if}
+              {/snippet}
+            </Field>
+            <Field copy={copy.fields.kissSerialBaud} error={err('aprs_kiss_serial_baud')}>
+              {#snippet children({ id, describedBy, invalid })}
+                <input
+                  {id}
+                  class="w-xs"
+                  type="number"
+                  min="1"
+                  value={kissBaud}
+                  oninput={(e) => (kissBaud = e.currentTarget.value)}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                />
+              {/snippet}
+            </Field>
+          </div>
+        {:else}
+          <Field copy={copy.fields.kissTcpAddress} error={err('aprs_kiss_tcp_address')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <input
+                {id}
+                class="w-md"
+                bind:value={kissTcp}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+              />
+            {/snippet}
+          </Field>
+        {/if}
+        <div class="form-row">
+          <Field copy={copy.fields.kissPath} error={err('aprs_kiss_path')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <input
+                {id}
+                bind:value={kissPath}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+              />
+            {/snippet}
+          </Field>
+          <Field copy={copy.fields.kissDestination} error={err('aprs_kiss_destination')}>
+            {#snippet children({ id, describedBy, invalid })}
+              <input
+                {id}
+                bind:value={kissDestination}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+              />
+            {/snippet}
+          </Field>
+        </div>
+      {/if}
+    </div>
+  </Section>
+
+  <Section title={copy.upload.perStationSection}>
+    {#if callsigns.length === 0}
+      <p class="muted">{copy.aprs.noCallsigns} <a href="/stations">{copy.aprs.stationsLink}</a></p>
+    {:else}
+      <div class="scroll">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>{copy.upload.stationColumn}</th>
+              <th>{copy.fields.callsign.label}</th>
+              <th class="end">{copy.aprs.beaconIt}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each callsigns as s (s.key)}
+              <tr>
+                <td class="name">{s.name}</td>
+                <td>{s.callsign}</td>
+                <td class="end">
+                  <label class="visually-hidden" for={`beacon-${s.key}`}>
+                    {copy.aprs.beaconFor(s.name)}
+                  </label>
+                  <Switch
+                    id={`beacon-${s.key}`}
+                    checked={pairings[s.key] ?? false}
+                    onchange={(n) => (pairings = { ...pairings, [s.key]: n })}
+                  />
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  </Section>
+
+  {#if failure}
+    <!-- Always, even with field errors: a serial-port conflict names a path this form has
+         no control for, and hiding the summary would make Save look like it did nothing. -->
+    <FailureNotice {failure} shown={["aprs_comment", "aprs_kiss_destination", "aprs_kiss_path", "aprs_kiss_serial_baud", "aprs_kiss_serial_device", "aprs_kiss_tcp_address", "aprs_server", "aprs_symbol_code", "aprs_symbol_table", "interval_seconds", "passcode"]} />
+  {/if}
+
+  {#if preview}
+    <Notice tone="neutral" role="status">
+      {preview}
+      {#snippet actions()}
+        <div class="actions">
+          <button type="button" class="btn btn-primary" onclick={save} disabled={busy}>
+            {busy ? common.saving : common.save}
+          </button>
+          <button type="button" class="btn" onclick={() => (preview = null)}>{common.cancel}</button>
+        </div>
+      {/snippet}
+    </Notice>
+  {:else}
+    <div class="actions">
+      <button type="submit" class="btn btn-primary" disabled={busy}>{common.save}</button>
+    </div>
+  {/if}
+</form>
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
-  }
-
-  .blurb,
-  .dim {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-    max-width: 75ch;
-  }
-
-  pre {
-    margin: 0;
-    padding: 0.5rem;
-    overflow-x: auto;
-    font-size: var(--text-xs);
-    background: var(--color-surface-raised);
-    border: 1px solid var(--color-border-subtle);
-    border-radius: var(--radius);
-  }
-
-  .preview {
-    margin: 0 0 0.75rem;
-    font-size: var(--text-sm);
-  }
-
-  .actions {
+  .fields {
     display: flex;
-    gap: 0.75rem;
-    margin-block-start: 1rem;
+    flex-direction: column;
+    gap: var(--space-5);
   }
-
-  .error {
-    color: var(--color-danger);
+  .choice {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .radio {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    cursor: pointer;
+    min-height: 24px;
+  }
+  .radio input {
+    margin-top: 3px;
+    flex: none;
+  }
+  .rl {
+    font-weight: 600;
+  }
+  .rh {
+    margin-left: 8px;
+    color: var(--ink-2);
     font-size: var(--text-sm);
+  }
+  .code {
+    font-family: var(--font-mono);
+  }
+  .name {
+    font-weight: 550;
+  }
+  .table td {
+    vertical-align: middle;
   }
 </style>

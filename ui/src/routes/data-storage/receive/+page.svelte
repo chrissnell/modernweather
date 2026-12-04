@@ -1,23 +1,16 @@
 <!--
-  §7.1's "Receive readings from another RemoteWeather", plus the half of **N-11** with a
-  security argument behind it: **outstanding enrolment tokens and the enrolment log**.
-
-  W7 D-33's reason is the one to keep in view -- *leaving enrolment open is the mistake and
-  it should be visible*. `Enroll` is served only while an unexpired, unconsumed token
-  exists, so an outstanding row is a door that is open right now, and a page that does not
-  say so leaves the operator with no way to find out.
-
-  The log and the outstanding list come from the same rows rather than from a separate
-  audit table, which is why they cannot disagree with each other.
+  Receive from another RemoteWeather. Outstanding enrolment codes come first: each one is a
+  door open right now, and leaving enrolment open is the mistake to make visible (W7 D-33).
+  The log and the outstanding list come from the same rows, so they cannot disagree.
 -->
 <script lang="ts">
-  import { Badge, Box, EmptyState, Table } from '@chrissnell/chonky-ui';
   import { common, storage as copy } from '$lib/copy';
   import { ago, stamp } from '$lib/format';
   import { config } from '$lib/live/config.svelte';
   import { fleet } from '$lib/live/fleet.svelte';
   import { stream } from '$lib/sse/stream.svelte';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
+  import { Empty, PageHeader, Section, Status } from '$lib/ui';
 
   $effect(() => {
     void config.load();
@@ -30,217 +23,198 @@
   const listener = $derived(config.listener);
 </script>
 
-<h1>{copy.receive.title}</h1>
-<p class="blurb">{copy.receive.blurb}</p>
+<svelte:head><title>{copy.receive.title} · RemoteWeather</title></svelte:head>
 
-<Box title={copy.receive.sections.listener}>
+<PageHeader
+  title={copy.receive.title}
+  description={copy.receive.blurb}
+  back={{ href: '/data-storage', label: copy.index.title }}
+/>
+
+<div class="top">
   {#if ingress.length === 0}
-    <p class="blurb">This machine is not accepting readings from peers.</p>
+    <p class="muted">{copy.receive.notAccepting}</p>
   {:else}
     {#each ingress as c (c.id)}
-      <div class="statusrow">
+      <div class="detail">
         <StatusBadge badge={c.badge} state={c.state} sentence={c.sentence} />
         {#if c.last_error}
-          <pre>{c.last_error}</pre>
+          <details>
+            <summary>{common.details}</summary>
+            <pre>{c.last_error}</pre>
+          </details>
         {/if}
       </div>
     {/each}
   {/if}
   {#if listener}
-    <dl>
+    <dl class="facts">
       <dt>{copy.fields.listenPort.label}</dt>
-      <dd>{listener.grpc_port}</dd>
+      <dd>{listener.grpc_port}<span class="dim hint">{copy.fields.listenPort.hint}</span></dd>
     </dl>
-    <p class="blurb">{copy.fields.listenPort.hint}</p>
   {/if}
-</Box>
+</div>
 
-<!-- N-11: enrolment, first, because it is the one with a consequence. -->
-<Box title={copy.receive.sections.enrolment}>
+<Section title={copy.receive.sections.enrolment}>
   {#if fleet.absent || !enrolment}
-    <p class="blurb">
-      This machine is not a collector, so nothing can enrol with it.
-    </p>
+    <p class="muted">{copy.receive.notCollector}</p>
   {:else}
-    <p class="advisory" class:open={outstanding.length > 0}>
+    <div class="state">
       {#if outstanding.length > 0}
-        <Badge variant="warning">Open</Badge>
-        {copy.receive.enrolmentOpen(outstanding.length)}
+        <Status tone="warning" label={copy.receive.open} sentence={copy.receive.enrolmentOpen(outstanding.length)} />
       {:else}
-        <Badge variant="success">Closed</Badge>
-        {copy.receive.enrolmentNone}
+        <Status tone="success" label={copy.receive.closed} sentence={copy.receive.enrolmentNone} />
       {/if}
-    </p>
+    </div>
 
     {#if outstanding.length > 0}
-      <Table>
-        <thead>
-          <tr>
-            <th>Peer</th>
-            <th>{copy.receive.enrolmentColumns.issued}</th>
-            <th>{copy.receive.enrolmentColumns.expires}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each outstanding as token (token.id)}
+      <div class="scroll">
+        <table class="table">
+          <thead>
             <tr>
-              <td>{token.peer_name}</td>
-              <td>{stamp(token.issued_at)}</td>
-              <td>{ago(token.expires_at, stream.now)}</td>
+              <th>{copy.receive.enrolmentColumns.peer}</th>
+              <th>{copy.receive.enrolmentColumns.issued}</th>
+              <th>{copy.receive.enrolmentColumns.expires}</th>
             </tr>
-          {/each}
-        </tbody>
-      </Table>
+          </thead>
+          <tbody>
+            {#each outstanding as token (token.id)}
+              <tr>
+                <td>{token.peer_name}</td>
+                <td>{stamp(token.issued_at)}</td>
+                <td>{ago(token.expires_at, stream.now)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     {/if}
 
     <h3>{copy.receive.enrolmentLog}</h3>
     {#if enrolment.log.length === 0}
-      <p class="blurb">{copy.receive.enrolmentLogEmpty}</p>
+      <p class="muted">{copy.receive.enrolmentLogEmpty}</p>
     {:else}
-      <Table>
+      <div class="scroll">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>{copy.receive.enrolmentLogColumns.when}</th>
+              <th>{copy.receive.enrolmentLogColumns.peer}</th>
+              <th>{copy.receive.enrolmentLogColumns.outcome}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each enrolment.log as token (token.id)}
+              <tr>
+                <td>{stamp(token.issued_at)}</td>
+                <td>{token.peer_name}</td>
+                <td>
+                  {#if token.state === 'used'}
+                    <Status tone="success" label={copy.receive.outcomes.used} />
+                    {#if token.consumed_at}<span class="sub">{stamp(token.consumed_at)}</span>{/if}
+                  {:else if token.state === 'expired'}
+                    <Status tone="neutral" label={copy.receive.outcomes.expired} />
+                  {:else}
+                    <Status tone="warning" label={copy.receive.outcomes.open} />
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+    <p class="dim note">{copy.receive.unavailable}</p>
+  {/if}
+</Section>
+
+<Section title={copy.receive.sections.peers} count={fleet.peers.length || null}>
+  {#if fleet.peers.length === 0}
+    <Empty title={copy.receive.noPeers.heading} body={copy.receive.noPeers.body} />
+  {:else}
+    <div class="scroll">
+      <table class="table">
         <thead>
           <tr>
-            <th>{copy.receive.enrolmentLogColumns.when}</th>
-            <th>{copy.receive.enrolmentLogColumns.peer}</th>
-            <th>{copy.receive.enrolmentLogColumns.outcome}</th>
+            <th>{copy.receive.peerColumns.name}</th>
+            <th>{copy.receive.peerColumns.stations}</th>
+            <th>{copy.receive.peerColumns.lastSeen}</th>
+            <th class="num">{copy.receive.peerColumns.depth}</th>
           </tr>
         </thead>
         <tbody>
-          {#each enrolment.log as token (token.id)}
+          {#each fleet.peers as peer (peer.node_id)}
             <tr>
-              <td>{stamp(token.issued_at)}</td>
-              <td>{token.peer_name}</td>
+              <td>{peer.name}</td>
               <td>
-                {#if token.state === 'used'}
-                  <Badge variant="success">Enrolled</Badge>
-                  {token.consumed_at ? stamp(token.consumed_at) : ''}
-                {:else if token.state === 'expired'}
-                  <Badge variant="default">Expired unused</Badge>
+                {#if peer.stations.length === 0}
+                  <span class="dim">{common.none}</span>
                 {:else}
-                  <Badge variant="warning">Still open</Badge>
+                  {peer.stations.map((k) => config.station(k)?.name ?? k).join(', ')}
+                {/if}
+              </td>
+              <td>{peer.last_seen ? ago(peer.last_seen, stream.now) : common.never}</td>
+              <td class="num">
+                {#if peer.peer_reported_depth_envelopes !== undefined && peer.peer_reported_depth_envelopes !== null}
+                  {peer.peer_reported_depth_envelopes}
+                {:else}
+                  <span class="dim">{copy.send.peerReportedNone}</span>
                 {/if}
               </td>
             </tr>
           {/each}
         </tbody>
-      </Table>
-    {/if}
-    <p class="blurb">{copy.receive.unavailable}</p>
+      </table>
+    </div>
+    <p class="dim note">{copy.send.peerReportedNote}</p>
   {/if}
-</Box>
-
-<Box title={copy.receive.sections.peers}>
-  {#if fleet.peers.length === 0}
-    <EmptyState>
-      <h3>{copy.receive.noPeers.heading}</h3>
-      <p>{copy.receive.noPeers.body}</p>
-    </EmptyState>
-  {:else}
-    <Table>
-      <thead>
-        <tr>
-          <th>{copy.receive.peerColumns.name}</th>
-          <th>{copy.receive.peerColumns.stations}</th>
-          <th>{copy.receive.peerColumns.lastSeen}</th>
-          <th>{copy.send.peerReported} {copy.receive.peerColumns.depth.toLowerCase()}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each fleet.peers as peer (peer.node_id)}
-          <tr>
-            <td>{peer.name}</td>
-            <td>
-              {#if peer.stations.length === 0}
-                <span class="dim">{common.none}</span>
-              {:else}
-                {peer.stations
-                  .map((k) => config.station(k)?.name ?? k)
-                  .join(', ')}
-              {/if}
-            </td>
-            <td>{peer.last_seen ? ago(peer.last_seen, stream.now) : common.never}</td>
-            <td>
-              {#if peer.peer_reported_depth_envelopes !== undefined && peer.peer_reported_depth_envelopes !== null}
-                <Badge variant="info">{copy.send.peerReported}</Badge>
-                {peer.peer_reported_depth_envelopes}
-              {:else}
-                <span class="dim">{copy.send.peerReportedNone}</span>
-              {/if}
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </Table>
-    <p class="blurb">{copy.send.peerReportedNote}</p>
-  {/if}
-</Box>
+</Section>
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
-  }
-
-  h3 {
-    margin: 1rem 0 0.35rem;
-    font-size: var(--text-base);
-  }
-
-  .blurb {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-    max-width: 78ch;
-  }
-
-  .advisory {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin: 0 0 0.75rem;
-    font-size: var(--text-sm);
-  }
-
-  .advisory.open {
-    color: var(--color-warning);
-  }
-
-  .statusrow {
-    margin-block-end: 0.5rem;
+  .top {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: var(--space-4);
+    max-width: 880px;
+    margin-bottom: var(--space-7);
   }
-
-  dl {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 0.2rem 0.75rem;
-    margin: 0 0 0.5rem;
+  .detail {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .hint {
+    display: block;
+  }
+  details summary {
     font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--link);
+    cursor: pointer;
   }
-
-  dt {
-    color: var(--color-text-muted);
-  }
-
-  dd {
-    margin: 0;
-  }
-
-  .dim {
-    color: var(--color-text-muted);
-    font-size: var(--text-xs);
-  }
-
   pre {
-    margin: 0;
-    padding: 0.5rem;
+    margin: var(--space-2) 0 0;
+    padding: var(--space-3);
     overflow-x: auto;
-    font-size: var(--text-xs);
-    background: var(--color-surface-raised);
-    border: 1px solid var(--color-border-subtle);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--bg-sunk);
+    border: 1px solid var(--rule);
     border-radius: var(--radius);
+  }
+  .state {
+    margin-bottom: var(--space-4);
+  }
+  h3 {
+    margin: var(--space-6) 0 var(--space-2);
+    font-size: var(--text-md);
+  }
+  .sub {
+    display: block;
+    font-size: var(--text-sm);
+    color: var(--ink-3);
+  }
+  .note {
+    margin-top: var(--space-3);
   }
 </style>

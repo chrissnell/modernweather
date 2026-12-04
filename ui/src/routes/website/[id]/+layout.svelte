@@ -1,60 +1,46 @@
 <script lang="ts">
-  import { Tabs } from '@chrissnell/chonky-ui';
-  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { config } from '$lib/live/config.svelte';
   import { website as copy } from '$lib/copy';
+  import StatusBadge from '$lib/components/StatusBadge.svelte';
+  import { stream } from '$lib/sse/stream.svelte';
+  import { PageHeader, SubNav } from '$lib/ui';
   import type { Snippet } from 'svelte';
 
   let { children }: { children: Snippet } = $props();
 
   const id = $derived(Number(page.params.id));
   const site = $derived(config.website(id));
+  const component = $derived(
+    stream.components.find((c) => c.display.section === 'website' && c.id.endsWith(`:${id}`))
+  );
 
   $effect(() => {
     if (!config.value) void config.load();
   });
 
   const base = $derived(`/website/${id}`);
-  const tab = $derived.by(() => {
-    const path = page.url.pathname;
-    if (path.endsWith('/features')) return 'features';
-    if (path.endsWith('/certificate')) return 'certificate';
-    return 'settings';
-  });
-
-  function select(next: string) {
-    if (next === tab) return;
-    void goto(next === 'settings' ? base : `${base}/${next}`);
-  }
+  const items = $derived([
+    { href: base, label: copy.settings.title },
+    { href: `${base}/features`, label: copy.extras.title },
+    { href: `${base}/certificate`, label: copy.certificate.title }
+  ]);
 </script>
 
-<h1>{site?.name ?? `Website ${id}`}</h1>
-<p class="blurb">{site?.hostname ?? ''}</p>
+<svelte:head><title>{site?.name ?? copy.index.title} · RemoteWeather</title></svelte:head>
 
-<Tabs.Root value={tab} onValueChange={select}>
-  <Tabs.List>
-    <Tabs.Trigger value="settings">{copy.settings.title}</Tabs.Trigger>
-    <Tabs.Trigger value="features">{copy.extras.title}</Tabs.Trigger>
-    <Tabs.Trigger value="certificate">{copy.certificate.title}</Tabs.Trigger>
-  </Tabs.List>
-</Tabs.Root>
+<PageHeader
+  title={site?.name ?? `Website ${id}`}
+  description={site?.hostname || null}
+  back={{ href: '/website', label: copy.index.title }}
+>
+  {#snippet status()}
+    {#if component}
+      <StatusBadge badge={component.badge} state={component.state} />
+    {/if}
+  {/snippet}
+</PageHeader>
 
-<div class="body">{@render children()}</div>
+<SubNav {items} />
 
-<style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
-  }
-
-  .blurb {
-    margin: 0 0 1rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-  }
-
-  .body {
-    margin-block-start: 1rem;
-  }
-</style>
+{@render children()}

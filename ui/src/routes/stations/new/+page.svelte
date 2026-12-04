@@ -1,9 +1,5 @@
-<!--
-  §0.7 step 2. The chooser and the form are `StationForm`, which `/stations/[key]` renders
-  too -- they are the same fields over the same resource.
--->
+<!-- Add a station: the type chooser, then that type's form (`StationForm`, shared with edit). -->
 <script lang="ts">
-  import { toast } from '@chrissnell/chonky-ui';
   import { goto } from '$app/navigation';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
@@ -11,6 +7,7 @@
   import { config } from '$lib/live/config.svelte';
   import { saves } from '$lib/live/save.svelte';
   import StationForm from '$lib/fragments/StationForm.svelte';
+  import { PageHeader, toast } from '$lib/ui';
 
   let busy = $state(false);
   let failure = $state<ApiFailure | null>(null);
@@ -32,20 +29,8 @@
   }
 </script>
 
-<h1>{copy.add.title}</h1>
-<p class="blurb">{copy.add.blurb}</p>
+<svelte:head><title>{copy.add.title} · RemoteWeather</title></svelte:head>
+
+<PageHeader title={copy.add.title} back={{ href: '/stations', label: copy.list.title }} />
 
 <StationForm {busy} {failure} onsubmit={create} />
-
-<style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
-  }
-
-  .blurb {
-    margin: 0 0 1rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-  }
-</style>

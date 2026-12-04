@@ -27,7 +27,7 @@ test('an unclaimed instance can only be set up, and the code works once', async 
   await page.getByLabel('Password again').fill(ADMIN.password);
   await page.getByRole('button', { name: 'Create my account' }).click();
 
-  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
 
   // §0.7's checklist is on Home until steps 1-3 are done, and step 1 is now done.
   await expect(page.getByText('Create your administrator account')).toBeVisible();

@@ -1,29 +1,22 @@
 <!--
-  §7.1's section index: a one-line status per subsection, so the page is a route rather
-  than a redirect. "Admin" is deliberately not a top-level item (§0.6) -- it is the thing
-  you are looking at -- and its port and certificate live under Advanced.
+  The System index: one row per page with its current state, so this is a route rather
+  than a redirect. The admin port and certificate live under Advanced.
 -->
 <script lang="ts">
-  import { Badge, Box } from '@chrissnell/chonky-ui';
   import { common, system as copy } from '$lib/copy';
   import { duration, stamp } from '$lib/format';
   import { session } from '$lib/live/session.svelte';
   import { stream } from '$lib/sse/stream.svelte';
   import { api, asFailure, unwrap } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
+  import { PageHeader, Status } from '$lib/ui';
 
   let info = $state<Schemas['SystemInfoView'] | null>(null);
-  let levels = $state<Schemas['LogLevelsView'] | null>(null);
 
   $effect(() => {
     void (async () => {
       try {
         info = unwrap(await api.GET('/api/v1/system/info'));
-      } catch (e) {
-        void asFailure(e);
-      }
-      try {
-        levels = unwrap(await api.GET('/api/v1/runtime/log-levels'));
       } catch (e) {
         void asFailure(e);
       }
@@ -37,7 +30,8 @@
   function statusFor(href: string): string {
     switch (href) {
       case '/system/activity':
-        return `${stream.rows.length} entries buffered.`;
+        // Rows arrive only while the log is open, so a count here would read as zero.
+        return '';
       case '/system/diagnostics':
         return attention === 0
           ? 'Nothing needs attention.'
@@ -49,69 +43,77 @@
       case '/system/administrator':
         return session.username ? `Signed in as ${session.username}.` : common.unknown;
       case '/system/advanced':
-        return levels ? `Detail: ${levels.directive}` : common.loading;
+        return '';
       default:
         return '';
     }
   }
 </script>
 
-<h1>{copy.index.title}</h1>
-<p class="blurb">{copy.index.blurb}</p>
+<svelte:head><title>{copy.index.title} · RemoteWeather</title></svelte:head>
 
-{#each copy.index.sections as section (section.href)}
-  <Box>
-    <div class="row">
-      <div>
-        <h2><a href={section.href}>{section.label}</a></h2>
-        <p class="blurb">{section.summary}</p>
+<PageHeader title={copy.index.title} />
+
+<ul class="rows">
+  {#each copy.index.sections as section (section.href)}
+    <li>
+      <div class="name">
+        <a href={section.href}>{section.label}</a>
+        <span class="summary">{section.summary}</span>
       </div>
-      <div class="status">
+      <div class="state">
         {#if section.href === '/system/diagnostics' && attention > 0}
-          <Badge variant="danger">{statusFor(section.href)}</Badge>
+          <Status
+            tone={stream.components.some((c) => c.state === 'failed') ? 'danger' : 'warning'}
+            label={statusFor(section.href)}
+          />
         {:else}
-          <span class="dim">{statusFor(section.href)}</span>
+          {statusFor(section.href)}
         {/if}
       </div>
-    </div>
-  </Box>
-{/each}
+    </li>
+  {/each}
+</ul>
 
 {#if info}
-  <p class="dim">Started {stamp(info.started_at)}.</p>
+  <p class="dim started">Started {stamp(info.started_at)}.</p>
 {/if}
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
-  }
-
-  h2 {
+  .rows {
+    list-style: none;
     margin: 0;
-    font-size: var(--text-base);
+    padding: 0;
+    max-width: 960px;
+    border-top: 1px solid var(--rule);
   }
-
-  .blurb {
-    margin: 0.15rem 0 0;
-    color: var(--color-text-muted);
+  li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--space-2) var(--space-5);
+    align-items: baseline;
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .name a {
+    font-weight: 600;
+  }
+  .summary {
+    display: block;
     font-size: var(--text-sm);
+    color: var(--ink-2);
   }
-
-  .row {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1rem;
-    flex-wrap: wrap;
+  .state {
+    color: var(--ink-2);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
-
-  .status {
-    text-align: right;
+  .started {
+    margin-top: var(--space-4);
   }
-
-  .dim {
-    color: var(--color-text-muted);
-    font-size: var(--text-xs);
+  @media (max-width: 720px) {
+    li {
+      grid-template-columns: 1fr;
+    }
   }
 </style>

@@ -26,14 +26,14 @@ all_routes_kb = 280
 # The largest single lazy chunk, so one page cannot quietly become the whole budget.
 largest_lazy_chunk_kb = 60
 
-# Self-hosted Inconsolata: woff2, Latin subset, two weights. A separate line because a font
+# Self-hosted Public Sans: one variable woff2, Latin subset. A separate line because a font
 # is a one-time fetch that is then cached for a year, which is a different cost from code.
 fonts_kb = 45
 
 # Why these numbers are achievable rather than aspirational: Svelte compiles the framework
-# away; chonky is tree-shaken at the component level by Vite and this design uses roughly
-# thirty of its sixty-one components; `openapi-fetch` is ~2 KB and the generated types emit
-# nothing at runtime; `lucide-svelte` icons are tree-shaken per icon. The measured outcome
+# away; the component set is the console's own (`src/lib/ui/`) with no UI toolkit underneath;
+# `openapi-fetch` is ~2 KB and the generated types emit
+# nothing at runtime; icons are a handful of inline SVGs. The measured outcome
 # is well under these numbers, and they are set with headroom so the gate bites on
 # carelessness rather than on normal work.
 

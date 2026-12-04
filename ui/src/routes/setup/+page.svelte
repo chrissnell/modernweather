@@ -1,18 +1,12 @@
 <!--
-  §3.4's one-time claim, and §0.7 step 1 -- the only step that is blocking, because
-  nothing else is reachable until the instance has an administrator.
-
-  §6.3 gap **G7**: `PinInput` is a fixed-length short-code control and the setup code is
-  52 base32 characters, so this is a plain `Input` that **normalises** -- upper-cases and
-  strips the dashes and spaces a person reading a code off a console will type. Evaluated
-  `PinInput` with `length=52` as the gap note suggests and it is the wrong control for a
-  value that long; not forced.
+  First-run claim: the only blocking step, since nothing else is reachable until there is
+  an administrator. The setup code is long, so it is a plain input that normalises what a
+  person types off a console (dashes, spaces, lower case).
 -->
 <script lang="ts">
-  import { Box, Button, Input } from '@chrissnell/chonky-ui';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import { auth, common } from '$lib/copy';
-  import Field from '$lib/components/Field.svelte';
+  import { Field, Notice } from '$lib/ui';
   import { session } from '$lib/live/session.svelte';
   import { goto } from '$app/navigation';
 
@@ -58,117 +52,108 @@
   }
 </script>
 
-<div class="wrap">
+<svelte:head><title>Set up · RemoteWeather</title></svelte:head>
+
+<main class="panel">
   {#if session.claimed}
-    <Box title={auth.setup.claimed.heading}>
-      <p>{auth.setup.claimed.body}</p>
+    <h1>{auth.setup.claimed.heading}</h1>
+    <p class="lede">{auth.setup.claimed.body}</p>
+    <div class="actions">
       <a class="btn btn-primary" href="/sign-in">{common.signIn}</a>
-    </Box>
+    </div>
   {:else}
-    <Box title={auth.setup.title}>
-      <p class="blurb">{auth.setup.blurb}</p>
-      <h2>{auth.setup.step1}</h2>
-      <p class="note">{auth.setup.codeNote}</p>
+    <h1>{auth.setup.title}</h1>
+    <p class="lede">{auth.setup.blurb}</p>
 
-      <form onsubmit={submit}>
-        <Field copy={auth.fields.setupCode} required error={failure?.fields.get('setup_code')}>
-          {#snippet children({ id, describedBy, invalid })}
-            <Input
-              {id}
-              value={code}
-              oninput={(e) => (code = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              autocomplete="off"
-              spellcheck={false}
-              autocapitalize="characters"
-            />
-          {/snippet}
-        </Field>
-        <p class="note">{auth.setup.codeMissing}</p>
+    <form class="form" onsubmit={submit}>
+      <Field copy={auth.fields.setupCode} required error={failure?.fields.get('setup_code')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            bind:value={code}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+            autocomplete="off"
+            class="code"
+            spellcheck={false}
+            autocapitalize="characters"
+          />
+        {/snippet}
+      </Field>
+      <Field copy={auth.fields.username} required error={failure?.fields.get('username')}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id}
+            bind:value={username}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+            autocomplete="username"
+          />
+        {/snippet}
+      </Field>
+      <Field copy={auth.fields.password} required error={failure?.fields.get('password') ??
+          (tooShort ? `At least ${minimum} characters.` : undefined)}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id} type="password"
+            bind:value={password}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+            autocomplete="new-password"
+          />
+        {/snippet}
+      </Field>
+      <Field copy={auth.fields.passwordAgain} required error={failure?.fields.get('password_again') ??
+          (mismatch ? 'The two passwords are different.' : undefined)}>
+        {#snippet children({ id, describedBy, invalid })}
+          <input
+            {id} type="password"
+            bind:value={again}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+            autocomplete="new-password"
+          />
+        {/snippet}
+      </Field>
 
-        <Field copy={auth.fields.username} required error={failure?.fields.get('username')}>
-          {#snippet children({ id, describedBy, invalid })}
-            <Input
-              {id}
-              value={username}
-              oninput={(e) => (username = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              autocomplete="username"
-            />
-          {/snippet}
-        </Field>
+      {#if failure}
+        <Notice tone="danger" role="alert" title={failure.summary} />
+      {/if}
 
-        <Field
-          copy={auth.fields.password}
-          required
-          error={failure?.fields.get('password') ??
-            (tooShort ? `At least ${minimum} characters.` : undefined)}
-        >
-          {#snippet children({ id, describedBy, invalid })}
-            <Input
-              {id}
-              type="password"
-              value={password}
-              oninput={(e) => (password = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              autocomplete="new-password"
-            />
-          {/snippet}
-        </Field>
-
-        <Field
-          copy={auth.fields.passwordAgain}
-          required
-          error={failure?.fields.get('password_again') ??
-            (mismatch ? 'The two passwords are different.' : undefined)}
-        >
-          {#snippet children({ id, describedBy, invalid })}
-            <Input
-              {id}
-              type="password"
-              value={again}
-              oninput={(e) => (again = (e.currentTarget as HTMLInputElement).value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              autocomplete="new-password"
-            />
-          {/snippet}
-        </Field>
-
-        {#if failure}
-          <p class="error" role="alert">{failure.summary}</p>
-        {/if}
-
-        <Button type="submit" variant="primary" disabled={busy}>
-          {busy ? auth.setup.creating : auth.setup.create}
-        </Button>
-      </form>
-    </Box>
+      <button class="btn btn-primary submit" type="submit" disabled={busy}>
+        {busy ? auth.setup.creating : auth.setup.create}
+      </button>
+    </form>
   {/if}
-</div>
+</main>
 
 <style>
-  .wrap {
-    width: min(34rem, 100%);
+  .panel {
+    width: min(440px, 100%);
+    padding: var(--space-6);
+    background: var(--bg);
+    border: 1px solid var(--rule);
+    border-radius: 10px;
   }
-
-  h2 {
-    margin: 0 0 0.25rem;
-    font-size: var(--text-base);
+  .lede {
+    margin-top: var(--space-2);
+    margin-bottom: var(--space-5);
+    color: var(--ink-2);
   }
-
-  .blurb,
-  .note {
-    margin: 0 0 0.75rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
+  .form {
+    gap: var(--space-4);
   }
-
-  .error {
-    color: var(--color-danger);
-    font-size: var(--text-sm);
+  .code {
+    font-family: var(--font-mono);
+    letter-spacing: 0.04em;
+  }
+  .submit {
+    width: 100%;
+    margin-top: var(--space-2);
+  }
+  @media (max-width: 480px) {
+    .panel {
+      padding: var(--space-5) var(--space-4);
+    }
   }
 </style>

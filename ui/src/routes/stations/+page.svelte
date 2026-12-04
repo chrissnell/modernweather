@@ -1,22 +1,17 @@
 <!--
-  §7.1's station list. The one editable thing here is the inline "Collecting readings"
-  toggle, which is a configuration change like any other: it is saved, previewed and
-  reported on, which is what makes it survive a restart (Decision 22).
-
-  §0.6: stations received from a peer appear here too, badged, and read-only -- this is
-  where an operator looks for "what stations do I have", and the editing lives where the
-  pairing is configured.
+  The station list. "Collecting readings" is a saved setting like any other: turning it off
+  is previewed and confirmed (it stops things), turning it on is not.
+  Stations received from a peer are listed too, read-only.
 -->
 <script lang="ts">
-  import { AlertDialog, Badge, Box, Button, EmptyState, Table, Toggle, toast } from '@chrissnell/chonky-ui';
   import { api, asFailure, unwrap } from '$lib/api/client';
-  import { previewChange, previewSentence } from '$lib/live/save.svelte';
+  import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
   import { common, stations as copy } from '$lib/copy';
   import { shortAgo } from '$lib/format';
   import { config } from '$lib/live/config.svelte';
-  import { saves } from '$lib/live/save.svelte';
   import { stream } from '$lib/sse/stream.svelte';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
+  import { Dialog, Empty, PageHeader, Switch, toast } from '$lib/ui';
 
   $effect(() => {
     void config.load();
@@ -24,59 +19,10 @@
 
   let busy = $state<string | null>(null);
 
-  /**
-   * Turning collection **off** is previewed and confirmed; turning it on is not.
-   *
-   * §2.4's sequence applies to this toggle exactly as it applies to a form, and leaving it
-   * out was not a simplification -- it was the one unconfirmed, immediately-committed
-   * configuration change in the whole application, sitting in a table row. On the preview
-   * instance one stray click on it stopped three components, including the public website
-   * and the frozen API the phone app uses, and **nothing on screen said so**: the operator
-   * was left with a station that had simply stopped working.
-   *
-   * Asymmetric on purpose. Turning a station on is additive and reversible by the same
-   * click; turning it off stops things, and §8.7's rule is that a change which breaks
-   * something else says so first. The preview sentence comes from the same `plan()` dry
-   * run every other save on this surface uses.
-   */
+  // The station being turned off, with the preview's consequence. The dialog is open while set.
   let confirmOpen = $state(false);
   let confirmOff = $state<{ key: string; name: string; sentence: string } | null>(null);
   let confirming = $state<string | null>(null);
-
-  /**
-   * Bumped whenever a change is declined or fails, to force the switch back.
-   *
-   * chonky's `Toggle` binds `checked` internally, so a click moves the switch whatever the
-   * caller does next -- and declining the confirmation left it showing "off" while the
-   * station was still on. The **next** click then read as *turn on*, which is how a
-   * confirmation dialog becomes a way to silently do the opposite of what it asked about.
-   * Keying the control on the configuration plus this counter recreates it with the right
-   * state, which is the only handle a consumer has over a component that owns its own.
-   * Reported upstream as gap G18.
-   */
-  let settled = $state(0);
-
-  function decline() {
-    confirmOpen = false;
-    settled += 1;
-  }
-
-  /**
-   * Every way out of the dialog that is not "confirm" has to settle the switch.
-   *
-   * `decline()` covers the Cancel button. bits-ui also closes on Escape and on a click
-   * outside, and both do it by assigning `open = false` directly -- so `settled` was not
-   * bumped, the `{#key}` below did not change, and chonky's `Toggle` stayed showing
-   * "off" while the station was still collecting. The next click then read as *turn on*.
-   * That is exactly the desync this counter was added for; only one of its three doors
-   * was covered.
-   */
-  $effect(() => {
-    if (!confirmOpen && confirmOff && !confirming) {
-      confirmOff = null;
-      settled += 1;
-    }
-  });
 
   async function ask(key: string, name: string) {
     confirming = key;
@@ -85,18 +31,15 @@
         await previewChange({ change: 'put_station', key, station: toInput(key, false) })
       );
       confirmOff = { key, name, sentence };
-      confirmOpen = true;
     } catch (e) {
-      // A preview that cannot be taken is not a reason to refuse the change, but it is a
-      // reason not to pretend we know what it does.
+      // No preview is not a reason to refuse the change, but it is a reason not to guess.
       confirmOff = { key, name, sentence: asFailure(e).summary };
-      confirmOpen = true;
     } finally {
       confirming = null;
     }
+    confirmOpen = true;
   }
 
-  /** The component that belongs to a station, for its badge. */
   function componentFor(key: string) {
     return stream.components.find(
       (c) => c.display.section === 'stations' && c.id.endsWith(`:${key}`)
@@ -115,27 +58,21 @@
       );
       saves.accept(applied);
       await config.refresh();
-      // The banner in the shell reports the reconciliation; this says what was asked for,
-      // because a toggle that flips back after a failed save is otherwise indistinguishable
-      // from one that was never clicked.
+      // Says what was asked for; the shell's banner reports whether it took.
       toast(
         collecting ? 'Collecting readings.' : 'Stopped collecting readings.',
         collecting ? 'success' : 'info'
       );
     } catch (e) {
       toast(asFailure(e).summary, 'danger');
-      // The switch moved when it was clicked; a refused write must move it back, or the
-      // screen says the opposite of what is stored.
-      settled += 1;
     } finally {
       busy = null;
     }
   }
 
   /**
-   * A `PUT` replaces the station, so the toggle has to send the rest of it back. Built
-   * from the shared configuration read rather than from a form, which is what stops an
-   * inline toggle quietly reverting a field edited in another tab.
+   * A `PUT` replaces the station, so the switch sends the rest of it back -- built from the
+   * shared configuration, so it cannot revert a field edited in another tab.
    */
   function toInput(key: string, collecting: boolean) {
     const s = config.station(key);
@@ -175,31 +112,31 @@
   }
 </script>
 
-<header class="pagehead">
-  <div>
-    <h1>{copy.list.title}</h1>
-    <p class="blurb">{copy.list.blurb}</p>
-  </div>
-  <a class="btn btn-primary" href="/stations/new">{copy.list.addButton}</a>
-</header>
+<svelte:head><title>{copy.list.title} · RemoteWeather</title></svelte:head>
 
-<Box>
-  {#if config.stations.length === 0}
-    <EmptyState>
-      <h3>{copy.list.empty.heading}</h3>
-      <p>{copy.list.empty.body}</p>
+<PageHeader title={copy.list.title}>
+  {#snippet actions()}
+    {#if config.stations.length > 0}
+      <a class="btn btn-primary" href="/stations/new">{copy.list.addButton}</a>
+    {/if}
+  {/snippet}
+</PageHeader>
+
+{#if config.stations.length === 0}
+  <Empty title={copy.list.empty.heading} body={copy.list.empty.body}>
+    {#snippet action()}
       <a class="btn btn-primary" href="/stations/new">{copy.list.empty.action}</a>
-    </EmptyState>
-  {:else}
-    <Table>
+    {/snippet}
+  </Empty>
+{:else}
+  <div class="scroll">
+    <table class="table">
       <thead>
         <tr>
           <th>{copy.list.columns.name}</th>
-          <th>{copy.list.columns.kind}</th>
-          <th>{copy.list.columns.collecting}</th>
           <th>{copy.list.columns.status}</th>
-          <th>{copy.list.columns.lastReading}</th>
-          <th class="actions"><span class="mw-visually-hidden">{common.details}</span></th>
+          <th>{copy.list.columns.collecting}</th>
+          <th class="num">{copy.list.columns.lastReading}</th>
         </tr>
       </thead>
       <tbody>
@@ -207,30 +144,15 @@
           {@const component = componentFor(station.key)}
           {@const reading = stream.readings[station.key]}
           {@const received = station.kind === 'grpcreceiver'}
+          {@const switchId = `collect-${station.key}`}
           <tr>
             <td>
-              <a href={`/stations/${station.key}`}>{station.name}</a>
-              {#if received}
-                <Badge variant="info">{copy.list.receivedFrom(station.transport.host ?? 'a peer')}</Badge>
-              {/if}
-            </td>
-            <td>{station.kind_display}</td>
-            <td>
-              <!--
-                **No `label` on the switch.** chonky's `Toggle` wraps the control and its
-                label in one `<label>`, so the words become part of the hit area -- and the
-                column header already says what the switch is. A phrase in a table cell
-                that silently stops a weather station when brushed is not a label.
-              -->
-              {#key `${station.key}:${station.collecting}:${settled}`}
-                <Toggle
-                  checked={station.collecting}
-                  disabled={busy === station.key || confirming === station.key}
-                  aria-label={`${copy.list.columns.collecting} for ${station.name}`}
-                  onCheckedChange={(next) =>
-                    next ? toggle(station.key, true) : ask(station.key, station.name)}
-                />
-              {/key}
+              <a class="rowlink" href={`/stations/${station.key}`}>{station.name}</a>
+              <span class="sub">
+                {received
+                  ? copy.list.receivedFrom(station.transport.host ?? 'a peer')
+                  : station.kind_display}
+              </span>
             </td>
             <td>
               {#if component}
@@ -241,69 +163,47 @@
                 <span class="dim">{common.unknown}</span>
               {/if}
             </td>
-            <td>{reading ? shortAgo(reading.ts, stream.now) : '—'}</td>
-            <td class="actions">
-              <a href={`/stations/${station.key}`}>{common.details}</a>
+            <td>
+              <!-- The label is hidden so brushing words in a table cell cannot stop a station. -->
+              <label class="visually-hidden" for={switchId}>
+                {copy.list.columns.collecting} for {station.name}
+              </label>
+              <Switch
+                id={switchId}
+                checked={station.collecting}
+                disabled={busy === station.key || confirming === station.key}
+                onchange={(next) =>
+                  next ? toggle(station.key, true) : ask(station.key, station.name)}
+              />
             </td>
+            <td class="num">{reading ? shortAgo(reading.ts, stream.now) : '—'}</td>
           </tr>
         {/each}
       </tbody>
-    </Table>
-  {/if}
-</Box>
+    </table>
+  </div>
+{/if}
 
-<!-- §8.7: a change that stops something else says so before it does it. -->
-<!--
-  `bind:open` and a separate target, not `open={target !== null}`. `AlertDialog.Root` takes
-  a bindable `open` and offers no change callback (§6.3 gap G16), so a one-way prop and the
-  component's own internal state drift apart the moment it is dismissed -- and the dialog
-  then refuses to reopen for the rest of the page's life.
--->
-<AlertDialog.Root bind:open={confirmOpen}>
-  <AlertDialog.Content>
-    <AlertDialog.Title>{copy.list.stopTitle}</AlertDialog.Title>
-    <AlertDialog.Description>
-      {copy.list.stopBody(confirmOff?.name ?? '')}
-      {#if confirmOff}
-        <span class="consequence">{confirmOff.sentence}</span>
-      {/if}
-    </AlertDialog.Description>
-    <Button variant="default" onclick={decline}>{common.cancel}</Button>
-    <Button variant="danger" onclick={() => confirmOff && toggle(confirmOff.key, false)}>
+<Dialog role="alertdialog" bind:open={confirmOpen} title={copy.list.stopTitle} onclose={() => (confirmOff = null)}>
+  <p>{copy.list.stopBody(confirmOff?.name ?? '')}</p>
+  {#if confirmOff}
+    <p class="consequence">{confirmOff.sentence}</p>
+  {/if}
+  {#snippet actions()}
+    <button type="button" class="btn" onclick={() => (confirmOpen = false)}>{common.cancel}</button>
+    <button
+      type="button"
+      class="btn btn-danger"
+      onclick={() => confirmOff && toggle(confirmOff.key, false)}
+    >
       {copy.list.stopConfirm}
-    </Button>
-  </AlertDialog.Content>
-</AlertDialog.Root>
+    </button>
+  {/snippet}
+</Dialog>
 
 <style>
   .consequence {
-    display: block;
-    margin-block-start: 0.5rem;
-    color: var(--color-text-muted);
-  }
-
-  .pagehead {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1rem;
-    flex-wrap: wrap;
-    margin-block-end: 1rem;
-  }
-
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
-  }
-
-  .blurb {
-    margin: 0;
-    color: var(--color-text-muted);
-    font-size: var(--text-sm);
-  }
-
-  .dim {
-    color: var(--color-text-muted);
-    font-size: var(--text-xs);
+    margin-top: var(--space-2);
+    color: var(--ink-2);
   }
 </style>

@@ -27,16 +27,15 @@ test('the log backfills, goes live, survives a restart and comes back', async ({
 
   // The connection indicator says what it is doing (§5.2). It never shows stale data as
   // though it were current.
-  const indicator = page.locator('header').getByText(/live|reconnecting|disconnected/);
-  await expect(indicator).toContainText('live');
+  const indicator = page.getByRole('status', { name: 'Connection' });
+  await expect(indicator).toHaveText(/^Live$/);
 
   // Something to find after the restart. A request on the management API writes an access
   // record, so this is a log line the test caused on purpose.
   await page.request.get('/api/v1/system/info', { headers: { 'X-MW-Request': '1' } });
 
   // Something arrived: the viewer is showing rows rather than its empty state. Asserted
-  // on the absence of the empty sentence rather than on a chonky class name, which is an
-  // implementation detail of the toolkit.
+  // on the absence of the empty sentence rather than on a class name.
   await expect(page.getByText('Entries appear here as they happen.')).toHaveCount(0);
 
   // Now take the daemon away under the open connection.
@@ -44,16 +43,16 @@ test('the log backfills, goes live, survives a restart and comes back', async ({
 
   // §5.2: the UI says what it is doing rather than silently showing the old list as
   // current. The backoff starts at a second, so this is quick.
-  // Not `|live`: the indicator already reads "live", so including it made this assertion
-  // pass whether or not the restart was ever noticed.
-  await expect(indicator).toContainText(/reconnecting|disconnected/, {
+  // Not `|Live`: the indicator already reads "Live", so including it would pass whether or
+  // not the restart was ever noticed.
+  await expect(indicator).toContainText(/Reconnecting|Disconnected/, {
     timeout: 20_000
   });
 
   // And it comes back on its own, with the new process's ring backfilled behind the
   // boundary marker again. No reload, no Retry click: that is the whole point of §5.2's
   // schedule being capped at fifteen seconds.
-  await expect(indicator).toContainText('live', { timeout: 45_000 });
+  await expect(indicator).toHaveText(/^Live$/, { timeout: 45_000 });
 
   // **Two** boundary markers now, and that is the assertion rather than an inconvenience:
   // the reconnect backfilled the new process's ring and drew the live rule again, so the

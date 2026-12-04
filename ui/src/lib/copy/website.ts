@@ -2,49 +2,54 @@ import { field, type FieldCopy } from './types';
 
 export const website = {
   index: {
-    title: 'My Website',
-    blurb: 'The public weather site this machine serves.',
+    title: 'Website',
+    blurb: 'The public weather sites this machine serves.',
     addButton: 'Add a website',
     columns: {
       name: 'Name',
-      hostname: 'Address',
-      station: 'Which station',
+      station: 'Station',
       status: 'Status',
       certificate: 'Certificate'
     },
+    noAddress: 'No address set',
+    certSet: 'Set',
+    certNotSet: 'Not set',
     empty: {
-      heading: 'No Website Yet',
-      body: 'Your readings are being collected. Adding a website is how other people see them.'
+      heading: 'No website yet',
+      body: 'Add a website so other people can see your readings.'
     }
   },
   settings: {
     title: 'Settings',
     sections: {
-      identity: 'Name and Address',
-      content: 'What It Says',
-      features: 'What It Shows',
-      app: 'Phone App'
+      identity: 'Name and address',
+      content: 'Content',
+      features: 'Panels',
+      app: 'Phone app',
+      danger: 'Remove'
     },
     deleteTitle: 'Remove this website?',
     deleteBody: 'The site stops being served. Your readings are untouched.',
-    deleteConfirm: 'Remove the website'
+    deleteConfirm: 'Remove the website',
+    deleteButton: 'Remove this website',
+    notFound: 'There is no website with that number.'
   },
   extras: {
     title: 'Extras',
-    radarHeading: 'Weather Radar Map',
-    radarBlurb: 'A radar map on your site, supplied by a third party that needs to know it is you.',
+    radarHeading: 'Radar map',
+    radarBlurb: 'Adds a radar map to your site. The radar provider needs a registration token.',
     registeredOn: (when: string) => `Registered on ${when}`,
     register: 'Register',
     reregister: 'Register again',
     turnOff: 'Turn off',
-    notRegistered: 'Not registered. The radar panel is hidden until it is.',
-    registerFailed: 'Registration was refused. The reason is below; nothing was changed.'
+    notRegistered: 'Not registered. The radar map is hidden until it is.',
+    registerFailed: 'Registration was refused. Nothing was changed.',
+    registered: 'Registered.'
   },
   certificate: {
-    title: 'Security Certificate',
+    title: 'Security certificate',
     blurb: 'The certificate that serves your site over https.',
-    sniNote:
-      'One certificate per address. The right one is chosen from the address the visitor asked for, so several sites can share one port.',
+    sniNote: 'Each address has its own certificate, so several sites can share one port.',
     expiresIn: (days: number) =>
       days < 0
         ? `Expired ${Math.abs(days)} days ago`
@@ -52,10 +57,9 @@ export const website = {
           ? 'Expires today'
           : `Expires in ${days} days`,
     saveWarningNote:
-      'A certificate problem is a warning on save, never a refusal. You may be replacing a file that is not there yet.',
-    noCertificate: 'No certificate set. The site is served over http only.',
-    unavailable:
-      'Reading the certificate to show its subject and expiry is not in this version. The paths are saved and used.'
+      'You can save a path to a file that isn’t there yet. Problems show as warnings.',
+    noCertificate: 'The site is served over http only.',
+    unavailable: 'The certificate’s name and expiry date aren’t shown here yet.'
   },
   fields: {
     name: field({
@@ -64,18 +68,18 @@ export const website = {
     }),
     hostname: field({
       label: 'Address',
-      hint: 'The hostname visitors type, without https://. For example weather.example.com.'
+      hint: 'The hostname visitors type, for example weather.example.com.'
     }),
     pageTitle: field({
       label: 'Page title',
-      hint: "The heading at the top of the site, and what a browser tab shows."
+      hint: 'The heading at the top of the site and in the browser tab.'
     }),
     aboutHtml: field({
       label: 'About this station',
-      hint: 'A paragraph about your station, shown on the page. HTML is allowed.'
+      hint: 'A paragraph about your station. HTML is allowed.'
     }),
     primaryStation: field({
-      label: 'Which station feeds it',
+      label: 'Station',
       hint: 'Whose readings this site shows.'
     }),
     snowEnabled: field({
@@ -100,19 +104,23 @@ export const website = {
     }),
     isPortal: field({
       label: 'Portal page',
-      hint: 'Lists every station instead of showing one. For a site that fronts several.'
+      hint: 'Lists every station instead of showing one.'
     }),
     isDefaultTls: field({
       label: 'Use for unmatched addresses',
-      hint: 'Serve this site when a visitor arrives on an address no other site claims.'
+      hint: 'Serve this site for any address no other site claims.'
     }),
     tlsCertPath: field({
       label: 'Certificate file',
-      hint: 'Full path to the certificate chain file on this machine, in PEM form.'
+      hint: 'Full path to the PEM certificate chain on this machine.'
+    }),
+    radarToken: field({
+      label: 'Registration token',
+      hint: 'The token the radar provider issued for this address.'
     }),
     tlsKeyPath: field({
       label: 'Private key file',
-      hint: 'Full path to the private key file on this machine, in PEM form.'
+      hint: 'Full path to the PEM private key on this machine.'
     })
   } satisfies Record<string, FieldCopy>
 };

@@ -1,65 +1,88 @@
 <!--
-  §6.2 maps "Settings / Status / Diagnostics" to `Tabs`, and they are real routes rather
-  than tab panes so each one is linkable -- which matters because §2.5's `blocking` list
-  and the activity log both link straight to a station's status.
+  A station's header and its three sub-pages. They are real routes, not tab panes, so the
+  status page can be linked to directly.
 -->
 <script lang="ts">
-  import { Tabs } from '@chrissnell/chonky-ui';
-  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { config } from '$lib/live/config.svelte';
+  import { stream } from '$lib/sse/stream.svelte';
   import { stations as copy } from '$lib/copy';
+  import StatusBadge from '$lib/components/StatusBadge.svelte';
+  import { Notice, PageHeader, Status, SubNav } from '$lib/ui';
   import type { Snippet } from 'svelte';
 
   let { children }: { children: Snippet } = $props();
 
   const key = $derived(page.params.key ?? '');
   const station = $derived(config.station(key));
+  const component = $derived(
+    stream.components.find((c) => c.display.section === 'stations' && c.id.endsWith(`:${key}`))
+  );
 
   $effect(() => {
     if (!config.value) void config.load();
   });
 
   const base = $derived(`/stations/${key}`);
-  const tab = $derived.by(() => {
-    const path = page.url.pathname;
-    if (path.endsWith('/status')) return 'status';
-    if (path.endsWith('/diagnostics')) return 'diagnostics';
-    return 'settings';
-  });
-
-  function select(next: string) {
-    if (next === tab) return;
-    void goto(next === 'settings' ? base : `${base}/${next}`);
-  }
+  const items = $derived([
+    { href: base, label: copy.settings.title },
+    { href: `${base}/status`, label: copy.status.title },
+    { href: `${base}/diagnostics`, label: copy.diagnostics.title }
+  ]);
 </script>
 
-<h1>{station?.name ?? key}</h1>
-<p class="blurb">{station?.kind_display ?? ''}</p>
+<svelte:head><title>{station?.name ?? key} · RemoteWeather</title></svelte:head>
 
-<Tabs.Root value={tab} onValueChange={select}>
-  <Tabs.List>
-    <Tabs.Trigger value="settings">{copy.settings.title}</Tabs.Trigger>
-    <Tabs.Trigger value="status">{copy.status.title}</Tabs.Trigger>
-    <Tabs.Trigger value="diagnostics">{copy.diagnostics.title}</Tabs.Trigger>
-  </Tabs.List>
-</Tabs.Root>
+<PageHeader
+  title={station?.name ?? key}
+  description={station?.kind_display ?? null}
+  back={{ href: '/stations', label: copy.list.title }}
+>
+  {#snippet status()}
+    {#if component}
+      <StatusBadge
+        badge={component.badge}
+        state={component.state}
+        live={Boolean(stream.readings[key])}
+      />
+    {:else if station && !station.collecting}
+      <Status tone="neutral" label={copy.status.notCollecting} />
+    {/if}
+  {/snippet}
+</PageHeader>
 
-<div class="body">{@render children()}</div>
+{#if component && (component.badge.tone === 'danger' || component.badge.tone === 'warning')}
+  <div class="trouble">
+    <Notice tone={component.badge.tone} title={component.sentence}>
+      {#if component.last_error}
+        <details>
+          <summary>{copy.diagnostics.showError}</summary>
+          <p class="err">{component.last_error}</p>
+        </details>
+      {/if}
+    </Notice>
+  </div>
+{/if}
+
+<SubNav {items} />
+
+{@render children()}
 
 <style>
-  h1 {
-    margin: 0 0 0.5rem;
-    font-size: var(--text-xl);
+  .trouble {
+    margin-bottom: var(--space-5);
   }
-
-  .blurb {
-    margin: 0 0 1rem;
-    color: var(--color-text-muted);
+  summary {
+    cursor: pointer;
+    color: var(--link);
     font-size: var(--text-sm);
+    font-weight: 600;
   }
-
-  .body {
-    margin-block-start: 1rem;
+  .err {
+    margin-top: var(--space-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
   }
 </style>
