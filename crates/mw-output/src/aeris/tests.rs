@@ -314,10 +314,10 @@ fn a_paired_station_with_no_coordinates_is_refused_by_name() {
     }
 }
 
-/// `docs/component-model.md` §4.3's `Every { span/4, ≥1h }`, and the floor is what makes the
-/// hourly forecast's derived fifteen minutes an hour.
+/// The Go controller's `spanInterval/4`. As in Go's `ResolveInterval`, only an override is
+/// floored, so the hourly forecast's derived fifteen minutes stands.
 #[test]
-fn the_two_spans_refresh_at_a_quarter_of_a_period_floored_at_an_hour() {
+fn the_two_spans_refresh_at_a_quarter_of_a_period() {
     let mut out = Vec::new();
     register(&Cfg::default(), &mut out).expect("a plannable configuration");
     let period = |id: &str| match &out.iter().find(|s| s.id.as_str() == id).expect(id).trigger {
@@ -326,19 +326,34 @@ fn the_two_spans_refresh_at_a_quarter_of_a_period_floored_at_an_hour() {
     };
     assert_eq!(
         period("aeris:forecast:backyard:240"),
-        (Duration::from_secs(6 * 3600), MIN_REFRESH),
+        (Duration::from_secs(6 * 3600), Duration::ZERO),
         "ten 24-hour periods: a quarter of 24 h"
     );
     assert_eq!(
         period("aeris:forecast:backyard:24"),
-        (MIN_REFRESH, MIN_REFRESH),
-        "twenty-four 1-hour periods: a quarter of 1 h, raised to the floor"
+        (Duration::from_secs(15 * 60), Duration::ZERO),
+        "twenty-four 1-hour periods: a quarter of 1 h, not floored"
     );
     assert_eq!(
         period("aeris:alerts:backyard"),
         (ALERT_PERIOD, ALERT_PERIOD),
         "fifteen minutes, and not configurable"
     );
+}
+
+/// The Go controller fetches both spans before it starts its ticker, so a new or restarted
+/// daemon serves forecasts at once rather than after up to six hours.
+#[test]
+fn both_forecasts_fetch_immediately_on_start() {
+    let mut out = Vec::new();
+    register(&Cfg::default(), &mut out).expect("a plannable configuration");
+    for id in ["aeris:forecast:backyard:240", "aeris:forecast:backyard:24"] {
+        let spec = out.iter().find(|s| s.id.as_str() == id).expect(id);
+        let Trigger::Every { first, .. } = &spec.trigger else {
+            panic!("{id} is not Every");
+        };
+        assert_eq!(*first, FirstRun::Immediate, "{id}");
+    }
 }
 
 /// `ResolveInterval`'s clamp, moved to plan time: a sub-floor override is **raised**, not
