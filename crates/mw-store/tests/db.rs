@@ -49,6 +49,7 @@ use mw_component::{
     TotalsQuery,
 };
 use mw_store::config_db::StationRow;
+use mw_store::db_check::{self, Status};
 use mw_store::provision::{self, Report, Step, Stopped, Target};
 use mw_store::schema::{self, SchemaError, SchemaState};
 use mw_store::{version, ConfigRegistry, RegistrySnapshot, TimescaleReader, TimescaleWriter};
@@ -3368,4 +3369,45 @@ async fn a_superuser_is_never_made_the_weather_login() {
     let shared = prepare(&[]).await;
     touched(&shared, "a_superuser_is_never_made_the_weather_login").await;
     forget(name).await;
+}
+
+/// §4.5: a database `db init` set up passes; one with tables ModernWeather did not make fails.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn db_check_passes_a_set_up_database_and_fails_one_with_unmanaged_tables() {
+    let status = |checks: &[db_check::Check], name: &str| {
+        checks
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| c.status)
+            .unwrap_or_else(|| panic!("no `{name}` check in {checks:#?}"))
+    };
+
+    let name = "mw_check_ok";
+    forget(name).await;
+    let (result, reports) = provision_into(&target(name)).await;
+    let url = result.unwrap_or_else(|e| panic!("{e}: {reports:#?}"));
+    let app = pool_for(&url).await;
+    schema::migrate(&app).await.expect("the login migrates");
+    let options: PgConnectOptions = url.expose_secret().parse().expect("our own URL parses");
+
+    let checks = db_check::run(&options).await;
+
+    assert!(checks.iter().all(|c| c.status != Status::Fail), "{checks:#?}");
+    assert_eq!(status(&checks, db_check::OWNER), Status::Pass);
+    assert_eq!(status(&checks, db_check::LOADED), Status::Pass);
+    assert_eq!(status(&checks, db_check::TABLES), Status::Pass);
+    touched(&app, "db_check_passes_a_set_up_database_and_fails_one_with_unmanaged_tables").await;
+    app.close().await;
+    forget(name).await;
+
+    let unmanaged = "mw_check_unmanaged";
+    let pool = scratch(unmanaged).await;
+    sqlx::query("CREATE TABLE observations (time timestamptz NOT NULL)")
+        .execute(&pool)
+        .await
+        .expect("a hand-made table can be created");
+    let checks = db_check::run(&admin().database(unmanaged)).await;
+    assert_eq!(status(&checks, db_check::TABLES), Status::Fail, "{checks:#?}");
+    drop_scratch(pool, unmanaged).await;
 }
