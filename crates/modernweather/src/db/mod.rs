@@ -19,7 +19,13 @@ pub async fn run(command: &DbCommand) -> anyhow::Result<bool> {
     match command {
         DbCommand::Init(cmd) => init::run(cmd).await,
         DbCommand::Check(cmd) => check::run(cmd).await,
-        DbCommand::LocalProvision { database, user } => local::child(database, user).await,
+        DbCommand::LocalProvision {
+            database,
+            user,
+            port,
+        } => local::child(database, user, *port).await,
+        DbCommand::ConfigRead { config } => store::read_child(config).await,
+        DbCommand::ConfigSave { config } => store::save_child(config).await,
     }
 }
 

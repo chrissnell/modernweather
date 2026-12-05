@@ -2,10 +2,11 @@
 
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use mw_store::provision::{self, Report, Target};
+use mw_store::provision::{self, Report, Step, Target};
 use mw_store::{ident, version};
 use secrecy::{ExposeSecret as _, SecretString};
 use sqlx::postgres::PgConnectOptions;
@@ -15,7 +16,8 @@ use super::{check, local, say, show, store};
 use crate::args::DbInit;
 
 pub async fn run(cmd: &DbInit) -> anyhow::Result<bool> {
-    if cmd.if_unconfigured && store::configured_url(&cmd.config).await?.is_some() {
+    let saved = store::configured_url(&cmd.config).await?;
+    if cmd.if_unconfigured && saved.is_some() {
         say(format!(
             "{} already has a weather database; nothing to do.",
             cmd.config.display()
@@ -24,45 +26,54 @@ pub async fn run(cmd: &DbInit) -> anyhow::Result<bool> {
     }
     let password = SecretString::from(ident::alphanumeric(provision::PASSWORD_LEN)?);
     let target = Target::new(&cmd.database, &cmd.user, password)?;
-    let mut report = |r: &Report| show(r);
+    // Step 2 changes the login's password; after that, the saved URL may no longer work.
+    let login_set = AtomicBool::new(false);
+    let mut report = |r: &Report| {
+        if r.step == Step::CreateLogin && r.ok {
+            login_set.store(true, Ordering::Relaxed);
+        }
+        show(r);
+    };
 
     // Steps 1–4, and where the daemon will connect.
-    let (prepared, host, port) = match &cmd.admin_url {
-        Some(url) => {
-            let admin = admin_options(url, cmd.admin_password_file.as_deref())?;
-            wait_for(&admin, cmd.wait).await;
-            let host = cmd
-                .host
-                .clone()
-                .unwrap_or_else(|| admin.get_host().to_string());
-            let port = cmd.port.unwrap_or(admin.get_port());
-            match provision::prepare(&admin, &target, &mut report).await {
-                Ok(prepared) => (prepared, host, port),
-                Err(_) => return Ok(false),
-            }
-        }
+    let admin = match &cmd.admin_url {
+        Some(url) => Some(admin_options(url, cmd.admin_password_file.as_deref())?),
         None => {
             anyhow::ensure!(
                 store::effective_uid() == Some(0),
                 "run this with sudo on the database machine, or give --admin-url"
             );
-            match local::provision(&target, &mut report).await? {
-                Some(prepared) => (
-                    prepared,
-                    cmd.host.clone().unwrap_or_else(|| "127.0.0.1".to_string()),
-                    cmd.port.unwrap_or(5432),
-                ),
-                None => return Ok(false),
-            }
+            None
         }
+    };
+    let host = cmd.host.clone().unwrap_or_else(|| match &admin {
+        Some(a) => a.get_host().to_string(),
+        None => "127.0.0.1".to_string(),
+    });
+    let port = cmd
+        .port
+        .unwrap_or_else(|| admin.as_ref().map_or(5432, |a| a.get_port()));
+    let url = provision::app_url(&target, &host, port, &cmd.sslmode);
+
+    let prepared = match &admin {
+        Some(admin) => {
+            wait_for(admin, cmd.wait).await;
+            provision::prepare(admin, &target, &mut report).await.ok()
+        }
+        None => local::provision(&target, port, &mut report).await?,
     };
 
     // Step 5.
-    let url = provision::app_url(&target, &host, port, &cmd.sslmode);
-    if provision::test_login(&url, &target, &host, &prepared, &mut report)
-        .await
-        .is_err()
-    {
+    let tested = match &prepared {
+        Some(prepared) => provision::test_login(&url, &target, &host, prepared, &mut report)
+            .await
+            .is_ok(),
+        None => false,
+    };
+    if !tested {
+        if login_set.load(Ordering::Relaxed) {
+            keep_daemon_connected(cmd, &target, saved.as_ref(), &url).await?;
+        }
         return Ok(false);
     }
 
@@ -78,6 +89,36 @@ pub async fn run(cmd: &DbInit) -> anyhow::Result<bool> {
     }
     say("");
     check::show(&url).await
+}
+
+/// Setup stopped after step 2 changed the login's password. If the saved URL is for this
+/// login and database, it stopped working at that moment: save the new password so a
+/// running daemon can still reconnect. Otherwise nothing is saved, so `--if-unconfigured`
+/// still retries.
+async fn keep_daemon_connected(
+    cmd: &DbInit,
+    target: &Target,
+    saved: Option<&SecretString>,
+    url: &SecretString,
+) -> anyhow::Result<()> {
+    if !saved.is_some_and(|s| same_login(s.expose_secret(), target)) {
+        return Ok(());
+    }
+    store::save_url(&cmd.config, url).await?;
+    say(format!(
+        "⚠️ The login '{}' has a new password, so ModernWeather's saved connection was updated \
+         in {}. Fix the problem above and run this command again.",
+        target.login(),
+        cmd.config.display()
+    ));
+    Ok(())
+}
+
+/// Whether `url` connects as `target`'s login to `target`'s database.
+fn same_login(url: &str, target: &Target) -> bool {
+    url.parse::<PgConnectOptions>().is_ok_and(|o| {
+        o.get_username() == target.login() && o.get_database() == Some(target.database())
+    })
 }
 
 /// The admin connection. The password comes from the file, else `PGPASSWORD`, else the URL;
@@ -171,6 +212,23 @@ mod tests {
         std::fs::write(&path, "").expect("writes");
         assert!(first_line(&path).is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn only_a_saved_url_for_the_same_login_and_database_is_replaced_after_a_failure() {
+        let target = Target::new(
+            "weather",
+            "mw",
+            SecretString::from("abcdefghijklmnop1234".to_string()),
+        )
+        .expect("a target");
+        assert!(same_login(
+            "postgres://mw:old@db:5432/weather?sslmode=prefer",
+            &target
+        ));
+        assert!(!same_login("postgres://other:old@db:5432/weather", &target));
+        assert!(!same_login("postgres://mw:old@db:5432/elsewhere", &target));
+        assert!(!same_login("not a url", &target));
     }
 
     #[test]

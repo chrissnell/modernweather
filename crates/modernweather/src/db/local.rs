@@ -34,6 +34,7 @@ const SOCKET_DIR: &str = "/var/run/postgresql";
 /// failing step has already been shown.
 pub async fn provision(
     target: &Target,
+    port: u16,
     report: &mut (dyn FnMut(&Report) + Send),
 ) -> anyhow::Result<Option<Prepared>> {
     let exe = std::env::current_exe().context("finding this program's own path")?;
@@ -47,6 +48,8 @@ pub async fn provision(
             target.database(),
             "--user",
             target.login(),
+            "--port",
+            &port.to_string(),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -89,7 +92,7 @@ pub async fn provision(
 }
 
 /// Child (`db _local-provision`), running as the `postgres` OS user.
-pub async fn child(database: &str, user: &str) -> anyhow::Result<bool> {
+pub async fn child(database: &str, user: &str, port: Option<u16>) -> anyhow::Result<bool> {
     let mut line = String::new();
     std::io::stdin()
         .read_line(&mut line)
@@ -100,8 +103,12 @@ pub async fn child(database: &str, user: &str) -> anyhow::Result<bool> {
         .ok()
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| SOCKET_DIR.to_string());
-    let admin = PgConnectOptions::new()
-        .host(&socket)
+    let mut admin = PgConnectOptions::new().host(&socket);
+    // The port names the socket file (`.s.PGSQL.<port>`), so it picks the cluster.
+    if let Some(port) = port {
+        admin = admin.port(port);
+    }
+    let admin = admin
         .username("postgres")
         .database("postgres")
         .disable_statement_logging();

@@ -118,6 +118,16 @@ pub enum DbCommand {
     LocalProvision {
         database: String,
         user: String,
+        /// The local server's port, as `db init --port` gave it.
+        port: Option<u16>,
+    },
+    /// Hidden: read the saved URL as the owner of `config.db`'s directory.
+    ConfigRead {
+        config: PathBuf,
+    },
+    /// Hidden: save the URL (on stdin) as the owner of `config.db`'s directory.
+    ConfigSave {
+        config: PathBuf,
     },
 }
 
@@ -173,7 +183,7 @@ pub enum Parsed {
     /// (`crate::discover`). Like W5 §3.6's commands it runs before any subscriber, which is
     /// why what it prints goes to the console.
     Discover,
-    /// `db init`, `db check`, or the hidden `db _local-provision`.
+    /// `db init`, `db check`, or one of the hidden `db _…` children.
     Db(DbCommand),
     /// `--help` or `--version` was asked for and has been printed.
     Printed,
@@ -579,7 +589,8 @@ fn parse_db<I: Iterator<Item = OsString>>(mut args: I) -> Result<Parsed, ArgsErr
             "--no-restart",
         ],
         "check" => &["--config", "--url"],
-        "_local-provision" => &["--database", "--user"],
+        "_local-provision" => &["--database", "--user", "--port"],
+        "_config-read" | "_config-save" => &["--config"],
         "-h" | "--help" => {
             print!("{USAGE}");
             return Ok(Parsed::Printed);
@@ -622,23 +633,31 @@ fn parse_db<I: Iterator<Item = OsString>>(mut args: I) -> Result<Parsed, ArgsErr
         .get("--config")
         .map_or_else(|| PathBuf::from(DEFAULT_CONFIG), PathBuf::from);
 
+    let port =
+        match text("--port") {
+            None => None,
+            Some(v) => Some(v.parse::<u16>().ok().filter(|p| *p > 0).ok_or(
+                ArgsError::BadValue {
+                    flag: "--port",
+                    value: v,
+                    expected: "a port number",
+                },
+            )?),
+        };
+
     let cmd = match sub.as_str() {
         "check" => DbCommand::Check(DbCheck {
             config,
             url: text("--url"),
         }),
-        "_local-provision" => DbCommand::LocalProvision { database, user },
+        "_local-provision" => DbCommand::LocalProvision {
+            database,
+            user,
+            port,
+        },
+        "_config-read" => DbCommand::ConfigRead { config },
+        "_config-save" => DbCommand::ConfigSave { config },
         _ => {
-            let port = match text("--port") {
-                None => None,
-                Some(v) => Some(v.parse::<u16>().ok().filter(|p| *p > 0).ok_or(
-                    ArgsError::BadValue {
-                        flag: "--port",
-                        value: v,
-                        expected: "a port number",
-                    },
-                )?),
-            };
             let sslmode = text("--sslmode").unwrap_or_else(|| "prefer".to_string());
             if !SSLMODES.contains(&sslmode.as_str()) {
                 return Err(ArgsError::BadValue {
@@ -1235,11 +1254,52 @@ mod tests {
             parse_db(&["_local-provision", "--database", "a", "--user", "b"]),
             Ok(DbCommand::LocalProvision {
                 database: "a".into(),
-                user: "b".into()
+                user: "b".into(),
+                port: None,
             })
         );
         assert!(matches!(
             parse_db(&["_local-provision", "--admin-url", "x"]),
+            Err(ArgsError::NotAnOption { .. })
+        ));
+    }
+
+    #[test]
+    fn the_hidden_local_provision_takes_the_port() {
+        assert_eq!(
+            parse_db(&[
+                "_local-provision",
+                "--database",
+                "a",
+                "--user",
+                "b",
+                "--port",
+                "5433"
+            ]),
+            Ok(DbCommand::LocalProvision {
+                database: "a".into(),
+                user: "b".into(),
+                port: Some(5433),
+            })
+        );
+    }
+
+    #[test]
+    fn the_hidden_config_children_take_only_a_config() {
+        assert_eq!(
+            parse_db(&["_config-read", "--config", "/x/config.db"]),
+            Ok(DbCommand::ConfigRead {
+                config: PathBuf::from("/x/config.db")
+            })
+        );
+        assert_eq!(
+            parse_db(&["_config-save", "--config", "/x/config.db"]),
+            Ok(DbCommand::ConfigSave {
+                config: PathBuf::from("/x/config.db")
+            })
+        );
+        assert!(matches!(
+            parse_db(&["_config-save", "--url", "postgres://h/d"]),
             Err(ArgsError::NotAnOption { .. })
         ));
     }

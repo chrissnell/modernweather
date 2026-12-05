@@ -42,4 +42,13 @@ grep -q 'the weather database schema is current' /tmp/daemon.log \
 
 echo "== db check"
 modernweather db check
+
+echo "== root never writes through a link the service account planted"
+pkill -f 'modernweather --config' || true
+for _ in $(seq 30); do pgrep -f 'modernweather --config' >/dev/null || break; sleep 1; done
+install -o root -g root -m 600 /dev/null /etc/mw-victim
+rm -f /var/lib/modernweather/config.db-wal /var/lib/modernweather/config.db-shm
+runuser -u modernweather -- ln -s /etc/mw-victim /var/lib/modernweather/config.db-wal
+modernweather db check || true
+test "$(stat -c '%U:%G:%a:%s' /etc/mw-victim)" = "root:root:600:0"
 echo "local path: OK"
