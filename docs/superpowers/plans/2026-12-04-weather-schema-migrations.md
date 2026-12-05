@@ -701,9 +701,8 @@ pub async fn migrate(pool: &PgPool) -> Result<Vec<i64>, SchemaError> {
         }
         SchemaState::Unmanaged => return Err(SchemaError::Unmanaged),
     };
-    for version in &pending {
-        info!(migration = %file_name(*version), "applying a weather database migration");
-    }
+    let files: Vec<String> = pending.iter().map(|v| file_name(*v)).collect();
+    info!(count = files.len(), migrations = ?files, "applying weather database migrations");
     WEATHER_MIGRATOR.run(pool).await?;
     Ok(pending)
 }
@@ -1225,7 +1224,7 @@ Expected: no warnings, all pass.
 Needs `psql`, `sqlite3` and `python3` on the PATH and the `PG*` variables exported (it uses database `mw_conformance`, which it drops and recreates).
 
 Run: `cargo xtask conformance`
-Expected: the log shows "Bootstrapping the weather schema (12 migration(s))", then the seed, then the replay, ending in the gate's green verdict. `target/conformance/logs/schema.log` (or wherever the run says its logs are) contains twelve `applying a weather database migration` lines and one `the weather database schema is current`.
+Expected: the log shows "Bootstrapping the weather schema (12 migration(s))", then the seed, then the replay, ending in the gate's green verdict. `target/conformance/logs/schema.log` (or wherever the run says its logs are) contains one `applying weather database migrations` line naming twelve files and one `the weather database schema is current`.
 
 If the replay fails, compare against a run of `main` before concluding this change caused it.
 
@@ -1327,7 +1326,7 @@ docker stop mw-db-tests
 | §3.3 tables without a record | 2, 3, 5 |
 | §3.3 two daemons at once | 5 |
 | §3.3 `timescaledb` missing hint | plan 2 (names `db init`) |
-| §3.3 one `info!` per migration | 4 |
+| §3.3 one `info!` naming every pending migration | 4 |
 | §3.4–3.6 privileges, existing installs, aggregates | no code; existing installs already have a full `_sqlx_migrations` (§3.5) |
 | §12 "Part A" tests, one per §3.3 row | 4, 5 |
 | Paths that built the schema without a record (conformance, restore doc) | 8, 9 |

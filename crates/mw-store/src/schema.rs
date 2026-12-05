@@ -197,9 +197,14 @@ pub async fn migrate(pool: &PgPool) -> Result<Vec<i64>, SchemaError> {
         }
         SchemaState::Unmanaged => return Err(SchemaError::Unmanaged),
     };
-    for version in &pending {
-        info!(migration = %file_name(*version), "applying a weather database migration");
-    }
+    // One line naming every file: the dedupe layer passes three events per callsite per 30 s,
+    // so a line per migration would drop most of a fresh install's names.
+    let files: Vec<String> = pending.iter().map(|v| file_name(*v)).collect();
+    info!(
+        count = files.len(),
+        migrations = ?files,
+        "applying weather database migrations"
+    );
     WEATHER_MIGRATOR.run(pool).await?;
     Ok(pending)
 }

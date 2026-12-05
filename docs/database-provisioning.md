@@ -79,7 +79,7 @@ the migrations is the path it names.
 |---|---|
 | Empty database (extension present) | every migration applies; the pool is returned |
 | Up to date | nothing runs |
-| Behind | pending migrations apply in order, each in its own transaction; one `info!` line per migration |
+| Behind | pending migrations apply in order, each in its own transaction; one `info!` line naming every pending file (one line, not one per migration: the log dedupe passes three events per callsite per 30 s) |
 | A migration fails | it rolls back; `ComponentError::tick` naming the migration and carrying the server's error; the component backs off and retries like any connection failure; ingest continues into the spool (D-27) |
 | Has a migration this binary lacks (downgrade) | refuse: "the weather database was migrated by a newer ModernWeather (migration N); install that version or newer". Never `ignore_missing` |
 | An applied migration's checksum differs | refuse, naming the file. Released migrations are immutable |
