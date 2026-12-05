@@ -555,7 +555,7 @@ fn parse_db<I: Iterator<Item = OsString>>(mut args: I) -> Result<Parsed, ArgsErr
     let sub = args
         .next()
         .map(|a| a.to_string_lossy().into_owned())
-        .unwrap_or_else(String::new);
+        .unwrap_or_default();
     let command = format!("db {sub}").trim_end().to_string();
     let allowed: &[&str] = match sub.as_str() {
         "init" => &[
