@@ -5,8 +5,8 @@
 //!                              │                                   │
 //!            ┌─────────────────┴───────────────────┬───────────────┘
 //!            ▼                                     ▼
-//!  aeris:forecast:<station>:240   Every { 6h,  ≥1h }  ─┐
-//!  aeris:forecast:<station>:24    Every { 1h,  ≥1h }  ─┤ ForecastStore H W   → /forecast
+//!  aeris:forecast:<station>:240   Every { 6h,  now }  ─┐
+//!  aeris:forecast:<station>:24    Every { 15m, now }  ─┤ ForecastStore H W   → /forecast
 //!  aeris:alerts:<station>         Every { 15m }       ─┤ AlertStore    H W   → (no endpoint)
 //!  aeris:alerts:gc                Calendar { 03:00 }  ─┘ AlertStore    H W
 //! ```
@@ -59,15 +59,15 @@
 //!   because an upload is a *measurement* that is lost if it is not delivered in its
 //!   window. A forecast is a *cache refresh*: the previous one is still being served, the
 //!   period is the retry (W2a Decision 29), and a retry inside one occurrence would spend
-//!   the API quota to be told the same thing. The quota is also the reason the floor is a
-//!   plan-time constant rather than a limiter — `component-model.md` §1.5's note that "a
-//!   restart loop is a billing event" is about exactly this API.
-//! - **No `FirstRun::Immediate`.** §1.5 names this component as the example: *"everything
-//!   else starts within one period, which [...] for a 6-hour Aeris refresh is the correct
-//!   behaviour anyway (today Aeris calls the API immediately on every process start,
-//!   because `time.Ticker` only fires after the interval elapses — a restart loop is a
-//!   billing event)."* So the first fetch is at the next phase slot and a crash loop cannot
-//!   bill.
+//!   the API quota to be told the same thing. The quota is also the reason a configured
+//!   override's floor is a plan-time constant rather than a limiter.
+//! - **`FirstRun::Immediate`, as Go does.** The Go controller fetches both spans before
+//!   starting its ticker. Waiting for the next phase slot left a new install with no
+//!   forecast for up to six hours, which the website shows as a missing forecast. The cost
+//!   is that every rebuild fetches: a component that fails its task (a panic, not a failed
+//!   fetch, which waits a full period) is rebuilt after the supervisor's full-jitter
+//!   backoff, capped at 60 s, so a deterministic panic spends about one call per span per
+//!   minute. Go under systemd's restart policy had the same exposure.
 //! - **No `Capability::ConfigStore`**, which §4.3's table declares. Nothing provides it:
 //!   `config:sqlite` has no work item and the configuration rows reach every registrar
 //!   through `main` as a root resource (**D-41**). A **hard** need on an unprovided
@@ -126,10 +126,10 @@ pub const GC_ID: &str = "aeris:alerts:gc";
 /// The shortest forecast refresh period, enforced once by `plan()`.
 ///
 /// `minAerisRefreshInterval` in the Go controller, with its own comment: *"Forecasts change
-/// slowly, so hourly is plenty and keeps us well within API rate limits."* Enforced as
-/// `Trigger::Every { floor }` rather than clamped per call, which is what `ResolveInterval`
-/// does today — the difference is that a sub-floor configuration is raised **once**, at
-/// plan time, with a line naming the component, instead of silently every tick.
+/// slowly, so hourly is plenty and keeps us well within API rate limits."* As in Go's
+/// `ResolveInterval`, it bounds only a configured override; the derived span/4 is not
+/// floored. A sub-floor override is raised **once**, at plan time, with a line naming the
+/// component, instead of silently every tick.
 pub const MIN_REFRESH: Duration = Duration::from_secs(3600);
 
 /// The alerts refresh period.
@@ -346,15 +346,13 @@ impl Span {
         self.periods() * self.period_hours()
     }
 
-    /// The derived refresh period: a quarter of one period, floored at [`MIN_REFRESH`].
+    /// The derived refresh period: a quarter of one period.
     ///
-    /// `docs/component-model.md` §4.3's `Every { span/4, ≥1h }`, which is the Go
-    /// controller's `spanInterval/4` where `spanInterval` is **one period** and not the
-    /// whole span. So the ten-day forecast refreshes every six hours and the hourly one
-    /// would refresh every fifteen minutes — which is what the floor is for.
+    /// The Go controller's `spanInterval/4`, where `spanInterval` is **one period** and not
+    /// the whole span. So the ten-day forecast refreshes every six hours and the hourly one
+    /// every fifteen minutes. Go does not floor the derived value, and neither does this.
     fn derived_period(self) -> Duration {
-        let quarter = Duration::from_secs(u64::from(self.period_hours()) * 3600 / 4);
-        quarter.max(MIN_REFRESH)
+        Duration::from_secs(u64::from(self.period_hours()) * 3600 / 4)
     }
 
     /// The `filter=` parameter's value.
@@ -518,9 +516,9 @@ fn forecast_spec(
     let endpoint = endpoint(account, "forecasts", latitude, longitude)?;
     // An override replaces the derived period and is still floored, which is
     // `ResolveInterval`'s behaviour with the clamp moved to plan time.
-    let period = match account.refresh_interval {
-        Some(configured) => configured.max(MIN_REFRESH),
-        None => span.derived_period(),
+    let (period, floor) = match account.refresh_interval {
+        Some(configured) => (configured.max(MIN_REFRESH), MIN_REFRESH),
+        None => (span.derived_period(), Duration::ZERO),
     };
     if account.refresh_interval.is_some_and(|c| c < MIN_REFRESH) {
         warn!(
@@ -552,14 +550,12 @@ fn forecast_spec(
         Trigger::Every {
             period,
             deadline: deadline(period),
-            // See the module documentation: §1.5 names this component as the example of
-            // why `AtPhase` is right and `Immediate` is a billing event.
-            first: FirstRun::AtPhase,
-            // Two spans for one station, and N stations, separated by a reproducible
-            // amount. `Aligned` would put every forecast fetch on the same second, which
-            // against one vendor with one rate budget is the one phase choice to avoid.
+            // Go fetches before starting its ticker; see the module documentation.
+            first: FirstRun::Immediate,
+            // Inert under `Immediate`: the clock reads the phase only for `AtPhase`, so
+            // every span and station fetches at start and then a period apart, as in Go.
             phase: Phase::Spread,
-            floor: MIN_REFRESH,
+            floor,
         },
         Builder::tick(move |cx| {
             let station = station.clone();
@@ -721,8 +717,8 @@ fn gc_spec(zone: Option<Zone>) -> Result<ComponentSpec, AerisPlanError> {
 /// One occurrence's deadline: the attempt budget, capped at the period.
 ///
 /// `deadline <= period` is a plan-time check (`PlanError::DeadlineExceedsPeriod`), and the
-/// alerts component's period is fifteen minutes while the forecast's is an hour — so the
-/// `min` is what keeps one constant correct for both. The budget itself is one attempt:
+/// shortest period here is fifteen minutes (alerts, and the hourly forecast's derived
+/// period) — so the `min` is what keeps one constant correct for every component. The budget itself is one attempt:
 /// there is no retry on this path (see the module documentation), so the deadline only has
 /// to cover a connect, a handshake, a request and a bounded read.
 fn deadline(period: Duration) -> Duration {
