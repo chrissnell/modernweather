@@ -1517,9 +1517,11 @@ change rather than a partial document, so that §8.7's deletion consequences and
 really are one code path), **A-M7-1-2** (the TypeScript client is emitted by `cargo xtask` rather
 than by `openapi-typescript`, so the gate needs no `npm`) and **A-M7-1-3** (forecasts and alerts are
 their own resource rather than a `services/` entry).
-**One stated cost.** Adding or removing a station or a website restarts **every** component, because
-the rollup state's and the snapshot table's key sets are fixed at construction and every holder of
-either has to be rebuilt together. Editing a station's settings, a service, the forecast account, the
+**One stated cost.** Adding or removing a station or a website restarts **every** component but
+`http:listener`, because the rollup state's and the snapshot table's key sets are fixed at
+construction and every holder of either has to be rebuilt together. (The listener holds neither, and
+restarting it refused the management API's own connections for the drain window; see A-M7-3-2's
+follow-up.) Editing a station's settings, a service, the forecast account, the
 storage connection or the ports restarts only what changed. The save preview reports both cases in
 advance, which is what makes it a stated cost rather than a surprise.
 

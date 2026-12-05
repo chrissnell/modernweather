@@ -319,6 +319,49 @@ async fn request(port: u16, method: &str, path: &str, body: Option<Value>) -> (u
 /// This is §2.2's comparison, read off the wire: `applied_generation` is the generation the
 /// live instance was built from, so the set that equals the newest generation is exactly the
 /// set that has been rebuilt since.
+/// One `GET` on a connection the caller keeps open, and its status.
+///
+/// Keep-alive rather than [`request`]'s `Connection: close`, so a test can ask whether the
+/// same TCP connection survives something: a listener restart closes every connection.
+async fn get_on(socket: &mut TcpStream, path: &str) -> u16 {
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {}\r\nX-MW-Request: 1\r\n\r\n",
+        session_cookie()
+    );
+    socket
+        .write_all(head.as_bytes())
+        .await
+        .expect("the request head is written on the open connection");
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    while !buf.ends_with(b"\r\n\r\n") {
+        let n = tokio::time::timeout(PATIENCE, socket.read(&mut byte))
+            .await
+            .expect("the response head arrived before the deadline")
+            .expect("the open connection is readable");
+        assert_eq!(n, 1, "the server closed the connection");
+        buf.push(byte[0]);
+    }
+    let head = String::from_utf8(buf).expect("an ASCII head");
+    let length: usize = head
+        .lines()
+        .find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse().ok())?
+        })
+        .expect("a Json response carries a Content-Length");
+    let mut body = vec![0u8; length];
+    socket
+        .read_exact(&mut body)
+        .await
+        .expect("the response body is read");
+    head.split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no status line in {head}"))
+}
+
 async fn built_from(port: u16, generation: u64) -> Vec<String> {
     let (status, body) = request(port, "GET", "/api/v1/runtime/components", None).await;
     assert_eq!(status, 200, "{body}");
@@ -473,8 +516,11 @@ async fn a_saves_preview_names_exactly_the_components_that_then_restart() {
 /// station means new ones -- and every component that holds either has to be rebuilt, or two
 /// writers would be writing two states. The operator is not surprised by it, because the same
 /// preview that reports a one-component restart for a page title reports the whole plan here.
+///
+/// **Except `http:listener`.** Restarting it closes the socket this request arrived on, and
+/// the browser that pressed Save then sees "Failed to fetch" for the whole drain window.
 #[tokio::test]
-async fn adding_a_station_restarts_the_whole_plan_and_the_preview_says_so() {
+async fn adding_a_station_restarts_the_whole_plan_but_the_listener() {
     let scratch = Scratch::new("epoch");
     let config = scratch.path("config.db");
     let notify = scratch.path("notify.sock");
@@ -493,6 +539,12 @@ async fn adding_a_station_restarts_the_whole_plan_and_the_preview_says_so() {
 
     // Not collecting, for `configure`'s reason: the assertion is about the plan diff, and a
     // station that cannot reach its datalogger would never report an applied generation.
+    // Opened before the save and used after it: the browser tab that pressed Save.
+    let mut open = TcpStream::connect(("127.0.0.1", mgmt))
+        .await
+        .expect("the management API is listening");
+    assert_eq!(get_on(&mut open, "/api/v1/config").await, 200);
+
     let station = json!({
         "key": "summit",
         "name": "Summit",
@@ -515,13 +567,19 @@ async fn adding_a_station_restarts_the_whole_plan_and_the_preview_says_so() {
     assert_eq!(status, 200, "{preview}");
     assert_eq!(
         preview["diff"]["unchanged"].as_u64(),
-        Some(0),
-        "a new station changes the shared root state, so nothing is left untouched: {preview}"
+        Some(1),
+        "a new station changes the shared root state, so only the listener is untouched: \
+         {preview}"
     );
+    let restart = ids(&preview["diff"], "restart");
     assert_eq!(
-        ids(&preview["diff"], "restart").len(),
-        before,
-        "every component that existed has to be rebuilt: {preview}"
+        restart.len(),
+        before - 1,
+        "every other component that existed has to be rebuilt: {preview}"
+    );
+    assert!(
+        !restart.iter().any(|id| id == mw_http::ID),
+        "the listener carries the management API and must survive the save: {preview}"
     );
 
     let (status, saved) = request(mgmt, "POST", "/api/v1/stations", Some(station)).await;
@@ -540,6 +598,11 @@ async fn adding_a_station_restarts_the_whole_plan_and_the_preview_says_so() {
         .collect();
     expected.sort();
     assert_eq!(built_from(mgmt, generation).await, expected);
+    assert_eq!(
+        get_on(&mut open, "/api/v1/config").await,
+        200,
+        "a connection opened before the save still answers after it"
+    );
 
     terminate(&mut child).await;
 }
@@ -580,7 +643,11 @@ async fn an_abandoned_preview_does_not_disturb_the_next_save() {
     )
     .await;
     assert_eq!(status, 200, "{preview}");
-    assert_eq!(preview["diff"]["unchanged"].as_u64(), Some(0));
+    assert_eq!(
+        preview["diff"]["unchanged"].as_u64(),
+        Some(1),
+        "everything but the listener: {preview}"
+    );
 
     // ② Now save something that touches one component: a page title.
     let (_, website) = request(mgmt, "GET", "/api/v1/websites/1", None).await;

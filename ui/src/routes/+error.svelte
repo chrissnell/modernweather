@@ -1,6 +1,6 @@
 <!--
   Every client-side failure lands here. Usually the daemon restarted while the browser was
-  fetching the next page (adding or removing a station or website restarts everything),
+  fetching the next page (changing a port restarts the web server),
   so that case reads as "reconnecting", not as a broken machine.
 -->
 <script lang="ts">

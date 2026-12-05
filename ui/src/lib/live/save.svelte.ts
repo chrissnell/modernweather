@@ -102,9 +102,10 @@ export function previewSentence(applied: Schemas['Applied']): string {
   // The stated cost M7-1 names: adding or removing a station or a website rebuilds every
   // component together, because the rollup state's and the snapshot table's key sets are
   // fixed at construction. Saying so in advance is what makes it a stated cost rather
-  // than a surprise.
+  // than a surprise. "At most one unchanged" because the web server is the one exception:
+  // restarting it would drop this page's own connection.
   const touched = d.restart.length + d.start.length + d.stop.length;
-  if (d.unchanged === 0 && touched > 3) parts.push(home.preview.everything);
+  if (d.unchanged <= 1 && touched > 3) parts.push(home.preview.everything);
   else if (d.unchanged > 0) parts.push(home.preview.unchanged(d.unchanged));
 
   return parts.join(' ');
