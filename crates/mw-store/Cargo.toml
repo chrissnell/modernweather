@@ -43,3 +43,5 @@ tokio-util.workspace = true
 # `macros` for `#[tokio::test]`. `crates/mw-store/tests/db.rs` and the `db:postgres` body's
 # own tests are async; everything else in this crate is not.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# `provision::Report`'s JSON is the management API's step shape (docs/database-setup-ui.md).
+serde_json.workspace = true

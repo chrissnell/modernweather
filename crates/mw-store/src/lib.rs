@@ -31,6 +31,8 @@ pub mod ident;
 pub mod peers;
 /// `db:postgres`: the weather pool, its version assertion and its publish/revoke loop.
 pub mod pg;
+/// Creating the weather database and its login (`modernweather db init`, the UI's setup).
+pub mod provision;
 /// The read half of `ReadingStore`: the roll-up's three reads, the snapshot seed, and
 /// `/span` and `/almanac`.
 pub mod reader;
