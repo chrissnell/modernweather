@@ -251,7 +251,8 @@ pub enum UploadError {
     /// APRS-IS refused the login.
     ///
     /// **`Fatal` for the tick** and the one `UploadError` an operator can always act on: a
-    /// callsign and a passcode that do not match each other do not start matching. The
+    /// callsign and a passcode that do not match each other do not start matching, and nor
+    /// does a callsign or login line the server rejects as malformed or disallowed. The
     /// server's line is carried because it is the only diagnostic APRS-IS gives, and it
     /// contains no credential — the passcode is in the line *we* sent.
     #[error("APRS-IS at {target} refused the login: {response}")]

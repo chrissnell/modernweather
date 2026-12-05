@@ -104,6 +104,10 @@ mod ax25 {
 /// daemon that allocates until it dies.
 pub const MAX_LINE_BYTES: usize = 1024;
 
+/// What the login line's `vers` carries: a name and a version separated by a space, which
+/// aprsc requires. Not the HTTP user agent, whose `/` aprsc refuses as an invalid login.
+pub const APRS_IS_SOFTWARE: &str = concat!("modernweather ", env!("CARGO_PKG_VERSION"));
+
 /// The APRS-IS pseudo-path an injected packet carries.
 ///
 /// `TCPIP*` — the `*` is the has-been-repeated bit, which is set because the packet reached
@@ -403,8 +407,18 @@ pub async fn login(
                 why: "a line after the login did not begin with `#`",
             });
         }
-        if line.to_ascii_lowercase().contains("logresp") {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("logresp") {
             break line;
+        }
+        // aprsc's refusals: `# Invalid login…`, `# Invalid username format…` and `# Login
+        // by user not allowed`. It sends no `logresp` after one, so passing over it as a
+        // banner would turn a refusal into an attempt timeout.
+        if lower.starts_with("# invalid") || lower.contains("not allowed") {
+            return Err(UploadError::LoginRefused {
+                target: target.clone(),
+                response: line,
+            });
         }
     };
     // The server says `# logresp CALL verified, server X` on success and
@@ -679,24 +693,30 @@ mod tests {
         );
         let source = call("N0CALL");
         let passcode = Passcode::for_callsign(&source);
-        login(
-            &mut stream,
-            &source,
-            passcode,
-            "modernweather-1.0",
-            &target(),
-        )
-        .await
-        .expect("logs in");
+        login(&mut stream, &source, passcode, APRS_IS_SOFTWARE, &target())
+            .await
+            .expect("logs in");
         let written = stream.written();
         assert_eq!(written.len(), 1);
         let line = String::from_utf8(written[0].clone()).expect("ASCII");
         assert!(line.starts_with("user N0CALL pass "), "{line}");
-        assert!(line.ends_with(" vers modernweather-1.0\r\n"), "{line}");
+        assert!(
+            line.ends_with(&format!(" vers {APRS_IS_SOFTWARE}\r\n")),
+            "{line}"
+        );
         assert!(
             line.contains(&passcode.expose().to_string()),
             "the login line carries the passcode"
         );
+    }
+
+    /// aprsc refuses a `vers` that is not a name and a version separated by a space.
+    #[test]
+    fn the_login_software_is_a_name_and_a_version() {
+        let parts: Vec<&str> = APRS_IS_SOFTWARE.split(' ').collect();
+        assert_eq!(parts.len(), 2, "{APRS_IS_SOFTWARE}");
+        assert_eq!(parts[0], "modernweather");
+        assert_eq!(parts[1], env!("CARGO_PKG_VERSION"));
     }
 
     /// `unverified` contains `verified`, which is why the match is over words.
@@ -737,6 +757,46 @@ mod tests {
         assert!(matches!(e, UploadError::LoginRefused { .. }), "{e}");
         assert_eq!(e.class(), Class::Fatal);
         assert!(e.to_string().contains("unverified"), "{e}");
+
+        // A login line the server rejects outright. aprsc answers with a comment line and
+        // never a `logresp`, so reading on would only end at the attempt timeout.
+        let mut invalid = Transcript::scripted(
+            [
+                b"# aprsc 3.0.2-g7b3beb4\r\n".to_vec(),
+                b"# Invalid login: software name and version are not separated by a space\r\n"
+                    .to_vec(),
+            ],
+            Vec::<Vec<u8>>::new(),
+        );
+        let e = login(&mut invalid, &source, passcode, "mw", &target())
+            .await
+            .expect_err("invalid login");
+        assert!(matches!(e, UploadError::LoginRefused { .. }), "{e}");
+        assert_eq!(e.class(), Class::Fatal);
+        assert!(e.to_string().contains("not separated by a space"), "{e}");
+
+        // The other refusals aprsc 3.0.2 sends, as captured from noam.aprs2.net.
+        for reply in [
+            "# Invalid username format",
+            "# Invalid username format, not allowed",
+            "# Login by user not allowed",
+        ] {
+            let mut refused = Transcript::scripted(
+                [
+                    b"# aprsc 3.0.2-g7b3beb4\r\n".to_vec(),
+                    format!("{reply}\r\n").into_bytes(),
+                ],
+                Vec::<Vec<u8>>::new(),
+            );
+            let e = login(&mut refused, &source, passcode, "mw", &target())
+                .await
+                .expect_err(reply);
+            assert!(
+                matches!(e, UploadError::LoginRefused { .. }),
+                "{reply}: {e}"
+            );
+            assert!(e.to_string().contains(reply), "{e}");
+        }
 
         // Something that is not an APRS-IS server at all.
         let mut wrong =
