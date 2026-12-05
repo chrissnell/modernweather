@@ -2958,3 +2958,98 @@ async fn a_weather_database_one_migration_behind_applies_only_that_one() {
     touched(&pool, "a_weather_database_one_migration_behind_applies_only_that_one").await;
     drop_scratch(pool, name).await;
 }
+
+/// §3.3, "Has a migration this binary lacks": refused, and the database is left alone.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_weather_database_migrated_by_a_newer_build_is_refused() {
+    let name = "mw_schema_newer";
+    let pool = scratch(name).await;
+    schema::migrate(&pool).await.expect("an empty database migrates");
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations \
+             (version, description, success, checksum, execution_time) \
+         VALUES (99991231000000, 'from a newer build', true, '\\x00', 0)",
+    )
+    .execute(&pool)
+    .await
+    .expect("a ledger row can be added");
+
+    let e = schema::migrate(&pool).await.expect_err("a newer database is refused");
+
+    assert!(
+        matches!(e, SchemaError::Newer { version: 99_991_231_000_000 }),
+        "{e:?}"
+    );
+    assert!(e.to_string().contains("newer ModernWeather"), "{e}");
+    touched(&pool, "a_weather_database_migrated_by_a_newer_build_is_refused").await;
+    drop_scratch(pool, name).await;
+}
+
+/// §3.3, "An applied migration's checksum differs": refused, naming the file.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_changed_weather_migration_is_refused_by_its_file_name() {
+    let name = "mw_schema_changed";
+    let pool = scratch(name).await;
+    schema::migrate(&pool).await.expect("an empty database migrates");
+    let first = schema::WEATHER_MIGRATOR.iter().next().expect("a migration").version;
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = '\\x00' WHERE version = $1")
+        .bind(first)
+        .execute(&pool)
+        .await
+        .expect("a ledger row can be changed");
+
+    let e = schema::migrate(&pool).await.expect_err("a changed migration is refused");
+
+    assert!(
+        matches!(&e, SchemaError::Modified { file } if file == "20261028165610_initial_schema.sql"),
+        "{e:?}"
+    );
+    touched(&pool, "a_changed_weather_migration_is_refused_by_its_file_name").await;
+    drop_scratch(pool, name).await;
+}
+
+/// §3.3, "Tables but no migration record": refused before anything is written.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_database_with_tables_but_no_migration_record_is_refused() {
+    let name = "mw_schema_unmanaged";
+    let pool = scratch(name).await;
+    sqlx::query("CREATE TABLE observations (time timestamptz NOT NULL)")
+        .execute(&pool)
+        .await
+        .expect("a hand-made table can be created");
+
+    let e = schema::migrate(&pool).await.expect_err("an unmanaged database is refused");
+
+    assert!(matches!(e, SchemaError::Unmanaged), "{e:?}");
+    let ledger: bool =
+        sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("the catalogue is readable");
+    assert!(!ledger, "the refusal must not create a migration record");
+    touched(&pool, "a_database_with_tables_but_no_migration_record_is_refused").await;
+    drop_scratch(pool, name).await;
+}
+
+/// §3.3, "Two daemons connect at once": the advisory lock serialises them and both succeed.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn two_daemons_migrating_one_database_at_once_both_succeed() {
+    let name = "mw_schema_concurrent";
+    let a = scratch(name).await;
+    let b = connect_to(name).await;
+
+    let (ra, rb) = tokio::join!(schema::migrate(&a), schema::migrate(&b));
+
+    ra.expect("the first daemon migrates");
+    rb.expect("the second daemon migrates or finds nothing to do");
+    let all = schema::WEATHER_MIGRATOR.iter().count() as i64;
+    assert_eq!(ledger_rows(&a).await, all);
+    assert_eq!(state(&a).await, SchemaState::Current);
+    touched(&a, "two_daemons_migrating_one_database_at_once_both_succeed").await;
+    b.close().await;
+    drop_scratch(a, name).await;
+}

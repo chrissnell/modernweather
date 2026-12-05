@@ -122,6 +122,10 @@ const DECLARED: &[&str] = &[
     "the_weather_migrator_sets_up_an_empty_database",
     "a_current_weather_database_runs_no_migration",
     "a_weather_database_one_migration_behind_applies_only_that_one",
+    "a_weather_database_migrated_by_a_newer_build_is_refused",
+    "a_changed_weather_migration_is_refused_by_its_file_name",
+    "a_database_with_tables_but_no_migration_record_is_refused",
+    "two_daemons_migrating_one_database_at_once_both_succeed",
 ];
 
 /// The panic messages `crates/mw-store/tests/db.rs`'s own harness produces when the
