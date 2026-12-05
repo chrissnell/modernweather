@@ -921,7 +921,7 @@ mod driven {
     /// distance in this path any more -- the gauge subtracts its own, in NVRAM -- so what is
     /// left to assert is the walk itself over the depths the column holds, and the bucket
     /// that used to prove the station's number was read now proves the bare-ground filter
-    /// still drops what it dropped.
+    /// still drops a dropout under snow.
     #[tokio::test]
     async fn the_storm_total_is_computed_from_the_stored_depth() {
         // Hourly buckets of **stored depth**, where this used to seed distances and subtract a
@@ -931,12 +931,10 @@ mod driven {
             now() - chrono::Duration::hours(23),
             chrono::Duration::hours(1),
             &[
-                // 1 mm is within the 2 mm bare-ground threshold, so it is dropped. This used
-                // to be a distance of 1499 against a 1500 base, which is the same bucket --
-                // `threshold::the_bare_ground_filter_is_the_same_test_it_always_was` is where
-                // that equivalence is pinned.
-                Some(1.0),
                 Some(200.0),
+                // 1 mm under 200 mm of snow is a dropout, so it is dropped rather than
+                // re-basing the walk at zero.
+                Some(1.0),
                 Some(300.0),
             ],
         );

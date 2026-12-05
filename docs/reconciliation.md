@@ -4305,3 +4305,28 @@ which is this programme's rule for a design document.
   `metrics/registry.toml` describes no metric for it. Reading it is also the only reason this
   daemon makes an outbound request to a gauge outside the collection path, which is why it is
   a `GaugeProbe` the binary implements rather than a query inside `mw-api-mgmt`.
+
+## Snow that starts on bare ground
+
+### A-SNOW-1 — bare ground before snow is a zero, not a gap
+
+**Amends migration 011's filter as A-GRA811-3 restates it.** Go dropped every bare-ground bucket
+(`depth <= 2 mm`) so a dropout under a pack could not re-base the walk at zero. Dropping them
+all also dropped the zero a storm starts from: the first snowy bucket became the baseline and
+never counted. That loses up to one bucket of snowfall at the start of every storm, and the
+whole depth when the gauge is offline while it falls. On 2026-12-05 the gauge read bare ground
+at 08:17 UTC and 94 mm when readings resumed at 17:44, and every total was 3.7" short.
+
+`threshold::depths_from` now keeps a bare bucket, as `0.0`, when the ground was already near
+bare: nothing kept before it in the series, or the last kept depth at most 10 mm. A bare bucket
+under more than that is still dropped, as Go dropped it. A depth below -10 mm is a calibration
+fault, not ground, and is dropped either way. The rule applies to every reader of the series:
+`snowtoday`, `snowstorm`, the smoothed estimates behind `snowlast24`, `snowlast72` and
+`snowseason`, and the event detector.
+
+The cost: a dropout in the very first bucket of a window, with snow on the ground, now reads as
+bare ground. The walk would then count the whole pack as new snow in that window. The smoothed
+estimates absorb it, because the 30-minute quantile ignores one low bucket and the rate limiter
+allows 1.5"/h down. The walk behind `snowtoday` and `snowstorm` does not. That needs a whole
+5-minute or hourly mean at bare ground under a pack, which the device's own outlier rejection
+makes unlikely.
