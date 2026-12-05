@@ -201,6 +201,14 @@ impl Vocabulary {
             "ingest" => "readings from other ModernWeather installs".to_string(),
             "rain" => "the rainfall day boundary".to_string(),
             "mgmt" => "the admin screen".to_string(),
+            "aeris" => {
+                let d = self.describe(id);
+                let name = d.name.to_lowercase();
+                match d.qualifier {
+                    Some(q) => format!("the {name} for {q}"),
+                    None => format!("the {name}"),
+                }
+            }
             _ => self.describe(id).one_line(),
         }
     }
@@ -332,12 +340,7 @@ impl Vocabulary {
                 section: Section::System,
                 href: "/system/diagnostics".into(),
             },
-            "aeris" => Display {
-                name: "Forecasts & alerts".into(),
-                qualifier: None,
-                section: Section::Share,
-                href: "/share/forecasts".into(),
-            },
+            "aeris" => self.forecast(rest),
             "wu" => self.upload("Weather Underground", "/share/weather-underground", rest),
             "pws" => self.upload("PWS Weather", "/share/pws-weather", rest),
             // Kept verbatim on purpose (§0.3): the audience holds a callsign.
@@ -355,6 +358,30 @@ impl Vocabulary {
                 section: Section::System,
                 href: "/system/advanced".into(),
             },
+        }
+    }
+
+    /// `aeris:forecast:<station>:<span>`, `aeris:alerts:<station>`, `aeris:alerts:gc`.
+    ///
+    /// One account runs several fetches per station plus a sweep, and naming them all
+    /// "Forecasts & alerts" put identical rows side by side.
+    fn forecast(&self, rest: &str) -> Display {
+        let mut parts = rest.split(':');
+        let (name, station) = match (parts.next(), parts.next(), parts.next()) {
+            (Some("alerts"), Some("gc"), None) => ("Clearing expired alerts", None),
+            (Some("alerts"), station, _) => ("Weather alerts", station),
+            (Some("forecast"), station, Some("24")) => ("Hourly forecast", station),
+            (Some("forecast"), station, Some("240")) => ("10-day forecast", station),
+            (Some("forecast"), station, _) => ("Forecast", station),
+            _ => ("Forecasts & alerts", None),
+        };
+        Display {
+            name: name.into(),
+            qualifier: station
+                .filter(|k| !k.is_empty())
+                .map(|k| self.station_name(k)),
+            section: Section::Share,
+            href: "/share/forecasts".into(),
         }
     }
 
@@ -777,6 +804,30 @@ mod tests {
             "Readings from other ModernWeather installs"
         );
         assert_eq!(name("almanac:records"), "Almanac records");
+
+        // One forecast account runs a fetch per span and per station, plus a sweep.
+        let mut c = cfg();
+        c.stations.push(station("csi", "CSI"));
+        let v = Vocabulary::new(&c);
+        let name = |s: &str| v.describe(&id(s)).one_line();
+        let forecasts = [
+            "aeris:alerts:csi",
+            "aeris:alerts:backyard",
+            "aeris:alerts:gc",
+            "aeris:forecast:csi:24",
+            "aeris:forecast:csi:240",
+            "aeris:forecast:backyard:240",
+        ];
+        let rendered: std::collections::HashSet<_> = forecasts.iter().map(|s| name(s)).collect();
+        assert_eq!(rendered.len(), forecasts.len(), "{rendered:?}");
+        assert_eq!(name("aeris:alerts:csi"), "Weather alerts (CSI)");
+        assert_eq!(name("aeris:alerts:gc"), "Clearing expired alerts");
+        assert_eq!(name("aeris:forecast:csi:24"), "Hourly forecast (CSI)");
+        assert_eq!(name("aeris:forecast:csi:240"), "10-day forecast (CSI)");
+        assert_eq!(
+            v.thing_in_sentence(&id("aeris:forecast:csi:240")),
+            "the 10-day forecast for CSI"
+        );
     }
 
     /// A name column is a list of things, so every name is a capitalised noun phrase with
