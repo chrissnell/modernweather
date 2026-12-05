@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use sqlx::migrate::Migrator;
+use sqlx::migrate::{MigrateError, Migrator};
 
 /// `migrations/*.sql`. `sqlx::migrate!` reads only the top level, so the SQLite
 /// configuration migrations in `migrations/config/` are not included.
@@ -42,6 +42,73 @@ pub enum SchemaState {
     Modified(i64),
     /// `observations` exists but there is no migration record.
     Unmanaged,
+}
+
+/// Why the weather schema could not be brought up to date.
+#[derive(Debug, thiserror::Error)]
+pub enum SchemaError {
+    #[error(
+        "the weather database was migrated by a newer ModernWeather (migration {version}); \
+         install that version or newer"
+    )]
+    Newer { version: i64 },
+
+    #[error(
+        "migration {file} in the weather database differs from the one this build has; \
+         released migrations never change, so this build will not use it"
+    )]
+    Modified { file: String },
+
+    #[error(
+        "this database has tables but no migration record; ModernWeather can only set up \
+         an empty database"
+    )]
+    Unmanaged,
+
+    #[error("migration {file} failed and was rolled back")]
+    Failed {
+        file: String,
+        #[source]
+        source: sqlx::Error,
+    },
+
+    #[error("the weather database's migration record could not be read")]
+    Database(#[source] sqlx::Error),
+
+    #[error("the weather migrations could not be applied")]
+    Migrate(#[source] MigrateError),
+}
+
+impl From<MigrateError> for SchemaError {
+    fn from(e: MigrateError) -> Self {
+        match e {
+            MigrateError::ExecuteMigration(source, version) => SchemaError::Failed {
+                file: file_name(version),
+                source,
+            },
+            MigrateError::Execute(source) => SchemaError::Database(source),
+            MigrateError::VersionMissing(version) => SchemaError::Newer { version },
+            MigrateError::VersionMismatch(version) => SchemaError::Modified {
+                file: file_name(version),
+            },
+            other => SchemaError::Migrate(other),
+        }
+    }
+}
+
+impl mw_types::Classify for SchemaError {
+    /// A lost connection is retryable; a database this build refuses, or a migration the
+    /// server rejected, is not fixed by asking again.
+    fn class(&self) -> mw_types::Class {
+        match self {
+            SchemaError::Database(source) | SchemaError::Failed { source, .. }
+                if crate::version::transport_failure(source) =>
+            {
+                mw_types::Class::RETRYABLE
+            }
+            _ => mw_types::Class::Fatal,
+        }
+    }
 }
 
 /// The state of a database that has a ledger, from its `(version, checksum)` rows.
@@ -103,6 +170,50 @@ mod tests {
     #[test]
     fn a_version_this_build_does_not_have_is_named_by_number() {
         assert_eq!(file_name(1), "1");
+    }
+
+    use mw_types::{Class, Classify as _};
+    use sqlx::migrate::MigrateError;
+
+    fn first() -> i64 {
+        WEATHER_MIGRATOR.iter().next().expect("at least one migration").version
+    }
+
+    #[test]
+    fn a_failed_migration_names_its_file() {
+        let e = SchemaError::from(MigrateError::ExecuteMigration(sqlx::Error::RowNotFound, first()));
+        assert!(
+            matches!(&e, SchemaError::Failed { file, .. } if file == "20261028165610_initial_schema.sql"),
+            "{e:?}"
+        );
+        assert!(e.to_string().contains("20261028165610_initial_schema.sql"));
+        assert_eq!(e.class(), Class::Fatal);
+    }
+
+    #[test]
+    fn a_migration_cut_off_by_the_connection_is_retryable() {
+        let e = SchemaError::from(MigrateError::ExecuteMigration(sqlx::Error::PoolTimedOut, first()));
+        assert_eq!(e.class(), Class::RETRYABLE);
+    }
+
+    #[test]
+    fn sqlx_refusals_map_onto_the_specs_messages() {
+        let newer = SchemaError::from(MigrateError::VersionMissing(99_991_231_000_000));
+        assert_eq!(
+            newer.to_string(),
+            "the weather database was migrated by a newer ModernWeather (migration \
+             99991231000000); install that version or newer"
+        );
+        let changed = SchemaError::from(MigrateError::VersionMismatch(first()));
+        assert!(
+            changed.to_string().contains("20261028165610_initial_schema.sql"),
+            "{changed}"
+        );
+        assert_eq!(
+            SchemaError::Unmanaged.to_string(),
+            "this database has tables but no migration record; ModernWeather can only set \
+             up an empty database"
+        );
     }
 
     fn full_ledger() -> Vec<(i64, Vec<u8>)> {
