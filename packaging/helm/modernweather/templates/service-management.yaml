@@ -1,0 +1,32 @@
+{{- if .Values.managementService.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "modernweather.fullname" . }}-management
+  labels:
+    {{- include "modernweather.labels" . | nindent 4 }}
+  {{- with .Values.managementService.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.managementService.type }}
+  {{- if eq .Values.managementService.type "LoadBalancer" }}
+  {{- with .Values.managementService.loadBalancerIP }}
+  loadBalancerIP: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.managementService.loadBalancerClass }}
+  loadBalancerClass: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- if and .Values.managementService.externalTrafficPolicy (ne .Values.managementService.type "ClusterIP") }}
+  externalTrafficPolicy: {{ .Values.managementService.externalTrafficPolicy }}
+  {{- end }}
+  selector:
+    {{- include "modernweather.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: management
+      port: {{ .Values.managementService.port }}
+      targetPort: management
+      protocol: TCP
+{{- end }}

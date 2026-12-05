@@ -84,6 +84,19 @@ service:
   grpc:
     enabled: false
 
+# A second Service for the management UI alone, so it can have a MetalLB address of its own
+# and a plain port while the public site keeps `service` (and an Ingress or tunnel in
+# front of it). It forwards to the same management container port.
+managementService:
+  enabled: false
+  type: LoadBalancer
+  annotations: {}
+  # Only read when `type: LoadBalancer`.
+  loadBalancerIP: ""
+  loadBalancerClass: ""
+  externalTrafficPolicy: ""
+  port: 80
+
 ingress:
   enabled: false
   className: ""
