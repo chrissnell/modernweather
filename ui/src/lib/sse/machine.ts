@@ -42,6 +42,7 @@ export type StreamEvent =
   | { kind: 'error'; at: number; delayMs: number }
   | { kind: 'retry_now' }
   | { kind: 'give_up' }
+  | { kind: 'forget' }
   | { kind: 'stop' };
 
 /**
@@ -90,6 +91,10 @@ export function reduce(state: StreamState, event: StreamEvent): StreamState {
       // "We have been failing long enough that you should be told, and offered a button."
       // Not "we have stopped": `stream.svelte.ts` keeps its timer.
       return { ...state, phase: 'disconnected', retryAt: null, givenUp: true };
+    case 'forget':
+      // Drop the resume point, so every attempt until the next live frame asks for a
+      // full backfill rather than a replay that carries no history.
+      return { ...state, lastEventId: null };
     case 'stop':
       return { ...initial, lastEventId: state.lastEventId };
   }

@@ -83,6 +83,15 @@ describe('the resume point', () => {
     expect(state.lastEventId).toBe('42');
     expect(state.phase).toBe('connecting');
   });
+
+  it('is dropped by forget, and nothing else about the connection changes', () => {
+    let state = reduce(initial, { kind: 'open' });
+    state = reduce(state, { kind: 'caught_up' });
+    state = reduce(state, { kind: 'event', id: '42' });
+    const forgot = reduce(state, { kind: 'forget' });
+    expect(forgot.lastEventId).toBeNull();
+    expect({ ...forgot, lastEventId: '42' }).toEqual(state);
+  });
 });
 
 describe('the attempt counter', () => {

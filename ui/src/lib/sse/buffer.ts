@@ -77,7 +77,9 @@ export function matches(row: Row, filter: ViewFilter): boolean {
   const want = RANK[filter.level.toUpperCase()] ?? 2;
   const got = RANK[e.level.toUpperCase()] ?? 2;
   if (got > want) return false;
-  if (filter.station && !e.spans.some((s) => s.includes(filter.station!))) return false;
+  // `spans` holds span names only; a span's `station` lands in `fields` with the event's own.
+  if (filter.station && !e.fields.some((f) => f.name === 'station' && f.value === filter.station))
+    return false;
   if (filter.search) {
     const needle = filter.search.toLowerCase();
     const hay = [e.message, e.target, ...e.fields.map((f) => `${f.name}=${f.value}`)]
