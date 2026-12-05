@@ -218,7 +218,10 @@ mod tests {
             .filter(|n| n.ends_with(".sql"))
             .collect();
         files.sort();
-        let embedded: Vec<String> = WEATHER_MIGRATOR.iter().map(|m| file_name(m.version)).collect();
+        let embedded: Vec<String> = WEATHER_MIGRATOR
+            .iter()
+            .map(|m| file_name(m.version))
+            .collect();
         assert_eq!(embedded, files);
     }
 
@@ -231,12 +234,19 @@ mod tests {
     use sqlx::migrate::MigrateError;
 
     fn first() -> i64 {
-        WEATHER_MIGRATOR.iter().next().expect("at least one migration").version
+        WEATHER_MIGRATOR
+            .iter()
+            .next()
+            .expect("at least one migration")
+            .version
     }
 
     #[test]
     fn a_failed_migration_names_its_file() {
-        let e = SchemaError::from(MigrateError::ExecuteMigration(sqlx::Error::RowNotFound, first()));
+        let e = SchemaError::from(MigrateError::ExecuteMigration(
+            sqlx::Error::RowNotFound,
+            first(),
+        ));
         assert!(
             matches!(&e, SchemaError::Failed { file, .. } if file == "20261028165610_initial_schema.sql"),
             "{e:?}"
@@ -247,7 +257,10 @@ mod tests {
 
     #[test]
     fn a_migration_cut_off_by_the_connection_is_retryable() {
-        let e = SchemaError::from(MigrateError::ExecuteMigration(sqlx::Error::PoolTimedOut, first()));
+        let e = SchemaError::from(MigrateError::ExecuteMigration(
+            sqlx::Error::PoolTimedOut,
+            first(),
+        ));
         assert_eq!(e.class(), Class::RETRYABLE);
     }
 
@@ -261,7 +274,9 @@ mod tests {
         );
         let changed = SchemaError::from(MigrateError::VersionMismatch(first()));
         assert!(
-            changed.to_string().contains("20261028165610_initial_schema.sql"),
+            changed
+                .to_string()
+                .contains("20261028165610_initial_schema.sql"),
             "{changed}"
         );
         assert_eq!(

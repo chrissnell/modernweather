@@ -37,11 +37,11 @@ pub mod reader;
 /// `StationRegistry` over a published snapshot of `config.stations` -- W2a §4a.6's single
 /// identity-resolution gate.
 pub mod registry;
-/// The weather schema's embedded migrations and the step that applies them (D-8).
-pub mod schema;
 /// `ScheduleStore` over `component_schedule` alone -- the supervisor's own durable state
 /// (**D-41**).
 pub mod schedule;
+/// The weather schema's embedded migrations and the step that applies them (D-8).
+pub mod schema;
 /// `TimescaleStore`: both halves of the weather pool, as the one published handle.
 pub mod store;
 /// The startup database-version assertion (**D-62**).
@@ -62,7 +62,7 @@ pub use crate::registry::{
     hash_ingest_secret, ConfigRegistry, RegistrySnapshot, SecretHashError, SecretProblem,
     StationEntry, ZoneProblem,
 };
-pub use crate::schema::{SchemaError, SchemaState, WEATHER_MIGRATOR};
 pub use crate::schedule::SqliteScheduleStore;
+pub use crate::schema::{SchemaError, SchemaState, WEATHER_MIGRATOR};
 pub use crate::store::TimescaleStore;
 pub use crate::writer::TimescaleWriter;

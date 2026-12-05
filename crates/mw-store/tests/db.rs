@@ -183,7 +183,9 @@ async fn ledger_rows(pool: &PgPool) -> i64 {
 
 async fn state(pool: &PgPool) -> SchemaState {
     let mut conn = pool.acquire().await.expect("a connection");
-    schema::inspect(&mut conn).await.expect("the schema can be inspected")
+    schema::inspect(&mut conn)
+        .await
+        .expect("the schema can be inspected")
 }
 
 /// **Evidence that this test reached the database**, which `cargo xtask db-tests` requires
@@ -2895,7 +2897,9 @@ async fn the_weather_migrator_sets_up_an_empty_database() {
     let pool = scratch(name).await;
     assert_eq!(state(&pool).await, SchemaState::Empty);
 
-    let applied = schema::migrate(&pool).await.expect("an empty database migrates");
+    let applied = schema::migrate(&pool)
+        .await
+        .expect("an empty database migrates");
 
     let all: Vec<i64> = schema::WEATHER_MIGRATOR.iter().map(|m| m.version).collect();
     assert_eq!(applied, all);
@@ -2911,14 +2915,18 @@ async fn the_weather_migrator_sets_up_an_empty_database() {
 async fn a_current_weather_database_runs_no_migration() {
     let name = "mw_schema_current";
     let pool = scratch(name).await;
-    schema::migrate(&pool).await.expect("an empty database migrates");
+    schema::migrate(&pool)
+        .await
+        .expect("an empty database migrates");
     let before: Vec<(i64, DateTime<Utc>)> =
         sqlx::query_as("SELECT version, installed_on FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&pool)
             .await
             .expect("_sqlx_migrations is readable");
 
-    let applied = schema::migrate(&pool).await.expect("a current database is accepted");
+    let applied = schema::migrate(&pool)
+        .await
+        .expect("a current database is accepted");
 
     assert!(applied.is_empty(), "{applied:?}");
     let after: Vec<(i64, DateTime<Utc>)> =
@@ -2944,14 +2952,23 @@ async fn a_weather_database_one_migration_behind_applies_only_that_one() {
         migrations: std::borrow::Cow::Owned(older.to_vec()),
         ..sqlx::migrate::Migrator::DEFAULT
     };
-    older_build.run(&pool).await.expect("the older build's migrations apply");
+    older_build
+        .run(&pool)
+        .await
+        .expect("the older build's migrations apply");
     assert_eq!(state(&pool).await, SchemaState::Pending(vec![last.version]));
 
-    let applied = schema::migrate(&pool).await.expect("a database behind migrates");
+    let applied = schema::migrate(&pool)
+        .await
+        .expect("a database behind migrates");
 
     assert_eq!(applied, vec![last.version]);
     assert_eq!(state(&pool).await, SchemaState::Current);
-    touched(&pool, "a_weather_database_one_migration_behind_applies_only_that_one").await;
+    touched(
+        &pool,
+        "a_weather_database_one_migration_behind_applies_only_that_one",
+    )
+    .await;
     drop_scratch(pool, name).await;
 }
 
@@ -2961,7 +2978,9 @@ async fn a_weather_database_one_migration_behind_applies_only_that_one() {
 async fn a_weather_database_migrated_by_a_newer_build_is_refused() {
     let name = "mw_schema_newer";
     let pool = scratch(name).await;
-    schema::migrate(&pool).await.expect("an empty database migrates");
+    schema::migrate(&pool)
+        .await
+        .expect("an empty database migrates");
     sqlx::query(
         "INSERT INTO _sqlx_migrations \
              (version, description, success, checksum, execution_time) \
@@ -2971,14 +2990,25 @@ async fn a_weather_database_migrated_by_a_newer_build_is_refused() {
     .await
     .expect("a ledger row can be added");
 
-    let e = schema::migrate(&pool).await.expect_err("a newer database is refused");
+    let e = schema::migrate(&pool)
+        .await
+        .expect_err("a newer database is refused");
 
     assert!(
-        matches!(e, SchemaError::Newer { version: 99_991_231_000_000 }),
+        matches!(
+            e,
+            SchemaError::Newer {
+                version: 99_991_231_000_000
+            }
+        ),
         "{e:?}"
     );
     assert!(e.to_string().contains("newer ModernWeather"), "{e}");
-    touched(&pool, "a_weather_database_migrated_by_a_newer_build_is_refused").await;
+    touched(
+        &pool,
+        "a_weather_database_migrated_by_a_newer_build_is_refused",
+    )
+    .await;
     drop_scratch(pool, name).await;
 }
 
@@ -2988,21 +3018,33 @@ async fn a_weather_database_migrated_by_a_newer_build_is_refused() {
 async fn a_changed_weather_migration_is_refused_by_its_file_name() {
     let name = "mw_schema_changed";
     let pool = scratch(name).await;
-    schema::migrate(&pool).await.expect("an empty database migrates");
-    let first = schema::WEATHER_MIGRATOR.iter().next().expect("a migration").version;
+    schema::migrate(&pool)
+        .await
+        .expect("an empty database migrates");
+    let first = schema::WEATHER_MIGRATOR
+        .iter()
+        .next()
+        .expect("a migration")
+        .version;
     sqlx::query("UPDATE _sqlx_migrations SET checksum = '\\x00' WHERE version = $1")
         .bind(first)
         .execute(&pool)
         .await
         .expect("a ledger row can be changed");
 
-    let e = schema::migrate(&pool).await.expect_err("a changed migration is refused");
+    let e = schema::migrate(&pool)
+        .await
+        .expect_err("a changed migration is refused");
 
     assert!(
         matches!(&e, SchemaError::Modified { file } if file == "20261028165610_initial_schema.sql"),
         "{e:?}"
     );
-    touched(&pool, "a_changed_weather_migration_is_refused_by_its_file_name").await;
+    touched(
+        &pool,
+        "a_changed_weather_migration_is_refused_by_its_file_name",
+    )
+    .await;
     drop_scratch(pool, name).await;
 }
 
@@ -3017,7 +3059,9 @@ async fn a_database_with_tables_but_no_migration_record_is_refused() {
         .await
         .expect("a hand-made table can be created");
 
-    let e = schema::migrate(&pool).await.expect_err("an unmanaged database is refused");
+    let e = schema::migrate(&pool)
+        .await
+        .expect_err("an unmanaged database is refused");
 
     assert!(matches!(e, SchemaError::Unmanaged), "{e:?}");
     let ledger: bool =
@@ -3026,7 +3070,11 @@ async fn a_database_with_tables_but_no_migration_record_is_refused() {
             .await
             .expect("the catalogue is readable");
     assert!(!ledger, "the refusal must not create a migration record");
-    touched(&pool, "a_database_with_tables_but_no_migration_record_is_refused").await;
+    touched(
+        &pool,
+        "a_database_with_tables_but_no_migration_record_is_refused",
+    )
+    .await;
     drop_scratch(pool, name).await;
 }
 
@@ -3045,7 +3093,11 @@ async fn two_daemons_migrating_one_database_at_once_both_succeed() {
     let all = schema::WEATHER_MIGRATOR.iter().count() as i64;
     assert_eq!(ledger_rows(&a).await, all);
     assert_eq!(state(&a).await, SchemaState::Current);
-    touched(&a, "two_daemons_migrating_one_database_at_once_both_succeed").await;
+    touched(
+        &a,
+        "two_daemons_migrating_one_database_at_once_both_succeed",
+    )
+    .await;
     b.close().await;
     drop_scratch(a, name).await;
 }
