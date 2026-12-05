@@ -124,7 +124,10 @@ impl Observed {
 /// source, which is the failure this assertion exists to replace.
 #[derive(Debug, thiserror::Error)]
 pub enum VersionError {
-    #[error("the timescaledb extension is not installed; {required} or newer is required")]
+    #[error(
+        "the timescaledb extension is not installed in this database; {required} or newer is \
+         required. Run `modernweather db init`, or `CREATE EXTENSION timescaledb` as a superuser"
+    )]
     TimescaleAbsent {
         /// What this build needs.
         required: Version,
@@ -578,5 +581,13 @@ mod tests {
             );
         }
         assert_eq!(redact("nonsense"), "<not a url>");
+    }
+
+    #[test]
+    fn a_missing_extension_says_how_to_add_it() {
+        let e = check(&observed(17, None, false)).expect_err("no extension");
+        let text = e.to_string();
+        assert!(text.contains("modernweather db init"), "{text}");
+        assert!(text.contains("CREATE EXTENSION timescaledb"), "{text}");
     }
 }

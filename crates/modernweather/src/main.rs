@@ -25,6 +25,7 @@ mod args;
 mod authstore;
 mod boot;
 mod config;
+mod db;
 mod discover;
 mod gauge;
 mod hostinfo;
@@ -73,6 +74,18 @@ async fn main() -> ExitCode {
         // subscriber exists, which is why their own output goes to the console directly and
         // why a failure here is reported through `args::fatal` rather than through
         // `tracing`: there is nothing to log with.
+        // docs/database-provisioning.md §4: setup and diagnosis, run instead of the daemon.
+        // `Ok(false)` has already said what failed.
+        Ok(args::Parsed::Db(command)) => {
+            return match db::run(&command).await {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(e) => {
+                    args::fatal(&format!("{e:#}"));
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Ok(args::Parsed::Command(command)) => {
             return match recover::run(&command).await {
                 Ok(()) => ExitCode::SUCCESS,
