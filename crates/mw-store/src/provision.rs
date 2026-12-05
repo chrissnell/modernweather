@@ -8,6 +8,9 @@
 
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, Row as _};
+
+use crate::version::{self, Observed, VersionError};
 
 /// Length of the generated application password.
 pub const PASSWORD_LEN: usize = 32;
@@ -149,6 +152,135 @@ pub fn hba_line(target: &Target, host: &str) -> String {
     )
 }
 
+/// What one query learns about a server and the database the connection is on. Used by
+/// step 1 here and by `db check` (`crate::db_check`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerFacts {
+    /// `server_version`, e.g. `17.6`.
+    pub server_version: String,
+    pub pg_major: u32,
+    /// `current_database()`.
+    pub database: String,
+    /// The version `CREATE EXTENSION timescaledb` would install, if the server has it.
+    pub timescale_available: Option<String>,
+    /// The version installed in this database.
+    pub timescale_installed: Option<String>,
+    pub toolkit_available: bool,
+    pub toolkit_installed: bool,
+    /// Whether `shared_preload_libraries` names `timescaledb`; `None` when this login may not
+    /// read the setting.
+    pub preloaded: Option<bool>,
+    /// `timescaledb.license`: `timescale` (Community) or `apache`; `None` when not loaded.
+    pub license: Option<String>,
+    /// `current_user`.
+    pub login: String,
+    pub superuser: bool,
+    /// The owner of `current_database()`.
+    pub owner: String,
+}
+
+/// Ask the server everything step 1 and `db check` need, in one round trip.
+pub async fn server_facts(conn: &mut PgConnection) -> Result<ServerFacts, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT current_setting('server_version') AS server_version, \
+                current_setting('server_version_num')::int / 10000 AS pg_major, \
+                current_database()::text AS database, \
+                (SELECT default_version FROM pg_available_extensions \
+                  WHERE name = 'timescaledb') AS ts_available, \
+                (SELECT extversion FROM pg_extension WHERE extname = 'timescaledb') \
+                    AS ts_installed, \
+                EXISTS (SELECT 1 FROM pg_available_extensions \
+                         WHERE name = 'timescaledb_toolkit') AS toolkit_available, \
+                EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit') \
+                    AS toolkit_installed, \
+                (SELECT setting FROM pg_settings WHERE name = 'shared_preload_libraries') \
+                    AS preload, \
+                current_setting('timescaledb.license', true) AS license, \
+                current_user::text AS login, \
+                (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser, \
+                (SELECT pg_get_userbyid(datdba)::text FROM pg_database \
+                  WHERE datname = current_database()) AS owner",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let pg_major: i32 = row.try_get("pg_major")?;
+    let preload: Option<String> = row.try_get("preload")?;
+    let superuser: Option<bool> = row.try_get("superuser")?;
+    Ok(ServerFacts {
+        server_version: row.try_get("server_version")?,
+        // `server_version_num / 10000` is never negative.
+        pg_major: u32::try_from(pg_major).unwrap_or(0),
+        database: row.try_get("database")?,
+        timescale_available: row.try_get("ts_available")?,
+        timescale_installed: row.try_get("ts_installed")?,
+        toolkit_available: row.try_get("toolkit_available")?,
+        toolkit_installed: row.try_get("toolkit_installed")?,
+        preloaded: preload.as_deref().map(preloads_timescale),
+        license: row.try_get("license")?,
+        login: row.try_get("login")?,
+        superuser: superuser == Some(true),
+        owner: row.try_get("owner")?,
+    })
+}
+
+/// Whether a `shared_preload_libraries` value names `timescaledb`.
+pub(crate) fn preloads_timescale(setting: &str) -> bool {
+    setting
+        .split(',')
+        .map(|s| s.trim().trim_matches('"'))
+        .any(|s| s == "timescaledb")
+}
+
+/// Step 1's verdict: can ModernWeather's database be set up on this server?
+fn assess_server(f: &ServerFacts) -> Result<String, Problem> {
+    let observed = Observed::new(f.pg_major, f.timescale_available.as_deref(), f.toolkit_available);
+    if let Err(e) = version::check(&observed) {
+        return Err(match e {
+            VersionError::TimescaleAbsent { .. } => Problem::new(
+                "TimescaleDB is not installed on this server.",
+                "Install TimescaleDB (Community edition, 2.31 or newer) from Timescale's \
+                 repository or image, then try again.",
+            ),
+            VersionError::PostgresTooOld { .. } => {
+                Problem::new(e.to_string(), "ModernWeather needs PostgreSQL 17 or newer.")
+            }
+            _ => Problem::new(
+                e.to_string(),
+                "Upgrade TimescaleDB to 2.31 or newer from Timescale's repository or image.",
+            ),
+        });
+    }
+    match f.preloaded {
+        Some(true) => {}
+        Some(false) => {
+            return Err(Problem::new(
+                "TimescaleDB is installed but not loaded.",
+                "Run `sudo timescaledb-tune` on the database server and restart PostgreSQL, \
+                 then try again.",
+            ))
+        }
+        None => {
+            return Err(Problem::new(
+                "The admin login cannot read the server's settings.",
+                "Connect as a superuser, such as postgres.",
+            ))
+        }
+    }
+    if f.license.as_deref() == Some("apache") {
+        return Err(Problem::new(
+            "This TimescaleDB is the Apache-only edition, which lacks the compression and \
+             continuous aggregates ModernWeather uses.",
+            "Install TimescaleDB from Timescale's own repository or image, not your \
+             distribution's package or an -oss image.",
+        ));
+    }
+    Ok(format!(
+        "PostgreSQL {}, TimescaleDB {}",
+        f.server_version,
+        f.timescale_available.as_deref().unwrap_or("?")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +343,82 @@ mod tests {
             serde_json::to_string(&r).expect("serialises"),
             r#"{"step":"check_server","ok":true,"detail":"PostgreSQL 17.6, TimescaleDB 2.32.2"}"#
         );
+    }
+
+    fn healthy() -> ServerFacts {
+        ServerFacts {
+            server_version: "17.6".into(),
+            pg_major: 17,
+            database: "postgres".into(),
+            timescale_available: Some("2.32.2".into()),
+            timescale_installed: None,
+            toolkit_available: true,
+            toolkit_installed: false,
+            preloaded: Some(true),
+            license: Some("timescale".into()),
+            login: "postgres".into(),
+            superuser: true,
+            owner: "postgres".into(),
+        }
+    }
+
+    #[test]
+    fn a_ready_server_passes_step_one_and_says_its_versions() {
+        assert_eq!(
+            assess_server(&healthy()),
+            Ok("PostgreSQL 17.6, TimescaleDB 2.32.2".to_string())
+        );
+    }
+
+    #[test]
+    fn a_server_without_timescaledb_is_stopped_with_an_install_fix() {
+        let f = ServerFacts { timescale_available: None, ..healthy() };
+        let p = assess_server(&f).expect_err("refused");
+        assert_eq!(p.detail, "TimescaleDB is not installed on this server.");
+        assert!(p.fix.is_some_and(|f| f.contains("Timescale's repository")));
+    }
+
+    #[test]
+    fn an_old_postgres_or_timescaledb_is_stopped() {
+        let old_pg = ServerFacts { pg_major: 16, ..healthy() };
+        assert!(assess_server(&old_pg).is_err());
+        let old_ts = ServerFacts { timescale_available: Some("2.19.3".into()), ..healthy() };
+        assert!(assess_server(&old_ts).is_err());
+    }
+
+    #[test]
+    fn timescaledb_that_is_not_preloaded_is_stopped_with_the_tune_fix() {
+        let f = ServerFacts { preloaded: Some(false), ..healthy() };
+        assert_eq!(
+            assess_server(&f),
+            Err(Problem::new(
+                "TimescaleDB is installed but not loaded.",
+                "Run `sudo timescaledb-tune` on the database server and restart PostgreSQL, \
+                 then try again."
+            ))
+        );
+    }
+
+    #[test]
+    fn an_admin_login_that_cannot_read_settings_is_stopped() {
+        let f = ServerFacts { preloaded: None, ..healthy() };
+        let p = assess_server(&f).expect_err("refused");
+        assert!(p.fix.is_some_and(|f| f.contains("superuser")));
+    }
+
+    #[test]
+    fn the_apache_only_edition_is_stopped() {
+        let f = ServerFacts { license: Some("apache".into()), ..healthy() };
+        let p = assess_server(&f).expect_err("refused");
+        assert!(p.detail.contains("Apache"), "{}", p.detail);
+    }
+
+    #[test]
+    fn the_preload_setting_is_read_as_a_list() {
+        assert!(preloads_timescale("timescaledb"));
+        assert!(preloads_timescale("pg_stat_statements, timescaledb"));
+        assert!(preloads_timescale("\"timescaledb\""));
+        assert!(!preloads_timescale(""));
+        assert!(!preloads_timescale("timescaledb_toolkit"));
     }
 }
