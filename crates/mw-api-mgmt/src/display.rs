@@ -201,6 +201,15 @@ impl Vocabulary {
             "ingest" => "readings from other ModernWeather installs".to_string(),
             "rain" => "the rainfall day boundary".to_string(),
             "mgmt" => "the admin screen".to_string(),
+            "aeris" if s == "aeris:alerts:gc" => "clearing expired alerts".to_string(),
+            "aeris" => {
+                let d = self.describe(id);
+                let name = d.name.to_lowercase();
+                match d.qualifier {
+                    Some(q) => format!("the {name} for {q}"),
+                    None => format!("the {name}"),
+                }
+            }
             _ => self.describe(id).one_line(),
         }
     }
@@ -332,12 +341,7 @@ impl Vocabulary {
                 section: Section::System,
                 href: "/system/diagnostics".into(),
             },
-            "aeris" => Display {
-                name: "Forecasts & alerts".into(),
-                qualifier: None,
-                section: Section::Share,
-                href: "/share/forecasts".into(),
-            },
+            "aeris" => self.forecast(rest),
             "wu" => self.upload("Weather Underground", "/share/weather-underground", rest),
             "pws" => self.upload("PWS Weather", "/share/pws-weather", rest),
             // Kept verbatim on purpose (§0.3): the audience holds a callsign.
@@ -355,6 +359,33 @@ impl Vocabulary {
                 section: Section::System,
                 href: "/system/advanced".into(),
             },
+        }
+    }
+
+    /// `aeris:forecast:<station>:<span>`, `aeris:alerts:<station>`, `aeris:alerts:gc`.
+    ///
+    /// One account runs several fetches per station plus a sweep, and naming them all
+    /// "Forecasts & alerts" put identical rows side by side.
+    fn forecast(&self, rest: &str) -> Display {
+        // Station keys may contain ':', so split the way the ids are built: the kind first,
+        // and for a forecast the span last.
+        let (name, station) = match rest.split_once(':') {
+            Some(("alerts", "gc")) => ("Clearing expired alerts", None),
+            Some(("alerts", station)) => ("Weather alerts", Some(station)),
+            Some(("forecast", tail)) => match tail.rsplit_once(':') {
+                Some((station, "24")) => ("Hourly forecast", Some(station)),
+                Some((station, "240")) => ("10-day forecast", Some(station)),
+                _ => ("Forecast", Some(tail)),
+            },
+            _ => ("Forecasts & alerts", None),
+        };
+        Display {
+            name: name.into(),
+            qualifier: station
+                .filter(|k| !k.is_empty())
+                .map(|k| self.station_name(k)),
+            section: Section::Share,
+            href: "/share/forecasts".into(),
         }
     }
 
@@ -777,6 +808,41 @@ mod tests {
             "Readings from other ModernWeather installs"
         );
         assert_eq!(name("almanac:records"), "Almanac records");
+
+        // One forecast account runs a fetch per span and per station, plus a sweep.
+        let mut c = cfg();
+        c.stations.push(station("csi", "CSI"));
+        let v = Vocabulary::new(&c);
+        let name = |s: &str| v.describe(&id(s)).one_line();
+        let forecasts = [
+            "aeris:alerts:csi",
+            "aeris:alerts:backyard",
+            "aeris:alerts:gc",
+            "aeris:forecast:csi:24",
+            "aeris:forecast:csi:240",
+            "aeris:forecast:backyard:240",
+        ];
+        let rendered: std::collections::HashSet<_> = forecasts.iter().map(|s| name(s)).collect();
+        assert_eq!(rendered.len(), forecasts.len(), "{rendered:?}");
+        assert_eq!(name("aeris:alerts:csi"), "Weather alerts (CSI)");
+        assert_eq!(name("aeris:alerts:gc"), "Clearing expired alerts");
+        assert_eq!(name("aeris:forecast:csi:24"), "Hourly forecast (CSI)");
+        assert_eq!(name("aeris:forecast:csi:240"), "10-day forecast (CSI)");
+
+        // Station keys may contain ':'.
+        let mut c = cfg();
+        c.stations.push(station("suncrest:roof", "Roof"));
+        let v = Vocabulary::new(&c);
+        let name = |s: &str| v.describe(&id(s)).one_line();
+        assert_eq!(name("aeris:alerts:suncrest:roof"), "Weather alerts (Roof)");
+        assert_eq!(
+            name("aeris:forecast:suncrest:roof:24"),
+            "Hourly forecast (Roof)"
+        );
+        assert_eq!(
+            name("aeris:forecast:suncrest:roof:240"),
+            "10-day forecast (Roof)"
+        );
     }
 
     /// A name column is a list of things, so every name is a capitalised noun phrase with
@@ -833,6 +899,18 @@ mod tests {
         assert_eq!(
             v.thing_in_sentence(&id("almanac:records")),
             capability_as_a_thing(Capability::AlmanacCache)
+        );
+        assert_eq!(
+            v.thing_in_sentence(&id("aeris:forecast:backyard:240")),
+            "the 10-day forecast for Backyard"
+        );
+        assert_eq!(
+            v.thing_in_sentence(&id("aeris:alerts:backyard")),
+            "the weather alerts for Backyard"
+        );
+        assert_eq!(
+            v.thing_in_sentence(&id("aeris:alerts:gc")),
+            "clearing expired alerts"
         );
         // Named by the operator, so it is already correct mid-sentence.
         assert_eq!(
