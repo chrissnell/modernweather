@@ -473,8 +473,11 @@ async fn a_saves_preview_names_exactly_the_components_that_then_restart() {
 /// station means new ones -- and every component that holds either has to be rebuilt, or two
 /// writers would be writing two states. The operator is not surprised by it, because the same
 /// preview that reports a one-component restart for a page title reports the whole plan here.
+///
+/// **Except `http:listener`.** Restarting it closes the socket this request arrived on, and
+/// the browser that pressed Save then sees "Failed to fetch" for the whole drain window.
 #[tokio::test]
-async fn adding_a_station_restarts_the_whole_plan_and_the_preview_says_so() {
+async fn adding_a_station_restarts_the_whole_plan_but_the_listener() {
     let scratch = Scratch::new("epoch");
     let config = scratch.path("config.db");
     let notify = scratch.path("notify.sock");
@@ -515,13 +518,19 @@ async fn adding_a_station_restarts_the_whole_plan_and_the_preview_says_so() {
     assert_eq!(status, 200, "{preview}");
     assert_eq!(
         preview["diff"]["unchanged"].as_u64(),
-        Some(0),
-        "a new station changes the shared root state, so nothing is left untouched: {preview}"
+        Some(1),
+        "a new station changes the shared root state, so only the listener is untouched: \
+         {preview}"
     );
+    let restart = ids(&preview["diff"], "restart");
     assert_eq!(
-        ids(&preview["diff"], "restart").len(),
-        before,
-        "every component that existed has to be rebuilt: {preview}"
+        restart.len(),
+        before - 1,
+        "every other component that existed has to be rebuilt: {preview}"
+    );
+    assert!(
+        !restart.iter().any(|id| id == mw_http::ID),
+        "the listener carries the management API and must survive the save: {preview}"
     );
 
     let (status, saved) = request(mgmt, "POST", "/api/v1/stations", Some(station)).await;
@@ -580,7 +589,11 @@ async fn an_abandoned_preview_does_not_disturb_the_next_save() {
     )
     .await;
     assert_eq!(status, 200, "{preview}");
-    assert_eq!(preview["diff"]["unchanged"].as_u64(), Some(0));
+    assert_eq!(
+        preview["diff"]["unchanged"].as_u64(),
+        Some(1),
+        "everything but the listener: {preview}"
+    );
 
     // ② Now save something that touches one component: a page title.
     let (_, website) = request(mgmt, "GET", "/api/v1/websites/1", None).await;

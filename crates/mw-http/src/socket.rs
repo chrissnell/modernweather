@@ -158,7 +158,41 @@ pub struct Bound {
     redirect_to: Option<u16>,
     /// The host table, for the redirector's one use of it: refusing a `Location` built from
     /// a hostname nothing is configured to serve.
-    hosts: Arc<crate::host::HostTable>,
+    hosts: Hosts,
+}
+
+/// Where the redirector reads the host table from.
+///
+/// `Live` for `http:listener`, which outlives a save that adds or removes a website: the
+/// mount is swapped in place, so reading through it keeps the redirector current without
+/// restarting the socket.
+#[derive(Debug, Clone)]
+pub enum Hosts {
+    /// One table for the life of the socket.
+    Fixed(Arc<crate::host::HostTable>),
+    /// Whatever the mount serves now.
+    Live(crate::mount::Mount),
+}
+
+impl Hosts {
+    fn current(&self) -> Arc<crate::host::HostTable> {
+        match self {
+            Hosts::Fixed(table) => Arc::clone(table),
+            Hosts::Live(mount) => mount.hosts(),
+        }
+    }
+}
+
+impl From<Arc<crate::host::HostTable>> for Hosts {
+    fn from(table: Arc<crate::host::HostTable>) -> Self {
+        Hosts::Fixed(table)
+    }
+}
+
+impl From<crate::mount::Mount> for Hosts {
+    fn from(mount: crate::mount::Mount) -> Self {
+        Hosts::Live(mount)
+    }
 }
 
 impl std::fmt::Debug for Bound {
@@ -245,7 +279,7 @@ pub async fn bind_with_hosts(
     listen: &Listen,
     router: Router,
     resolver: Option<Arc<SniResolver>>,
-    hosts: Arc<crate::host::HostTable>,
+    hosts: impl Into<Hosts>,
     ingest_tls: Option<Arc<ServerConfig>>,
 ) -> Result<Bound, HttpError> {
     bind_all(listen, router, resolver, hosts, None, ingest_tls).await
@@ -262,7 +296,7 @@ pub async fn bind_all(
     listen: &Listen,
     router: Router,
     resolver: Option<Arc<SniResolver>>,
-    hosts: Arc<crate::host::HostTable>,
+    hosts: impl Into<Hosts>,
     management: Option<Management>,
     ingest_tls: Option<Arc<ServerConfig>>,
 ) -> Result<Bound, HttpError> {
@@ -346,7 +380,7 @@ pub async fn bind_all(
         // redirect to nowhere. Reading it back from the socket is the same reason
         // `local_addr` is read back rather than echoed.
         redirect_to: listen.https_port.map(|_| main_addr.port()),
-        hosts,
+        hosts: hosts.into(),
     })
 }
 
@@ -525,7 +559,7 @@ impl Bound {
             let rx = signal.clone();
             let redirect = self.redirect;
             let to = self.redirect_to;
-            let hosts = Arc::clone(&self.hosts);
+            let hosts = self.hosts.clone();
             async move {
                 match (redirect, to) {
                     (Some((listener, addr)), Some(port)) => {
@@ -669,9 +703,10 @@ where
 /// The port appears in the `Location` only when it is not 443, which is what a browser
 /// would elide anyway and what keeps the common case's `Location` identical to the request
 /// a user typed.
-fn redirector(https_port: u16, hosts: Arc<crate::host::HostTable>) -> Router {
+fn redirector(https_port: u16, hosts: impl Into<Hosts>) -> Router {
+    let hosts: Hosts = hosts.into();
     Router::new().fallback(move |req: Request<Body>| {
-        let hosts = Arc::clone(&hosts);
+        let hosts = hosts.current();
         async move {
             // `of_request` rather than the `Host` header: `hyper-util`'s auto builder accepts
             // HTTP/2 with prior knowledge on a plaintext socket (§6.6), so a peer can reach

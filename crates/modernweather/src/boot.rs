@@ -850,8 +850,16 @@ fn shared_fingerprint(
 /// station except the new one.
 ///
 /// What it costs is stated rather than implied: **adding or removing a station or a website
-/// restarts every component**, which the save preview says in advance because the preview is
-/// the same `plan()` and the same diff. Editing a station's settings, a service, the forecast
+/// restarts every component but `http:listener`**, which the save preview says in advance
+/// because the preview is the same `plan()` and the same diff.
+///
+/// The listener is the exception because restarting it closes the socket the management API
+/// answers on: the save's own browser tab loses every request for the drain window, and the
+/// live event stream never drains, so that window is the whole of it. It holds nothing the
+/// epoch rebuilds -- the mount, both SNI resolvers and the redirector's host table are read
+/// through handles `publish` swaps in place -- with one exception, the ingest socket's TLS
+/// configuration, which is built per plan and cannot be swapped. A node serving ingest TLS
+/// keeps the stamp on its listener. Editing a station's settings, a service, the forecast
 /// account, the storage connection or the ports restarts only what changed.
 #[derive(Clone)]
 pub(crate) struct Slots {
@@ -1084,8 +1092,13 @@ async fn attach_peers(
 /// the configuration **its own builder** closes over, and the shared root state is
 /// configuration it closes over that no registrar can see -- so the one place that can
 /// account for it is the one place that owns it.
-pub(crate) fn stamp(specs: &mut [mw_component::ComponentSpec], epoch: u64) {
+///
+/// `keep_listener` leaves `http:listener` unstamped; [`Slots`] has when that is safe.
+pub(crate) fn stamp(specs: &mut [mw_component::ComponentSpec], epoch: u64, keep_listener: bool) {
     for spec in specs {
+        if keep_listener && spec.id.as_str() == mw_http::ID {
+            continue;
+        }
         spec.config_digest = mw_component::ConfigDigest::of(&(spec.config_digest.get(), epoch));
     }
 }
@@ -1485,7 +1498,8 @@ pub(crate) fn plan_stamped(
                 reason: e.to_string(),
             })?;
     }
-    stamp(&mut specs, epoch);
+    let keep_listener = mw_http::ListenerConfig::ingest_tls(cfg).is_none();
+    stamp(&mut specs, epoch, keep_listener);
     mw_supervisor::plan::validate(specs, ctx)
 }
 
