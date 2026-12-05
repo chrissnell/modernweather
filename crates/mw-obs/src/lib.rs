@@ -110,8 +110,9 @@ pub const DEFAULT_DIRECTIVE: &str = "info,sqlx=warn,hyper=warn,hyper_util=warn,r
 pub struct Options {
     /// The global filter directive. Empty means [`DEFAULT_DIRECTIVE`].
     pub directive: Option<String>,
-    /// The ring's own filter directive (§5.2: "independently filterable"). `None` means
-    /// the same as the global one.
+    /// The ring's own filter directive (§5.2: "independently filterable"), applied on top
+    /// of the global one. `None` means no extra filter, so the ring follows the global
+    /// directive as it is reloaded; a copy of it taken at startup would not.
     pub ring_directive: Option<String>,
     /// An explicit `--log-format`, which beats the detection of §5.3.
     pub format: Option<Requested>,
@@ -183,7 +184,7 @@ pub fn install(options: &Options) -> Result<Obs, ObsError> {
 
     let rings = Arc::new(LogRings::new());
     let dedupe = Arc::new(Dedupe::new(DEDUPE));
-    let ring_filter = parse(options.ring_directive.as_deref().unwrap_or(&directive))?;
+    let ring_filter = options.ring_directive.as_deref().map(parse).transpose()?;
     let (filter_layer, handle) = reload::Layer::new(parse(&directive)?);
 
     // Before the subscriber, so that a `log` record emitted during installation by a
@@ -201,7 +202,10 @@ pub fn install(options: &Options) -> Result<Obs, ObsError> {
         .with(DedupeLayer::new(Arc::clone(&dedupe)))
         .with(filter_layer)
         .with(WriteLayer::new(shape))
-        .with(RingLayer::app(Arc::clone(&rings)).filtered(ring_filter))
+        .with(match ring_filter {
+            Some(filter) => RingLayer::app(Arc::clone(&rings)).filtered(filter),
+            None => RingLayer::app(Arc::clone(&rings)),
+        })
         .with(RingLayer::access(Arc::clone(&rings)));
     tracing::subscriber::set_global_default(subscriber).map_err(|e| {
         ObsError::SubscriberInstalled {
