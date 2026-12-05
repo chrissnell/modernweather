@@ -80,11 +80,9 @@ fn url() -> String {
 /// A pool against a migrated database, with `station`'s rows removed.
 ///
 /// The migrator is `sqlx`'s own and is idempotent, so every test may call this: the first
-/// one applies `migrations/`, the rest find `_sqlx_migrations` already at HEAD. It is also
-/// the **only** place in this repository where the real `sqlx` migrator runs over the
-/// weather schema — `ci/db/migrate-twice.sh` and `cargo xtask conformance` both shell out
-/// to `psql` — so a migration that `psql -1 -f` accepts and `sqlx::migrate` does not is a
-/// difference this notices.
+/// one applies `migrations/`, the rest find `_sqlx_migrations` already at HEAD.
+/// It runs `mw_store::schema::migrate`, the step `db:postgres` runs, so the shared database
+/// is migrated exactly as a daemon would migrate it.
 async fn prepare(stations: &[&str]) -> PgPool {
     // A short acquire timeout rather than `sqlx`'s 30 s default: the common failure here is
     // "there is no server", and the gate's whole job is to say so. Eight tests waiting 30 s
@@ -97,9 +95,8 @@ async fn prepare(stations: &[&str]) -> PgPool {
         .await
         .expect("MW_DB_TESTS_URL names a reachable server");
 
-    // The daemon never issues DDL at startup (**D-8**), and the migrations assume
-    // `timescaledb` is already installed — exactly as `migrate-twice.sh` and the
-    // conformance harness assume it. A test harness is where that assumption is satisfied.
+    // The migrations assume `timescaledb` is installed. Creating it needs a superuser, so
+    // it is in no migration (docs/database-provisioning.md §3.4).
     sqlx::query("CREATE EXTENSION IF NOT EXISTS timescaledb")
         .execute(&pool)
         .await
@@ -111,8 +108,7 @@ async fn prepare(stations: &[&str]) -> PgPool {
         .execute(&pool)
         .await;
 
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
+    schema::migrate(&pool)
         .await
         .expect("migrations/ applies through the sqlx migrator");
 
