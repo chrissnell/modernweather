@@ -127,6 +127,12 @@ const DECLARED: &[&str] = &[
     "a_weather_migration_recorded_as_failed_is_refused",
     "a_database_with_tables_but_no_migration_record_is_refused",
     "two_daemons_migrating_one_database_at_once_both_succeed",
+    // docs/database-provisioning.md §4.3: `mw_store::provision`, steps 1–5 of `db init`.
+    "provisioning_sets_up_a_database_its_own_login_can_migrate",
+    "provisioning_again_changes_the_password_and_keeps_the_schema",
+    "an_empty_database_owned_by_another_login_is_handed_over",
+    "a_non_empty_database_owned_by_another_login_is_refused",
+    "a_superuser_is_never_made_the_weather_login",
 ];
 
 /// The panic messages `crates/mw-store/tests/db.rs`'s own harness produces when the

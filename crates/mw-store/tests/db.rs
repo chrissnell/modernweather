@@ -49,12 +49,15 @@ use mw_component::{
     TotalsQuery,
 };
 use mw_store::config_db::StationRow;
+use mw_store::provision::{self, Report, Step, Stopped, Target};
 use mw_store::schema::{self, SchemaError, SchemaState};
 use mw_store::{version, ConfigRegistry, RegistrySnapshot, TimescaleReader, TimescaleWriter};
 use mw_types::{
     Agg, Envelope, MetricKey, OriginId, Provenance, Reading, Seq, StationKey, DIMENSIONS, METRICS,
 };
-use sqlx::{PgPool, Row};
+use secrecy::{ExposeSecret as _, SecretString};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection as _, PgPool, Row};
 
 /// The connection string, or a failure that names the gate.
 ///
@@ -186,6 +189,60 @@ async fn state(pool: &PgPool) -> SchemaState {
     schema::inspect(&mut conn)
         .await
         .expect("the schema can be inspected")
+}
+
+/// The test server as an admin connection, the way `db init --admin-url` gets one.
+fn admin() -> PgConnectOptions {
+    url().parse().expect("MW_DB_TESTS_URL is a URL")
+}
+
+/// Drop database and login `name`, left by an earlier run.
+async fn forget(name: &str) {
+    let admin = connect_to("postgres").await;
+    for sql in [
+        format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"),
+        format!("DROP ROLE IF EXISTS \"{name}\""),
+    ] {
+        sqlx::query(&sql)
+            .execute(&admin)
+            .await
+            .expect("the test login can create and drop scratch databases");
+    }
+    admin.close().await;
+}
+
+/// Database and login both called `name`, with a fresh password.
+fn target(name: &str) -> Target {
+    let password = mw_store::ident::alphanumeric(provision::PASSWORD_LEN)
+        .expect("the kernel's random device is readable");
+    Target::new(name, name, SecretString::from(password)).expect("a valid name")
+}
+
+/// Steps 1–5 against the test server, as `db init --admin-url` runs them.
+async fn provision_into(t: &Target) -> (Result<SecretString, Stopped>, Vec<Report>) {
+    let admin = admin();
+    let mut reports = Vec::new();
+    let result = async {
+        let prepared =
+            provision::prepare(&admin, t, &mut |r: &Report| reports.push(r.clone())).await?;
+        let url = provision::app_url(t, admin.get_host(), admin.get_port(), "prefer");
+        provision::test_login(&url, t, admin.get_host(), &prepared, &mut |r: &Report| {
+            reports.push(r.clone())
+        })
+        .await?;
+        Ok(url)
+    }
+    .await;
+    (result, reports)
+}
+
+async fn pool_for(url: &SecretString) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect(url.expose_secret())
+        .await
+        .expect("the new login connects")
 }
 
 /// **Evidence that this test reached the database**, which `cargo xtask db-tests` requires
@@ -3132,4 +3189,183 @@ async fn two_daemons_migrating_one_database_at_once_both_succeed() {
     .await;
     b.close().await;
     drop_scratch(a, name).await;
+}
+
+/// docs/database-provisioning.md §4.3 and §3.4: a fresh run, and the login it creates can
+/// run every weather migration without being a superuser.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn provisioning_sets_up_a_database_its_own_login_can_migrate() {
+    let name = "mw_prov_fresh";
+    forget(name).await;
+    let t = target(name);
+
+    let (result, reports) = provision_into(&t).await;
+
+    let url = result.unwrap_or_else(|e| panic!("{e}: {reports:#?}"));
+    let steps: Vec<Step> = reports.iter().map(|r| r.step).collect();
+    assert_eq!(
+        steps,
+        [
+            Step::CheckServer,
+            Step::CreateLogin,
+            Step::CreateDatabase,
+            Step::EnableExtensions,
+            Step::TestLogin
+        ]
+    );
+    assert!(reports.iter().all(|r| r.ok), "{reports:#?}");
+    let app = pool_for(&url).await;
+    let superuser: bool =
+        sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(&app)
+            .await
+            .expect("pg_roles is readable");
+    assert!(!superuser);
+    schema::migrate(&app)
+        .await
+        .expect("the database's owner can run every weather migration");
+    touched(&app, "provisioning_sets_up_a_database_its_own_login_can_migrate").await;
+    app.close().await;
+    forget(name).await;
+}
+
+/// §4.3 step 2: a second run sets a new password, which is how a lost `config.db` is
+/// recovered, and leaves the tables alone.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn provisioning_again_changes_the_password_and_keeps_the_schema() {
+    let name = "mw_prov_again";
+    forget(name).await;
+    let (first, reports) = provision_into(&target(name)).await;
+    let old = first.unwrap_or_else(|e| panic!("{e}: {reports:#?}"));
+    let app = pool_for(&old).await;
+    schema::migrate(&app).await.expect("the first run's login migrates");
+    app.close().await;
+
+    let (second, reports) = provision_into(&target(name)).await;
+
+    let new = second.unwrap_or_else(|e| panic!("{e}: {reports:#?}"));
+    let detail = |step: Step| {
+        reports
+            .iter()
+            .find(|r| r.step == step)
+            .map(|r| r.detail.clone())
+            .expect("the step reported")
+    };
+    assert!(detail(Step::CreateLogin).contains("already existed"));
+    assert!(detail(Step::CreateDatabase).contains("already existed"));
+    assert!(
+        sqlx::PgConnection::connect(old.expose_secret()).await.is_err(),
+        "the old password must stop working"
+    );
+    let app = pool_for(&new).await;
+    assert_eq!(state(&app).await, SchemaState::Current);
+    touched(&app, "provisioning_again_changes_the_password_and_keeps_the_schema").await;
+    app.close().await;
+    forget(name).await;
+}
+
+/// §4.3 step 3: an empty database somebody else created is handed to the login.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn an_empty_database_owned_by_another_login_is_handed_over() {
+    let name = "mw_prov_handover";
+    forget(name).await;
+    let admin_pool = connect_to("postgres").await;
+    sqlx::query(&format!("CREATE DATABASE \"{name}\""))
+        .execute(&admin_pool)
+        .await
+        .expect("the test login can create and drop scratch databases");
+
+    let (result, reports) = provision_into(&target(name)).await;
+
+    result.unwrap_or_else(|e| panic!("{e}: {reports:#?}"));
+    let owner: String = sqlx::query_scalar(
+        "SELECT pg_get_userbyid(datdba)::text FROM pg_database WHERE datname = $1",
+    )
+    .bind(name)
+    .fetch_one(&admin_pool)
+    .await
+    .expect("pg_database is readable");
+    assert_eq!(owner, name);
+    admin_pool.close().await;
+    let shared = prepare(&[]).await;
+    touched(&shared, "an_empty_database_owned_by_another_login_is_handed_over").await;
+    forget(name).await;
+}
+
+/// §4.3 step 3: a database with tables that belongs to someone else is never taken over.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_non_empty_database_owned_by_another_login_is_refused() {
+    let name = "mw_prov_taken";
+    forget(name).await;
+    let admin_pool = connect_to("postgres").await;
+    sqlx::query(&format!("CREATE DATABASE \"{name}\""))
+        .execute(&admin_pool)
+        .await
+        .expect("the test login can create and drop scratch databases");
+    let theirs = connect_to(name).await;
+    sqlx::query("CREATE TABLE public.kept (x int)")
+        .execute(&theirs)
+        .await
+        .expect("a table can be created");
+    theirs.close().await;
+
+    let (result, reports) = provision_into(&target(name)).await;
+
+    assert_eq!(result.err(), Some(Stopped(Step::CreateDatabase)), "{reports:#?}");
+    let last = reports.last().expect("a report");
+    assert!(!last.ok);
+    let admin_login = admin().get_username().to_string();
+    assert!(last.detail.contains(&admin_login), "{}", last.detail);
+    assert!(last.detail.contains("1 table"), "{}", last.detail);
+    let owner: String = sqlx::query_scalar(
+        "SELECT pg_get_userbyid(datdba)::text FROM pg_database WHERE datname = $1",
+    )
+    .bind(name)
+    .fetch_one(&admin_pool)
+    .await
+    .expect("pg_database is readable");
+    assert_eq!(owner, admin_login);
+    admin_pool.close().await;
+    let shared = prepare(&[]).await;
+    touched(&shared, "a_non_empty_database_owned_by_another_login_is_refused").await;
+    forget(name).await;
+}
+
+/// `--user postgres` must not reset a superuser's password.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_superuser_is_never_made_the_weather_login() {
+    let name = "mw_prov_super";
+    forget(name).await;
+    let admin_pool = connect_to("postgres").await;
+    sqlx::query(&format!("CREATE ROLE \"{name}\" SUPERUSER LOGIN"))
+        .execute(&admin_pool)
+        .await
+        .expect("the test login can create roles");
+
+    let (result, reports) = provision_into(&target(name)).await;
+
+    assert_eq!(result.err(), Some(Stopped(Step::CreateLogin)), "{reports:#?}");
+    let no_password: bool =
+        sqlx::query_scalar("SELECT rolpassword IS NULL FROM pg_authid WHERE rolname = $1")
+            .bind(name)
+            .fetch_one(&admin_pool)
+            .await
+            .expect("pg_authid is readable by a superuser");
+    assert!(no_password, "the superuser's password must be untouched");
+    let databases: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_database WHERE datname = $1")
+            .bind(name)
+            .fetch_one(&admin_pool)
+            .await
+            .expect("pg_database is readable");
+    assert_eq!(databases, 0);
+    admin_pool.close().await;
+    let shared = prepare(&[]).await;
+    touched(&shared, "a_superuser_is_never_made_the_weather_login").await;
+    forget(name).await;
 }

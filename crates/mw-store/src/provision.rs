@@ -6,14 +6,20 @@
 //! failed step says what went wrong and how to fix it, and nothing after it runs. Every step
 //! is safe to repeat.
 
+use std::time::Duration;
+
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, Row as _};
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{ConnectOptions as _, Connection as _, PgConnection, Row as _};
 
 use crate::version::{self, Observed, VersionError};
 
 /// Length of the generated application password.
 pub const PASSWORD_LEN: usize = 32;
+
+/// How long one connection attempt may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The steps, in order. The `snake_case` names are the management API's (setup-ui spec).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +351,289 @@ fn problem_for(
             detail: format!("Could not {doing}: {message}"),
             fix: None,
         },
+    }
+}
+
+/// Connect once, giving up after [`CONNECT_TIMEOUT`].
+pub(crate) async fn connect(options: &PgConnectOptions) -> Result<PgConnection, sqlx::Error> {
+    match tokio::time::timeout(CONNECT_TIMEOUT, options.connect()).await {
+        Ok(result) => result,
+        Err(_) => Err(sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "no answer within 10 seconds",
+        ))),
+    }
+}
+
+/// Steps 1–4: check the server, create or update the login, create the database, enable
+/// the extensions. `admin` must be a superuser connection to any database on the server.
+pub async fn prepare(
+    admin: &PgConnectOptions,
+    target: &Target,
+    report: &mut (dyn FnMut(&Report) + Send),
+) -> Result<Prepared, Stopped> {
+    // The statements carry the password; sqlx must not log them.
+    let admin = admin.clone().disable_statement_logging();
+    match run_steps(&admin, target, &mut *report).await {
+        Ok(prepared) => Ok(prepared),
+        Err((step, problem)) => {
+            report(&Report {
+                step,
+                ok: false,
+                detail: problem.detail,
+                fix: problem.fix,
+            });
+            Err(Stopped(step))
+        }
+    }
+}
+
+fn passed(report: &mut (dyn FnMut(&Report) + Send), step: Step, detail: String) {
+    report(&Report {
+        step,
+        ok: true,
+        detail,
+        fix: None,
+    });
+}
+
+async fn run_steps(
+    admin: &PgConnectOptions,
+    target: &Target,
+    report: &mut (dyn FnMut(&Report) + Send),
+) -> Result<Prepared, (Step, Problem)> {
+    let mut conn = connect(admin)
+        .await
+        .map_err(|e| (Step::CheckServer, describe(&e, Who::Admin, "connect")))?;
+    let facts = server_facts(&mut conn)
+        .await
+        .map_err(|e| (Step::CheckServer, describe(&e, Who::Admin, "read the server's version")))?;
+    let detail = assess_server(&facts).map_err(|p| (Step::CheckServer, p))?;
+    passed(report, Step::CheckServer, detail);
+    let hba_file: Option<String> = sqlx::query_scalar("SELECT current_setting('hba_file')")
+        .fetch_one(&mut conn)
+        .await
+        .ok();
+
+    let detail = create_login(&mut conn, target)
+        .await
+        .map_err(|p| (Step::CreateLogin, p))?;
+    passed(report, Step::CreateLogin, detail);
+
+    let detail = create_database(&mut conn, admin, target)
+        .await
+        .map_err(|p| (Step::CreateDatabase, p))?;
+    passed(report, Step::CreateDatabase, detail);
+    let _ = conn.close().await;
+
+    let detail = enable_extensions(admin, target, facts.toolkit_available)
+        .await
+        .map_err(|p| (Step::EnableExtensions, p))?;
+    passed(report, Step::EnableExtensions, detail);
+
+    Ok(Prepared { hba_file })
+}
+
+/// A utility statement, over the simple protocol so it is never kept in a statement cache.
+async fn exec(conn: &mut PgConnection, sql: &str, doing: &str) -> Result<(), Problem> {
+    sqlx::raw_sql(sql)
+        .execute(&mut *conn)
+        .await
+        .map(drop)
+        .map_err(|e| describe(&e, Who::Admin, doing))
+}
+
+/// Step 2.
+async fn create_login(conn: &mut PgConnection, t: &Target) -> Result<String, Problem> {
+    let superuser: Option<bool> =
+        sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname = $1")
+            .bind(&t.login)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| describe(&e, Who::Admin, "look up logins"))?;
+    if superuser == Some(true) {
+        return Err(Problem::new(
+            format!("'{}' is a superuser. ModernWeather's login must not be one.", t.login),
+            "Choose another name with --user.",
+        ));
+    }
+    exec(conn, "SET password_encryption = 'scram-sha-256'", "set the password encryption").await?;
+    let pw = t.password.expose_secret();
+    let (sql, detail) = match superuser {
+        None => (
+            format!("CREATE ROLE \"{}\" LOGIN PASSWORD '{pw}'", t.login),
+            format!("Login '{}' created", t.login),
+        ),
+        Some(_) => (
+            format!("ALTER ROLE \"{}\" WITH LOGIN PASSWORD '{pw}'", t.login),
+            format!("Login '{}' already existed; its password was changed", t.login),
+        ),
+    };
+    exec(conn, &sql, "create the login").await?;
+    // So `db check` can see whether TimescaleDB is preloaded; read-only.
+    exec(
+        conn,
+        &format!("GRANT pg_read_all_settings TO \"{}\"", t.login),
+        "let the login read the server's settings",
+    )
+    .await?;
+    Ok(detail)
+}
+
+/// Step 3.
+async fn create_database(
+    conn: &mut PgConnection,
+    admin: &PgConnectOptions,
+    t: &Target,
+) -> Result<String, Problem> {
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT pg_get_userbyid(datdba)::text FROM pg_database WHERE datname = $1",
+    )
+    .bind(&t.database)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| describe(&e, Who::Admin, "look up databases"))?;
+    match owner {
+        None => {
+            exec(
+                conn,
+                &format!("CREATE DATABASE \"{}\" OWNER \"{}\"", t.database, t.login),
+                "create the database",
+            )
+            .await?;
+            Ok(format!("Database '{}' created", t.database))
+        }
+        Some(owner) if owner == t.login => Ok(format!(
+            "Database '{}' already existed and belongs to '{}'",
+            t.database, t.login
+        )),
+        Some(owner) => {
+            let mut db = on_database(admin, &t.database).await?;
+            let tables: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+                    .fetch_one(&mut db)
+                    .await
+                    .map_err(|e| describe(&e, Who::Admin, "look inside the database"))?;
+            let _ = db.close().await;
+            if tables > 0 {
+                return Err(Problem::new(
+                    format!(
+                        "Database '{}' already exists, belongs to '{owner}' and has {tables} \
+                         table(s) in it.",
+                        t.database
+                    ),
+                    format!(
+                        "ModernWeather only sets up an empty database. Choose another name with \
+                         --database, or, if this is ModernWeather's database, keep connecting \
+                         as '{owner}'."
+                    ),
+                ));
+            }
+            exec(
+                conn,
+                &format!("ALTER DATABASE \"{}\" OWNER TO \"{}\"", t.database, t.login),
+                "hand the database to the login",
+            )
+            .await?;
+            Ok(format!(
+                "Database '{}' already existed and was empty; it now belongs to '{}'",
+                t.database, t.login
+            ))
+        }
+    }
+}
+
+async fn on_database(admin: &PgConnectOptions, database: &str) -> Result<PgConnection, Problem> {
+    connect(&admin.clone().database(database))
+        .await
+        .map_err(|e| describe(&e, Who::Admin, "connect to the weather database"))
+}
+
+/// Step 4. `CREATE EXTENSION timescaledb` needs a superuser and is in no migration (§3.4).
+async fn enable_extensions(
+    admin: &PgConnectOptions,
+    t: &Target,
+    toolkit_available: bool,
+) -> Result<String, Problem> {
+    let mut conn = on_database(admin, &t.database).await?;
+    exec(&mut conn, "CREATE EXTENSION IF NOT EXISTS timescaledb", "enable TimescaleDB").await?;
+    let detail = if toolkit_available {
+        exec(
+            &mut conn,
+            "CREATE EXTENSION IF NOT EXISTS timescaledb_toolkit",
+            "enable TimescaleDB Toolkit",
+        )
+        .await?;
+        "TimescaleDB and TimescaleDB Toolkit enabled".to_string()
+    } else {
+        "TimescaleDB enabled. TimescaleDB Toolkit is not installed on this server, so stats_agg \
+         and rollup will be unavailable"
+            .to_string()
+    };
+    let _ = conn.close().await;
+    Ok(detail)
+}
+
+/// Step 5: connect as the new login over TCP, exactly as the daemon will.
+pub async fn test_login(
+    url: &SecretString,
+    target: &Target,
+    host: &str,
+    prepared: &Prepared,
+    report: &mut (dyn FnMut(&Report) + Send),
+) -> Result<(), Stopped> {
+    let outcome = match url.expose_secret().parse::<PgConnectOptions>() {
+        Err(e) => Err(Problem {
+            detail: format!("The connection URL could not be read: {e}"),
+            fix: None,
+        }),
+        Ok(options) => match connect(&options.disable_statement_logging()).await {
+            Ok(conn) => {
+                let _ = conn.close().await;
+                Ok(())
+            }
+            Err(e) => Err(login_problem(&e, target, host, prepared)),
+        },
+    };
+    match outcome {
+        Ok(()) => {
+            passed(
+                report,
+                Step::TestLogin,
+                format!("ModernWeather's login connected to {host}"),
+            );
+            Ok(())
+        }
+        Err(p) => {
+            report(&Report {
+                step: Step::TestLogin,
+                ok: false,
+                detail: p.detail,
+                fix: p.fix,
+            });
+            Err(Stopped(Step::TestLogin))
+        }
+    }
+}
+
+/// A refusal at step 5 is nearly always `pg_hba.conf` (RHEL-family defaults); the file is
+/// not edited, the line is printed (§4.3 step 5).
+fn login_problem(e: &sqlx::Error, t: &Target, host: &str, prepared: &Prepared) -> Problem {
+    let code = e
+        .as_database_error()
+        .and_then(|d| d.code())
+        .map(|c| c.into_owned());
+    match code.as_deref() {
+        Some("28000" | "28P01") => Problem::new(
+            "The database server refused ModernWeather's login.",
+            format!(
+                "Add this line to {} above the other `host` lines, run `sudo systemctl reload \
+                 postgresql`, then run this command again:\n     {}",
+                prepared.hba_file.as_deref().unwrap_or("pg_hba.conf"),
+                hba_line(t, host)
+            ),
+        ),
+        _ => describe(e, Who::App, "connect as ModernWeather's login"),
     }
 }
 
