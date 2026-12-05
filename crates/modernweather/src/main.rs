@@ -25,6 +25,7 @@ mod args;
 mod authstore;
 mod boot;
 mod config;
+mod db;
 mod discover;
 mod gauge;
 mod hostinfo;
