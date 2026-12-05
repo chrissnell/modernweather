@@ -401,7 +401,9 @@ impl SnowCache for FrozenReads {
             // station's first stored reading, and a gauge just added can be asked for its
             // season total (the operator's adjustment alone) before that lands. The foreign
             // key used to refuse it, and `snow:season` then reported a fault until its next
-            // daily occurrence; skipping leaves the row to the next write after a reading.
+            // daily occurrence. Skipping is not a catch-up: the row is next created by
+            // `snow:depth` or `snow:smoothing`, whose insert writes `snowseason` as 0, and the
+            // season total arrives at `snow:season`'s next occurrence -- as it did before.
             if done.rows_affected() == 0 {
                 tracing::info!(
                     station = %station,
