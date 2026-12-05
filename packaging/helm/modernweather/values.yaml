@@ -102,6 +102,8 @@ ingress:
   className: ""
   annotations: {}
   host: ""
+  # More hostnames for the same site, e.g. the `www.` form. Each gets its own rule.
+  extraHosts: []
   path: /
   pathType: Prefix
   # The public site, not the management API. The management API behind an ingress is a
