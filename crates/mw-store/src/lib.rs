@@ -62,6 +62,7 @@ pub use crate::registry::{
     hash_ingest_secret, ConfigRegistry, RegistrySnapshot, SecretHashError, SecretProblem,
     StationEntry, ZoneProblem,
 };
+pub use crate::schema::{SchemaError, SchemaState, WEATHER_MIGRATOR};
 pub use crate::schedule::SqliteScheduleStore;
 pub use crate::store::TimescaleStore;
 pub use crate::writer::TimescaleWriter;

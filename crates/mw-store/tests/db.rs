@@ -49,6 +49,7 @@ use mw_component::{
     TotalsQuery,
 };
 use mw_store::config_db::StationRow;
+use mw_store::schema::{self, SchemaError, SchemaState};
 use mw_store::{version, ConfigRegistry, RegistrySnapshot, TimescaleReader, TimescaleWriter};
 use mw_types::{
     Agg, Envelope, MetricKey, OriginId, Provenance, Reading, Seq, StationKey, DIMENSIONS, METRICS,
@@ -130,6 +131,63 @@ async fn prepare(stations: &[&str]) -> PgPool {
             .expect("the test's own projection row is removable");
     }
     pool
+}
+
+/// A pool on database `name` of the test server.
+async fn connect_to(name: &str) -> PgPool {
+    let options: sqlx::postgres::PgConnectOptions =
+        url().parse().expect("MW_DB_TESTS_URL is a URL");
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect_with(options.database(name))
+        .await
+        .expect("MW_DB_TESTS_URL names a reachable server")
+}
+
+/// A new, empty database `name` with `timescaledb`, dropped first if an earlier run left it.
+async fn scratch(name: &str) -> PgPool {
+    let admin = connect_to("postgres").await;
+    for sql in [
+        format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"),
+        format!("CREATE DATABASE \"{name}\""),
+    ] {
+        sqlx::query(&sql)
+            .execute(&admin)
+            .await
+            .expect("the test login can create and drop scratch databases");
+    }
+    admin.close().await;
+    let pool = connect_to(name).await;
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS timescaledb")
+        .execute(&pool)
+        .await
+        .expect("the server has the timescaledb extension available (D-2)");
+    pool
+}
+
+/// Close `pool` and drop its scratch database. Each one runs TimescaleDB background
+/// workers, and the server has a fixed number of them.
+async fn drop_scratch(pool: PgPool, name: &str) {
+    pool.close().await;
+    let admin = connect_to("postgres").await;
+    sqlx::query(&format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .expect("the test login can create and drop scratch databases");
+    admin.close().await;
+}
+
+async fn ledger_rows(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE success")
+        .fetch_one(pool)
+        .await
+        .expect("_sqlx_migrations is readable")
+}
+
+async fn state(pool: &PgPool) -> SchemaState {
+    let mut conn = pool.acquire().await.expect("a connection");
+    schema::inspect(&mut conn).await.expect("the schema can be inspected")
 }
 
 /// **Evidence that this test reached the database**, which `cargo xtask db-tests` requires
@@ -2831,4 +2889,72 @@ async fn a_station_configured_away_from_its_own_history_is_reported_against_a_re
         "a_station_configured_away_from_its_own_history_is_reported_against_a_real_projection",
     )
     .await;
+}
+
+/// docs/database-provisioning.md §3.3, "Empty database": every migration applies.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn the_weather_migrator_sets_up_an_empty_database() {
+    let name = "mw_schema_empty";
+    let pool = scratch(name).await;
+    assert_eq!(state(&pool).await, SchemaState::Empty);
+
+    let applied = schema::migrate(&pool).await.expect("an empty database migrates");
+
+    let all: Vec<i64> = schema::WEATHER_MIGRATOR.iter().map(|m| m.version).collect();
+    assert_eq!(applied, all);
+    assert_eq!(state(&pool).await, SchemaState::Current);
+    assert_eq!(ledger_rows(&pool).await, all.len() as i64);
+    touched(&pool, "the_weather_migrator_sets_up_an_empty_database").await;
+    drop_scratch(pool, name).await;
+}
+
+/// §3.3, "Up to date": nothing runs.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_current_weather_database_runs_no_migration() {
+    let name = "mw_schema_current";
+    let pool = scratch(name).await;
+    schema::migrate(&pool).await.expect("an empty database migrates");
+    let before: Vec<(i64, DateTime<Utc>)> =
+        sqlx::query_as("SELECT version, installed_on FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&pool)
+            .await
+            .expect("_sqlx_migrations is readable");
+
+    let applied = schema::migrate(&pool).await.expect("a current database is accepted");
+
+    assert!(applied.is_empty(), "{applied:?}");
+    let after: Vec<(i64, DateTime<Utc>)> =
+        sqlx::query_as("SELECT version, installed_on FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&pool)
+            .await
+            .expect("_sqlx_migrations is readable");
+    assert_eq!(before, after);
+    touched(&pool, "a_current_weather_database_runs_no_migration").await;
+    drop_scratch(pool, name).await;
+}
+
+/// §3.3, "Behind": only the pending migration applies.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_weather_database_one_migration_behind_applies_only_that_one() {
+    let name = "mw_schema_behind";
+    let pool = scratch(name).await;
+    let all: Vec<sqlx::migrate::Migration> = schema::WEATHER_MIGRATOR.iter().cloned().collect();
+    let (last, older) = all.split_last().expect("at least one migration");
+    // An older build's migrator. The fields are sqlx's doc-hidden ones; fine in a test.
+    let older_build = sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(older.to_vec()),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    older_build.run(&pool).await.expect("the older build's migrations apply");
+    assert_eq!(state(&pool).await, SchemaState::Pending(vec![last.version]));
+
+    let applied = schema::migrate(&pool).await.expect("a database behind migrates");
+
+    assert_eq!(applied, vec![last.version]);
+    assert_eq!(state(&pool).await, SchemaState::Current);
+    touched(&pool, "a_weather_database_one_migration_behind_applies_only_that_one").await;
+    drop_scratch(pool, name).await;
 }

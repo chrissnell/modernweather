@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 
 use sqlx::migrate::{MigrateError, Migrator};
+use sqlx::{PgConnection, PgPool};
+use tracing::info;
 
 /// `migrations/*.sql`. `sqlx::migrate!` reads only the top level, so the SQLite
 /// configuration migrations in `migrations/config/` are not included.
@@ -147,6 +149,59 @@ fn state_of(applied: &[(i64, Vec<u8>)]) -> SchemaState {
     } else {
         SchemaState::Pending(pending)
     }
+}
+
+/// Read the database's migration record and say what it holds (spec §3.2).
+pub async fn inspect(conn: &mut PgConnection) -> Result<SchemaState, SchemaError> {
+    let (ledger, observations): (bool, bool) = sqlx::query_as(
+        "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL, \
+                to_regclass('public.observations') IS NOT NULL",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(SchemaError::Database)?;
+    if !ledger {
+        return Ok(if observations {
+            SchemaState::Unmanaged
+        } else {
+            SchemaState::Empty
+        });
+    }
+    let applied: Vec<(i64, Vec<u8>)> =
+        sqlx::query_as("SELECT version, checksum FROM public._sqlx_migrations ORDER BY version")
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(SchemaError::Database)?;
+    Ok(state_of(&applied))
+}
+
+/// Bring the weather schema up to date, or refuse (spec §3.3). Returns the versions that
+/// were pending, oldest first; empty when the database was already current.
+///
+/// The inspection is advisory: two daemons may both see migrations pending, and sqlx's
+/// advisory lock makes the second find nothing left to do.
+pub async fn migrate(pool: &PgPool) -> Result<Vec<i64>, SchemaError> {
+    let state = {
+        let mut conn = pool.acquire().await.map_err(SchemaError::Database)?;
+        inspect(&mut conn).await?
+    };
+    let pending = match state {
+        SchemaState::Current => return Ok(Vec::new()),
+        SchemaState::Empty => WEATHER_MIGRATOR.iter().map(|m| m.version).collect(),
+        SchemaState::Pending(pending) => pending,
+        SchemaState::Newer(version) => return Err(SchemaError::Newer { version }),
+        SchemaState::Modified(version) => {
+            return Err(SchemaError::Modified {
+                file: file_name(version),
+            })
+        }
+        SchemaState::Unmanaged => return Err(SchemaError::Unmanaged),
+    };
+    for version in &pending {
+        info!(migration = %file_name(*version), "applying a weather database migration");
+    }
+    WEATHER_MIGRATOR.run(pool).await?;
+    Ok(pending)
 }
 
 #[cfg(test)]

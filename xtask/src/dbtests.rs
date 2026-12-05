@@ -117,6 +117,11 @@ const DECLARED: &[&str] = &[
     // `almanac_cache`'s `CHECK`.
     "the_almanac_extremes_are_the_argmax_of_the_history",
     "the_almanac_cache_replaces_rows_and_accepts_every_permitted_record_name",
+    // docs/database-provisioning.md §3.3: `db:postgres` migrates the weather schema itself.
+    // Each runs in its own scratch database, because the shared one is already migrated.
+    "the_weather_migrator_sets_up_an_empty_database",
+    "a_current_weather_database_runs_no_migration",
+    "a_weather_database_one_migration_behind_applies_only_that_one",
 ];
 
 /// The panic messages `crates/mw-store/tests/db.rs`'s own harness produces when the
@@ -136,6 +141,8 @@ const HARNESS_FAILURES: &[&str] = &[
     "MW_DB_TESTS_URL names a reachable server",
     "the server has the timescaledb extension available",
     "migrations/ applies through the sqlx migrator",
+    "MW_DB_TESTS_URL is a URL",
+    "the test login can create and drop scratch databases",
 ];
 
 /// Where each test records that it has actually queried the database.
