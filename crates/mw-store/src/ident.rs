@@ -119,6 +119,25 @@ pub fn enrolment_token() -> Result<String, IdentError> {
     Ok(hex(&bytes))
 }
 
+/// `len` characters from `[A-Za-z0-9]`: a database password that needs no quoting in SQL
+/// or in a URL (docs/database-provisioning.md §4.3 step 2).
+pub fn alphanumeric(len: usize) -> Result<String, IdentError> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut out = String::with_capacity(len);
+    let mut buf = [0u8; 64];
+    while out.len() < len {
+        fill(&mut buf)?;
+        // 248 is 4 × 62; dropping bytes at or above it keeps every character equally likely.
+        for b in buf.iter().filter(|b| **b < 248) {
+            if out.len() == len {
+                break;
+            }
+            out.push(char::from(ALPHABET[usize::from(*b % 62)]));
+        }
+    }
+    Ok(out)
+}
+
 /// Lower-case hex, no separators.
 pub fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -218,5 +237,17 @@ mod tests {
         assert_eq!(unhex("abc"), None, "odd length");
         assert_eq!(unhex("zz"), None, "not hex");
         assert_eq!(unhex(""), Some(Vec::new()), "empty is empty, not an error");
+    }
+
+    #[test]
+    fn a_password_is_the_length_asked_for_and_only_letters_and_digits() {
+        let p = alphanumeric(32).expect("the kernel's random device is readable");
+        assert_eq!(p.len(), 32);
+        assert!(p.bytes().all(|b| b.is_ascii_alphanumeric()), "{p}");
+    }
+
+    #[test]
+    fn two_passwords_differ() {
+        assert_ne!(alphanumeric(32).ok(), alphanumeric(32).ok());
     }
 }
