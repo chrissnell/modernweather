@@ -3133,3 +3133,65 @@ async fn two_daemons_migrating_one_database_at_once_both_succeed() {
     b.close().await;
     drop_scratch(a, name).await;
 }
+
+/// **A gauge's totals asked for before its first reading are skipped, not refused.**
+///
+/// `snow_totals_cache` references `stations`, whose row the first stored reading creates.
+/// A gauge just added is asked for its season total (the operator's adjustment alone) as
+/// soon as `snow:season` starts, which can be before that reading lands; the write used to
+/// fail the foreign key and leave `snow:season` faulted until its next daily occurrence.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn snow_totals_for_a_station_with_no_reading_yet_are_skipped() {
+    use mw_component::{SnowCache, SnowPatch};
+
+    let station = "db-tests:new-gauge";
+    let pool = prepare(&[station]).await;
+    let cache = mw_store::FrozenReads::new(pool.clone());
+    let key = StationKey::new(station);
+    let patch = SnowPatch {
+        season: Some(6.0),
+        ..SnowPatch::default()
+    };
+
+    cache
+        .store_totals(&key, patch)
+        .await
+        .expect("no stations row yet is not an error");
+    let cached: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM snow_totals_cache WHERE station_id = $1")
+            .bind(station)
+            .fetch_one(&pool)
+            .await
+            .expect("counted");
+    assert_eq!(cached, 0, "nothing to attach the row to yet");
+
+    writer(&pool, station)
+        .store(&[envelope(
+            station,
+            at(1_767_657_600),
+            1,
+            Reading {
+                snow_distance: Some(1700.0),
+                ..Reading::default()
+            },
+        )])
+        .await
+        .expect("the first reading is stored");
+    cache
+        .store_totals(&key, patch)
+        .await
+        .expect("written once the station row exists");
+    let season: f32 =
+        sqlx::query_scalar("SELECT snowseason FROM snow_totals_cache WHERE station_id = $1")
+            .bind(station)
+            .fetch_one(&pool)
+            .await
+            .expect("the row exists now");
+    assert!((season - 6.0).abs() < f32::EPSILON);
+    touched(
+        &pool,
+        "snow_totals_for_a_station_with_no_reading_yet_are_skipped",
+    )
+    .await;
+}

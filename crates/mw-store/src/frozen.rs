@@ -364,14 +364,15 @@ impl SnowCache for FrozenReads {
             // restated, and it is restated rather than left to the default because a
             // partial `INSERT` column list would have to be built per patch shape -- which
             // is a statement per combination, in a cache that has seven numbers.
-            sqlx::query(
+            let done = sqlx::query(
                 "INSERT INTO snow_totals_cache \
                      (station_id, snowdepth, snowtoday, snowlast24, snowlast72, snowseason, \
                       snowstorm, snowfallrate, computed_at, source_through) \
-                 VALUES ($1, COALESCE($2::real, 0), COALESCE($3::real, 0), \
-                         COALESCE($4::real, 0), COALESCE($5::real, 0), COALESCE($6::real, 0), \
-                         COALESCE($7::real, 0), COALESCE($8::real, 0), now(), \
-                         $9::timestamptz) \
+                 SELECT $1, COALESCE($2::real, 0), COALESCE($3::real, 0), \
+                        COALESCE($4::real, 0), COALESCE($5::real, 0), COALESCE($6::real, 0), \
+                        COALESCE($7::real, 0), COALESCE($8::real, 0), now(), \
+                        $9::timestamptz \
+                 WHERE EXISTS (SELECT 1 FROM stations WHERE station_id = $1) \
                  ON CONFLICT (station_id) DO UPDATE SET \
                      snowdepth      = COALESCE($2::real, snow_totals_cache.snowdepth), \
                      snowtoday      = COALESCE($3::real, snow_totals_cache.snowtoday), \
@@ -396,6 +397,18 @@ impl SnowCache for FrozenReads {
             .execute(&self.pool)
             .await
             .map_err(classify)?;
+            // **No `stations` row yet is not a failure.** The row is created by the
+            // station's first stored reading, and a gauge just added can be asked for its
+            // season total (the operator's adjustment alone) before that lands. The foreign
+            // key used to refuse it, and `snow:season` then reported a fault until its next
+            // daily occurrence; skipping leaves the row to the next write after a reading.
+            if done.rows_affected() == 0 {
+                tracing::info!(
+                    station = %station,
+                    "this station has no reading stored yet, so its snow totals are not \
+                     cached until one lands"
+                );
+            }
             Ok(())
         })
     }
