@@ -281,6 +281,73 @@ fn assess_server(f: &ServerFacts) -> Result<String, Problem> {
     ))
 }
 
+/// Whose connection failed: it changes the fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Who {
+    Admin,
+    App,
+}
+
+/// A sqlx failure as a [`Problem`]. `doing` completes "Could not …".
+pub(crate) fn describe(e: &sqlx::Error, who: Who, doing: &str) -> Problem {
+    let db = e.as_database_error();
+    let code = db.and_then(|d| d.code()).map(|c| c.into_owned());
+    let message = db.map_or_else(|| e.to_string(), |d| d.message().to_string());
+    problem_for(code.as_deref(), &message, version::transport_failure(e), who, doing)
+}
+
+fn problem_for(
+    code: Option<&str>,
+    message: &str,
+    unreachable: bool,
+    who: Who,
+    doing: &str,
+) -> Problem {
+    let login = match who {
+        Who::Admin => "the admin login",
+        Who::App => "ModernWeather's login",
+    };
+    match code {
+        Some("28P01") => Problem::new(
+            format!("The password for {login} was not accepted."),
+            match who {
+                Who::Admin => {
+                    "Check the password in the file given to --admin-password-file, or in \
+                     PGPASSWORD."
+                }
+                Who::App => {
+                    "Run `sudo modernweather db init` again; it sets a new password and saves it."
+                }
+            },
+        ),
+        Some("28000") => Problem::new(
+            format!("The database server refused {login}: {message}"),
+            "Allow this machine in the server's pg_hba.conf, or run `sudo modernweather db \
+             init` on the database machine.",
+        ),
+        Some("3D000") => Problem::new(
+            format!("The database server says: {message}"),
+            match who {
+                Who::Admin => "End --admin-url with /postgres.",
+                Who::App => "Run `sudo modernweather db init` to create it.",
+            },
+        ),
+        Some("42501") => Problem::new(
+            format!("Not allowed to {doing} as {login}: {message}"),
+            "Connect as a superuser, such as postgres.",
+        ),
+        _ if unreachable => Problem::new(
+            format!("Could not reach the database server: {message}"),
+            "Check the address and port, that PostgreSQL is running, and that its \
+             listen_addresses setting and any firewall allow this machine.",
+        ),
+        _ => Problem {
+            detail: format!("Could not {doing}: {message}"),
+            fix: None,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +487,39 @@ mod tests {
         assert!(preloads_timescale("\"timescaledb\""));
         assert!(!preloads_timescale(""));
         assert!(!preloads_timescale("timescaledb_toolkit"));
+    }
+
+    #[test]
+    fn a_wrong_admin_password_points_at_the_password_file() {
+        let p = problem_for(Some("28P01"), "password authentication failed", false, Who::Admin, "connect");
+        assert_eq!(p.detail, "The password for the admin login was not accepted.");
+        assert!(p.fix.is_some_and(|f| f.contains("--admin-password-file")));
+    }
+
+    #[test]
+    fn a_wrong_app_password_says_to_run_init_again() {
+        let p = problem_for(Some("28P01"), "password authentication failed", false, Who::App, "connect");
+        assert!(p.fix.is_some_and(|f| f.contains("db init")));
+    }
+
+    #[test]
+    fn a_missing_privilege_asks_for_a_superuser() {
+        let p = problem_for(Some("42501"), "permission denied to create role", false, Who::Admin, "create the login");
+        assert!(p.detail.contains("create the login"), "{}", p.detail);
+        assert!(p.fix.is_some_and(|f| f.contains("superuser")));
+    }
+
+    #[test]
+    fn an_unreachable_server_gets_the_network_fix() {
+        let e = sqlx::Error::Io(std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused"));
+        let p = describe(&e, Who::Admin, "connect");
+        assert!(p.detail.starts_with("Could not reach the database server"), "{}", p.detail);
+        assert!(p.fix.is_some_and(|f| f.contains("listen_addresses")));
+    }
+
+    #[test]
+    fn anything_else_is_reported_with_the_servers_words_and_no_fix() {
+        let p = problem_for(Some("XX000"), "internal error", false, Who::Admin, "create the database");
+        assert_eq!(p, Problem { detail: "Could not create the database: internal error".into(), fix: None });
     }
 }
