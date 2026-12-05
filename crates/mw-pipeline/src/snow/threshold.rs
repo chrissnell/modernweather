@@ -65,7 +65,7 @@ pub const BARE_GROUND_MM: f64 = 2.0;
 ///
 /// A gauge whose calibration is a few millimetres off reports bare ground as `-3`; one whose
 /// calibration is wrong reports `-271`, and that is a fault, not ground.
-pub const BARE_GROUND_FLOOR_MM: f64 = -MELT_MM;
+pub const BARE_GROUND_FLOOR_MM: f64 = -10.0;
 
 /// Whether a depth reads as bare ground: within [`BARE_GROUND_MM`] of zero or below it.
 ///
@@ -150,27 +150,34 @@ pub fn accumulated_mm(depths: &[f64]) -> f64 {
 /// storm, and the whole depth when the gauge was offline while it fell (2026-12-05: bare
 /// at 08:17, 94 mm when readings resumed at 17:44, and 3.7" missing from every total).
 ///
-/// So a bare bucket is kept, as `0.0`, when the ground was already near bare: no depth kept
+/// So a bare bucket is kept, as `0.0`, when the ground was already near bare: no depth
 /// before it, or the last one at most [`MELT_MM`]. A bare bucket under a real pack is still
 /// dropped, which is the dropout migration 011 guards against, and so is one below
 /// [`BARE_GROUND_FLOOR_MM`], which is a calibration fault.
 ///
+/// `prior` is the depth just before the series, when the caller knows it. Without it, a
+/// dropout in a window's first bucket would read as bare ground and the walk would count
+/// the whole pack: a sliding window starts on every dropout once, a window-length later.
+///
 /// The input is `(instant, Option<f64>)` because that is what a bucket series is, and the
 /// instants come back with the depths because [`super::pelt`] needs them to label a
 /// segment. The walk above does not.
-pub fn depths_from<T: Copy>(series: &[(T, Option<f64>)]) -> Vec<(T, f64)> {
+pub fn depths_from<T: Copy>(series: &[(T, Option<f64>)], prior: Option<f64>) -> Vec<(T, f64)> {
     let mut kept: Vec<(T, f64)> = Vec::with_capacity(series.len());
+    let mut last = prior;
     for &(at, depth) in series {
         let Some(depth) = depth.filter(|d| d.is_finite()) else {
             continue;
         };
         if !is_bare(depth) {
             kept.push((at, depth));
+            last = Some(depth);
             continue;
         }
-        let ground_was_bare = kept.last().is_none_or(|&(_, last)| last <= MELT_MM);
+        let ground_was_bare = last.is_none_or(|last| last <= MELT_MM);
         if depth >= BARE_GROUND_FLOOR_MM && ground_was_bare {
             kept.push((at, 0.0));
+            last = Some(0.0);
         }
     }
     kept
@@ -181,7 +188,10 @@ mod tests {
     use super::*;
 
     fn depths(series: &[(i32, Option<f64>)]) -> Vec<f64> {
-        depths_from(series).into_iter().map(|(_, d)| d).collect()
+        depths_from(series, None)
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect()
     }
 
     /// A NaN in the series is a datum and not the start of it, which is what the PL/pgSQL's
@@ -299,6 +309,25 @@ mod tests {
         assert_eq!(depths(&[(1, Some(-271.0)), (2, Some(50.0))]), vec![50.0]);
     }
 
+    /// A dropout in a window's first bucket, with snow known to be on the ground before
+    /// the window, is a dropout and not the zero a storm starts from.
+    #[test]
+    fn a_dropout_at_the_start_of_a_window_reads_against_the_depth_before_it() {
+        let series = [(1, Some(1.0)), (2, Some(300.0)), (3, Some(300.0))];
+        let kept: Vec<f64> = depths_from(&series, Some(300.0))
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(kept, vec![300.0, 300.0]);
+        assert_eq!(accumulated_mm(&kept), 0.0);
+        // Bare ground known before the window is the zero it starts from.
+        let kept: Vec<f64> = depths_from(&series, Some(0.0))
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(accumulated_mm(&kept), 300.0);
+    }
+
     /// The case that found it: bare ground, the gauge offline while 94 mm fell, then a
     /// steady climb. Every millimetre counts, not only the climb after readings resumed.
     #[test]
@@ -345,6 +374,6 @@ mod tests {
     #[test]
     fn the_filter_keeps_each_depths_own_instant() {
         let series = [(7, Some(100.0)), (9, Some(200.0))];
-        assert_eq!(depths_from(&series), vec![(7, 100.0), (9, 200.0)]);
+        assert_eq!(depths_from(&series, None), vec![(7, 100.0), (9, 200.0)]);
     }
 }

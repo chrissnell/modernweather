@@ -4324,9 +4324,18 @@ fault, not ground, and is dropped either way. The rule applies to every reader o
 `snowtoday`, `snowstorm`, the smoothed estimates behind `snowlast24`, `snowlast72` and
 `snowseason`, and the event detector.
 
-The cost: a dropout in the very first bucket of a window, with snow on the ground, now reads as
-bare ground. The walk would then count the whole pack as new snow in that window. The smoothed
-estimates absorb it, because the 30-minute quantile ignores one low bucket and the rate limiter
-allows 1.5"/h down. The walk behind `snowtoday` and `snowstorm` does not. That needs a whole
-5-minute or hourly mean at bare ground under a pack, which the device's own outlier rejection
-makes unlikely.
+Without context, a dropout in a window's first bucket would read as bare ground, and the walk
+would count the whole pack. The storm window slides, so every hour-long dropout under snow would
+open it once, a day later. So each total reads six buckets before its window and walks only the
+window: the last depth before it is what the first bucket is judged against. The smoothing
+passes use the carried estimate the same way. A dropout has to last six buckets, or reach the
+start of a pass with no estimate before it, to read as bare ground.
+
+What this costs on clear ground: the baseline is now 0 instead of the first reading above 2 mm,
+so a 16 mm rise from bare ground crosses the 15 mm gradual threshold where a rise from 3 mm did
+not. A signal swinging between bare and 16 mm with no snow on the ground (vegetation, rain on the
+transducer) would count each swing.
+
+Rolling this out needs the gauge's `snow_depth_estimates` cleared. Otherwise the season's first
+estimate stays the first snowy bucket instead of the zero before it, and `snowseason` stays
+short until the next season.
