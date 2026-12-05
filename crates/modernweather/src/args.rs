@@ -105,6 +105,49 @@ pub struct MigrateArgs {
     pub dry_run: bool,
 }
 
+/// Where `db` commands find the configuration database when `--config` is not given: the
+/// packages' path (docs/database-provisioning.md §4.2).
+pub const DEFAULT_CONFIG: &str = "/var/lib/modernweather/config.db";
+
+/// `modernweather db …` (docs/database-provisioning.md §4.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DbCommand {
+    Init(DbInit),
+    Check(DbCheck),
+    /// Hidden: the half of `db init` that runs as the `postgres` OS user (§4.4).
+    LocalProvision { database: String, user: String },
+}
+
+/// `db init`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbInit {
+    pub config: PathBuf,
+    /// A superuser URL. Without it, the local path: `runuser -u postgres`.
+    pub admin_url: Option<String>,
+    pub admin_password_file: Option<PathBuf>,
+    pub database: String,
+    pub user: String,
+    /// The address written into the daemon's URL. Default: the admin URL's host, or 127.0.0.1.
+    pub host: Option<String>,
+    /// Default: the admin URL's port, or 5432.
+    pub port: Option<u16>,
+    pub sslmode: String,
+    /// Exit 0 at once if `config.db` already has a weather database (Compose, Helm).
+    pub if_unconfigured: bool,
+    /// Keep retrying the admin connection this long (containers that start first).
+    pub wait: std::time::Duration,
+    /// `systemctl try-restart modernweather` after saving; off with `--no-restart`.
+    pub restart: bool,
+}
+
+/// `db check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbCheck {
+    pub config: PathBuf,
+    /// Check this URL instead of the configured one.
+    pub url: Option<String>,
+}
+
 /// What a parse produced.
 #[derive(Debug)]
 pub enum Parsed {
@@ -127,6 +170,8 @@ pub enum Parsed {
     /// (`crate::discover`). Like W5 §3.6's commands it runs before any subscriber, which is
     /// why what it prints goes to the console.
     Discover,
+    /// `db init`, `db check`, or the hidden `db _local-provision`.
+    Db(DbCommand),
     /// `--help` or `--version` was asked for and has been printed.
     Printed,
 }
@@ -164,7 +209,7 @@ pub enum ArgsError {
     /// `{words}` is not a command this binary has.
     #[error(
         "`{words}` is not a command; expected discover, reset-password, reset-setup-token, \
-             `sessions revoke --all` or migrate-config"
+             `sessions revoke --all`, migrate-config, `db init` or `db check`"
     )]
     NoSuchCommand {
         /// What was typed.
@@ -194,6 +239,19 @@ pub enum ArgsError {
         /// What was given.
         value: String,
     },
+    /// A flag that `db <command>` does not take.
+    #[error("{flag} is not an option of `{command}`")]
+    NotAnOption {
+        flag: String,
+        command: String,
+    },
+    /// A value that is not one the flag accepts.
+    #[error("`{value}` is not a valid {flag}; expected {expected}")]
+    BadValue {
+        flag: &'static str,
+        value: String,
+        expected: &'static str,
+    },
 }
 
 const USAGE: &str = "\
@@ -204,6 +262,8 @@ Usage: modernweather --config <path> [options]
        modernweather reset-password --config <path> [--username <name>]
        modernweather reset-setup-token --config <path>
        modernweather sessions revoke --all --config <path>
+       modernweather db init [options]
+       modernweather db check [--config <path>] [--url <url>]
 
 Options:
   --config <path>          The SQLite configuration database. Created if absent;
@@ -241,6 +301,25 @@ read/write access to the configuration database:
                            that you have to enter yourself is reported one line at a time.
                            Add --dry-run to do all of it inside a transaction and roll it
                            back, so the report is produced and nothing is kept.
+
+Database setup. ModernWeather keeps readings in PostgreSQL 17 or newer with TimescaleDB:
+  db init                  Create ModernWeather's database and login on the server, and
+                           save the connection in the configuration database. Run it with
+                           sudo on the database machine, or give --admin-url
+                           postgres://postgres@<server>/postgres for another machine, with
+                           the password in --admin-password-file <file> or PGPASSWORD.
+                           Safe to run again: it sets a new password and saves it.
+                           --config <path>       default /var/lib/modernweather/config.db
+                           --database <name>     default modernweather
+                           --user <name>         default modernweather
+                           --host, --port        where ModernWeather connects; default the
+                                                 --admin-url's, or 127.0.0.1:5432
+                           --sslmode <mode>      default prefer
+                           --if-unconfigured     do nothing if a database is already saved
+                           --wait <duration>     keep trying the server, e.g. 5m
+                           --no-restart          do not restart the modernweather service
+  db check                 Check the weather database and say what to fix. --url checks
+                           that connection instead of the saved one.
 ";
 
 /// Parse the arguments, with `--help` and `--version` handled here.
@@ -250,6 +329,12 @@ read/write access to the configuration database:
 /// iteration on one that is not valid Unicode. A `--config` the daemon cannot spell is a
 /// usage error with an exit code, not an abort.
 pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Parsed, ArgsError> {
+    let mut args = args.into_iter().peekable();
+    // `db` takes its own flags and must come first: `modernweather db init …`.
+    if args.peek().is_some_and(|a| a.as_os_str() == "db") {
+        args.next();
+        return parse_db(args);
+    }
     let mut config = None;
     let mut format = None;
     let mut directive = None;
@@ -261,19 +346,11 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Parsed, ArgsEr
     // The subcommand, as the words that were not flags. `sessions revoke` is two, which is
     // why this is a list rather than an `Option<String>`.
     let mut words: Vec<String> = Vec::new();
-    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         // `--flag=value` and `--flag value` both, because the systemd unit writes the
         // second and a Dockerfile `CMD` array often writes the first. Split on the `=`
         // BYTE so that a value which is not UTF-8 survives the split.
-        let bytes = arg.as_bytes();
-        let (flag, inline) = match bytes.iter().position(|b| *b == b'=') {
-            Some(at) if bytes.starts_with(b"--") => (
-                String::from_utf8_lossy(&bytes[..at]).into_owned(),
-                Some(OsStr::from_bytes(&bytes[at + 1..]).to_os_string()),
-            ),
-            _ => (arg.to_string_lossy().into_owned(), None),
-        };
+        let (flag, inline) = split_flag(&arg);
         let mut value = || match inline.clone() {
             Some(v) => Ok(v),
             None => args
@@ -459,6 +536,150 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Parsed, ArgsEr
     }
 }
 
+const DB_VALUED: &[&str] = &[
+    "--config",
+    "--admin-url",
+    "--admin-password-file",
+    "--database",
+    "--user",
+    "--host",
+    "--port",
+    "--sslmode",
+    "--wait",
+    "--url",
+];
+const DB_SWITCHES: &[&str] = &["--if-unconfigured", "--no-restart"];
+const SSLMODES: &[&str] = &["disable", "allow", "prefer", "require", "verify-ca", "verify-full"];
+
+fn parse_db<I: Iterator<Item = OsString>>(mut args: I) -> Result<Parsed, ArgsError> {
+    let sub = args
+        .next()
+        .map(|a| a.to_string_lossy().into_owned())
+        .unwrap_or_else(String::new);
+    let command = format!("db {sub}").trim_end().to_string();
+    let allowed: &[&str] = match sub.as_str() {
+        "init" => &[
+            "--config",
+            "--admin-url",
+            "--admin-password-file",
+            "--database",
+            "--user",
+            "--host",
+            "--port",
+            "--sslmode",
+            "--wait",
+            "--if-unconfigured",
+            "--no-restart",
+        ],
+        "check" => &["--config", "--url"],
+        "_local-provision" => &["--database", "--user"],
+        "-h" | "--help" => {
+            print!("{USAGE}");
+            return Ok(Parsed::Printed);
+        }
+        _ => return Err(ArgsError::NoSuchCommand { words: command }),
+    };
+
+    let mut values: std::collections::HashMap<&'static str, OsString> = Default::default();
+    let mut switches: std::collections::HashSet<&'static str> = Default::default();
+    while let Some(arg) = args.next() {
+        let (flag, inline) = split_flag(&arg);
+        if flag == "-h" || flag == "--help" {
+            print!("{USAGE}");
+            return Ok(Parsed::Printed);
+        }
+        if let Some(name) = DB_VALUED.iter().copied().find(|f| *f == flag) {
+            let value = match inline {
+                Some(v) => v,
+                None => args
+                    .next()
+                    .ok_or_else(|| ArgsError::MissingValue { flag: flag.clone() })?,
+            };
+            values.insert(name, value);
+        } else if let Some(name) = DB_SWITCHES.iter().copied().find(|f| *f == flag) {
+            switches.insert(name);
+        } else {
+            return Err(ArgsError::Unknown {
+                arg: arg.to_string_lossy().into_owned(),
+            });
+        }
+        if !allowed.contains(&flag.as_str()) {
+            return Err(ArgsError::NotAnOption { flag, command });
+        }
+    }
+
+    let text = |name: &str| values.get(name).map(|v| v.to_string_lossy().into_owned());
+    let database = text("--database").unwrap_or_else(|| "modernweather".to_string());
+    let user = text("--user").unwrap_or_else(|| "modernweather".to_string());
+    let config = values
+        .get("--config")
+        .map_or_else(|| PathBuf::from(DEFAULT_CONFIG), PathBuf::from);
+
+    let cmd = match sub.as_str() {
+        "check" => DbCommand::Check(DbCheck {
+            config,
+            url: text("--url"),
+        }),
+        "_local-provision" => DbCommand::LocalProvision { database, user },
+        _ => {
+            let port = match text("--port") {
+                None => None,
+                Some(v) => Some(v.parse::<u16>().ok().filter(|p| *p > 0).ok_or(
+                    ArgsError::BadValue {
+                        flag: "--port",
+                        value: v,
+                        expected: "a port number",
+                    },
+                )?),
+            };
+            let sslmode = text("--sslmode").unwrap_or_else(|| "prefer".to_string());
+            if !SSLMODES.contains(&sslmode.as_str()) {
+                return Err(ArgsError::BadValue {
+                    flag: "--sslmode",
+                    value: sslmode,
+                    expected: "disable, allow, prefer, require, verify-ca or verify-full",
+                });
+            }
+            let wait = match text("--wait") {
+                None => std::time::Duration::ZERO,
+                Some(v) => duration(&v).ok_or(ArgsError::BadValue {
+                    flag: "--wait",
+                    value: v,
+                    expected: "a duration such as 30s, 5m or 1h",
+                })?,
+            };
+            DbCommand::Init(DbInit {
+                config,
+                admin_url: text("--admin-url"),
+                admin_password_file: values.get("--admin-password-file").map(PathBuf::from),
+                database,
+                user,
+                host: text("--host"),
+                port,
+                sslmode,
+                if_unconfigured: switches.contains("--if-unconfigured"),
+                wait,
+                restart: !switches.contains("--no-restart"),
+            })
+        }
+    };
+    Ok(Parsed::Db(cmd))
+}
+
+/// `30`, `30s`, `5m`, `1h`.
+fn duration(text: &str) -> Option<std::time::Duration> {
+    let at = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, unit) = text.split_at(at);
+    let n: u64 = digits.parse().ok()?;
+    let secs = match unit {
+        "" | "s" => n,
+        "m" => n.checked_mul(60)?,
+        "h" => n.checked_mul(3600)?,
+        _ => return None,
+    };
+    Some(std::time::Duration::from_secs(secs))
+}
+
 /// Refuse the flags that belong to the daemon, or to another command, on a command.
 fn reject_daemon_flags(setup_listen: bool, all: bool) -> Result<(), ArgsError> {
     if setup_listen {
@@ -474,6 +695,19 @@ fn reject_daemon_flags(setup_listen: bool, all: bool) -> Result<(), ArgsError> {
         });
     }
     Ok(())
+}
+
+/// `--flag=value` into its two halves, splitting on the `=` byte so a value that is not
+/// UTF-8 survives; anything else is a flag or word with no inline value.
+fn split_flag(arg: &OsStr) -> (String, Option<OsString>) {
+    let bytes = arg.as_bytes();
+    match bytes.iter().position(|b| *b == b'=') {
+        Some(at) if bytes.starts_with(b"--") => (
+            String::from_utf8_lossy(&bytes[..at]).into_owned(),
+            Some(OsStr::from_bytes(&bytes[at + 1..]).to_os_string()),
+        ),
+        _ => (arg.to_string_lossy().into_owned(), None),
+    }
 }
 
 /// Report a failure that happened before -- or instead of -- the subscriber.
@@ -905,5 +1139,141 @@ mod tests {
         assert!(USAGE.contains("modernweather discover"));
         assert!(USAGE.contains("takes no"));
         assert!(USAGE.contains("mDNS"));
+    }
+    fn parse_db(args: &[&str]) -> Result<DbCommand, ArgsError> {
+        let mut all = vec!["db"];
+        all.extend_from_slice(args);
+        match parse(all.iter().map(OsString::from))? {
+            Parsed::Db(cmd) => Ok(cmd),
+            other => panic!("expected a db command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn db_init_has_working_defaults() {
+        assert_eq!(
+            parse_db(&["init"]),
+            Ok(DbCommand::Init(DbInit {
+                config: PathBuf::from("/var/lib/modernweather/config.db"),
+                admin_url: None,
+                admin_password_file: None,
+                database: "modernweather".into(),
+                user: "modernweather".into(),
+                host: None,
+                port: None,
+                sslmode: "prefer".into(),
+                if_unconfigured: false,
+                wait: std::time::Duration::ZERO,
+                restart: true,
+            }))
+        );
+    }
+
+    #[test]
+    fn db_init_reads_every_flag_in_both_spellings() {
+        let cmd = parse_db(&[
+            "init",
+            "--config=/c.db",
+            "--admin-url",
+            "postgres://postgres@db/postgres",
+            "--admin-password-file",
+            "/s/pg",
+            "--database=weather",
+            "--user",
+            "mw",
+            "--host",
+            "db.lan",
+            "--port=5433",
+            "--sslmode",
+            "require",
+            "--if-unconfigured",
+            "--wait",
+            "5m",
+            "--no-restart",
+        ]);
+        assert_eq!(
+            cmd,
+            Ok(DbCommand::Init(DbInit {
+                config: PathBuf::from("/c.db"),
+                admin_url: Some("postgres://postgres@db/postgres".into()),
+                admin_password_file: Some(PathBuf::from("/s/pg")),
+                database: "weather".into(),
+                user: "mw".into(),
+                host: Some("db.lan".into()),
+                port: Some(5433),
+                sslmode: "require".into(),
+                if_unconfigured: true,
+                wait: std::time::Duration::from_secs(300),
+                restart: false,
+            }))
+        );
+    }
+
+    #[test]
+    fn db_check_takes_a_config_or_a_url() {
+        assert_eq!(
+            parse_db(&["check", "--url", "postgres://h/d"]),
+            Ok(DbCommand::Check(DbCheck {
+                config: PathBuf::from("/var/lib/modernweather/config.db"),
+                url: Some("postgres://h/d".into()),
+            }))
+        );
+    }
+
+    #[test]
+    fn the_hidden_local_provision_takes_only_names() {
+        assert_eq!(
+            parse_db(&["_local-provision", "--database", "a", "--user", "b"]),
+            Ok(DbCommand::LocalProvision { database: "a".into(), user: "b".into() })
+        );
+        assert!(matches!(
+            parse_db(&["_local-provision", "--admin-url", "x"]),
+            Err(ArgsError::NotAnOption { .. })
+        ));
+    }
+
+    #[test]
+    fn a_flag_from_another_db_command_is_refused() {
+        assert_eq!(
+            parse_db(&["check", "--no-restart"]),
+            Err(ArgsError::NotAnOption {
+                flag: "--no-restart".into(),
+                command: "db check".into()
+            })
+        );
+        assert!(matches!(parse_db(&["init", "--url", "x"]), Err(ArgsError::NotAnOption { .. })));
+    }
+
+    #[test]
+    fn bad_db_values_are_refused() {
+        for args in [
+            &["init", "--sslmode", "maybe"][..],
+            &["init", "--port", "0"][..],
+            &["init", "--port", "seventy"][..],
+            &["init", "--wait", "5x"][..],
+            &["init", "--wait", ""][..],
+        ] {
+            assert!(matches!(parse_db(args), Err(ArgsError::BadValue { .. })), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_db_command_is_refused() {
+        assert_eq!(
+            parse_db(&["frob"]),
+            Err(ArgsError::NoSuchCommand { words: "db frob".into() })
+        );
+        assert_eq!(parse_db(&[]), Err(ArgsError::NoSuchCommand { words: "db".into() }));
+    }
+
+    #[test]
+    fn durations_read_seconds_minutes_and_hours() {
+        assert_eq!(duration("0"), Some(std::time::Duration::ZERO));
+        assert_eq!(duration("30"), Some(std::time::Duration::from_secs(30)));
+        assert_eq!(duration("30s"), Some(std::time::Duration::from_secs(30)));
+        assert_eq!(duration("5m"), Some(std::time::Duration::from_secs(300)));
+        assert_eq!(duration("1h"), Some(std::time::Duration::from_secs(3600)));
+        assert_eq!(duration("m"), None);
+        assert_eq!(duration("1d"), None);
     }
 }

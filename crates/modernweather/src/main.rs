@@ -73,6 +73,7 @@ async fn main() -> ExitCode {
         // subscriber exists, which is why their own output goes to the console directly and
         // why a failure here is reported through `args::fatal` rather than through
         // `tracing`: there is nothing to log with.
+        Ok(args::Parsed::Db(_)) => return ExitCode::FAILURE,
         Ok(args::Parsed::Command(command)) => {
             return match recover::run(&command).await {
                 Ok(()) => ExitCode::SUCCESS,
