@@ -201,6 +201,7 @@ impl Vocabulary {
             "ingest" => "readings from other ModernWeather installs".to_string(),
             "rain" => "the rainfall day boundary".to_string(),
             "mgmt" => "the admin screen".to_string(),
+            "aeris" if s == "aeris:alerts:gc" => "clearing expired alerts".to_string(),
             "aeris" => {
                 let d = self.describe(id);
                 let name = d.name.to_lowercase();
@@ -366,13 +367,16 @@ impl Vocabulary {
     /// One account runs several fetches per station plus a sweep, and naming them all
     /// "Forecasts & alerts" put identical rows side by side.
     fn forecast(&self, rest: &str) -> Display {
-        let mut parts = rest.split(':');
-        let (name, station) = match (parts.next(), parts.next(), parts.next()) {
-            (Some("alerts"), Some("gc"), None) => ("Clearing expired alerts", None),
-            (Some("alerts"), station, _) => ("Weather alerts", station),
-            (Some("forecast"), station, Some("24")) => ("Hourly forecast", station),
-            (Some("forecast"), station, Some("240")) => ("10-day forecast", station),
-            (Some("forecast"), station, _) => ("Forecast", station),
+        // Station keys may contain ':', so split the way the ids are built: the kind first,
+        // and for a forecast the span last.
+        let (name, station) = match rest.split_once(':') {
+            Some(("alerts", "gc")) => ("Clearing expired alerts", None),
+            Some(("alerts", station)) => ("Weather alerts", Some(station)),
+            Some(("forecast", tail)) => match tail.rsplit_once(':') {
+                Some((station, "24")) => ("Hourly forecast", Some(station)),
+                Some((station, "240")) => ("10-day forecast", Some(station)),
+                _ => ("Forecast", Some(tail)),
+            },
             _ => ("Forecasts & alerts", None),
         };
         Display {
@@ -824,9 +828,20 @@ mod tests {
         assert_eq!(name("aeris:alerts:gc"), "Clearing expired alerts");
         assert_eq!(name("aeris:forecast:csi:24"), "Hourly forecast (CSI)");
         assert_eq!(name("aeris:forecast:csi:240"), "10-day forecast (CSI)");
+
+        // Station keys may contain ':'.
+        let mut c = cfg();
+        c.stations.push(station("suncrest:roof", "Roof"));
+        let v = Vocabulary::new(&c);
+        let name = |s: &str| v.describe(&id(s)).one_line();
+        assert_eq!(name("aeris:alerts:suncrest:roof"), "Weather alerts (Roof)");
         assert_eq!(
-            v.thing_in_sentence(&id("aeris:forecast:csi:240")),
-            "the 10-day forecast for CSI"
+            name("aeris:forecast:suncrest:roof:24"),
+            "Hourly forecast (Roof)"
+        );
+        assert_eq!(
+            name("aeris:forecast:suncrest:roof:240"),
+            "10-day forecast (Roof)"
         );
     }
 
@@ -884,6 +899,18 @@ mod tests {
         assert_eq!(
             v.thing_in_sentence(&id("almanac:records")),
             capability_as_a_thing(Capability::AlmanacCache)
+        );
+        assert_eq!(
+            v.thing_in_sentence(&id("aeris:forecast:backyard:240")),
+            "the 10-day forecast for Backyard"
+        );
+        assert_eq!(
+            v.thing_in_sentence(&id("aeris:alerts:backyard")),
+            "the weather alerts for Backyard"
+        );
+        assert_eq!(
+            v.thing_in_sentence(&id("aeris:alerts:gc")),
+            "clearing expired alerts"
         );
         // Named by the operator, so it is already correct mid-sentence.
         assert_eq!(
