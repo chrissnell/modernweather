@@ -411,9 +411,10 @@ pub async fn login(
         if lower.contains("logresp") {
             break line;
         }
-        // aprsc's refusal of a malformed login line. It sends no `logresp` after it, so
-        // passing over it as a banner would turn a refusal into an attempt timeout.
-        if lower.starts_with("# invalid login") {
+        // aprsc's refusals: `# Invalid login…`, `# Invalid username format…` and `# Login
+        // by user not allowed`. It sends no `logresp` after one, so passing over it as a
+        // banner would turn a refusal into an attempt timeout.
+        if lower.starts_with("# invalid") || lower.contains("not allowed") {
             return Err(UploadError::LoginRefused {
                 target: target.clone(),
                 response: line,
@@ -692,20 +693,17 @@ mod tests {
         );
         let source = call("N0CALL");
         let passcode = Passcode::for_callsign(&source);
-        login(
-            &mut stream,
-            &source,
-            passcode,
-            "modernweather-1.0",
-            &target(),
-        )
-        .await
-        .expect("logs in");
+        login(&mut stream, &source, passcode, APRS_IS_SOFTWARE, &target())
+            .await
+            .expect("logs in");
         let written = stream.written();
         assert_eq!(written.len(), 1);
         let line = String::from_utf8(written[0].clone()).expect("ASCII");
         assert!(line.starts_with("user N0CALL pass "), "{line}");
-        assert!(line.ends_with(" vers modernweather-1.0\r\n"), "{line}");
+        assert!(
+            line.ends_with(&format!(" vers {APRS_IS_SOFTWARE}\r\n")),
+            "{line}"
+        );
         assert!(
             line.contains(&passcode.expose().to_string()),
             "the login line carries the passcode"
@@ -776,6 +774,29 @@ mod tests {
         assert!(matches!(e, UploadError::LoginRefused { .. }), "{e}");
         assert_eq!(e.class(), Class::Fatal);
         assert!(e.to_string().contains("not separated by a space"), "{e}");
+
+        // The other refusals aprsc 3.0.2 sends, as captured from noam.aprs2.net.
+        for reply in [
+            "# Invalid username format",
+            "# Invalid username format, not allowed",
+            "# Login by user not allowed",
+        ] {
+            let mut refused = Transcript::scripted(
+                [
+                    b"# aprsc 3.0.2-g7b3beb4\r\n".to_vec(),
+                    format!("{reply}\r\n").into_bytes(),
+                ],
+                Vec::<Vec<u8>>::new(),
+            );
+            let e = login(&mut refused, &source, passcode, "mw", &target())
+                .await
+                .expect_err(reply);
+            assert!(
+                matches!(e, UploadError::LoginRefused { .. }),
+                "{reply}: {e}"
+            );
+            assert!(e.to_string().contains(reply), "{e}");
+        }
 
         // Something that is not an APRS-IS server at all.
         let mut wrong =
