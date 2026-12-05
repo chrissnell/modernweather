@@ -37,6 +37,8 @@ pub mod reader;
 /// `StationRegistry` over a published snapshot of `config.stations` -- W2a §4a.6's single
 /// identity-resolution gate.
 pub mod registry;
+/// The weather schema's embedded migrations and the step that applies them (D-8).
+pub mod schema;
 /// `ScheduleStore` over `component_schedule` alone -- the supervisor's own durable state
 /// (**D-41**).
 pub mod schedule;
