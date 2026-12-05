@@ -189,7 +189,7 @@ export const share = {
     }),
     refreshInterval: field({
       label: 'Refresh interval',
-      hint: 'Seconds between fetches. Hourly (3600) is plenty.'
+      hint: 'Seconds between fetches, for both forecasts; at least 3600. Leave empty to refresh the hourly forecast every 15 minutes and the 10-day forecast every 6 hours.'
     })
   } satisfies Record<string, FieldCopy>
 };

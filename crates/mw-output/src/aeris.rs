@@ -5,8 +5,8 @@
 //!                              │                                   │
 //!            ┌─────────────────┴───────────────────┬───────────────┘
 //!            ▼                                     ▼
-//!  aeris:forecast:<station>:240   Every { 6h,  ≥1h }  ─┐
-//!  aeris:forecast:<station>:24    Every { 1h,  ≥1h }  ─┤ ForecastStore H W   → /forecast
+//!  aeris:forecast:<station>:240   Every { 6h,  now }  ─┐
+//!  aeris:forecast:<station>:24    Every { 15m, now }  ─┤ ForecastStore H W   → /forecast
 //!  aeris:alerts:<station>         Every { 15m }       ─┤ AlertStore    H W   → (no endpoint)
 //!  aeris:alerts:gc                Calendar { 03:00 }  ─┘ AlertStore    H W
 //! ```
@@ -59,13 +59,15 @@
 //!   because an upload is a *measurement* that is lost if it is not delivered in its
 //!   window. A forecast is a *cache refresh*: the previous one is still being served, the
 //!   period is the retry (W2a Decision 29), and a retry inside one occurrence would spend
-//!   the API quota to be told the same thing. The quota is also the reason the floor is a
-//!   plan-time constant rather than a limiter — `component-model.md` §1.5's note that "a
-//!   restart loop is a billing event" is about exactly this API.
+//!   the API quota to be told the same thing. The quota is also the reason a configured
+//!   override's floor is a plan-time constant rather than a limiter.
 //! - **`FirstRun::Immediate`, as Go does.** The Go controller fetches both spans before
 //!   starting its ticker. Waiting for the next phase slot left a new install with no
-//!   forecast for up to six hours, which the website shows as a missing forecast. The
-//!   supervisor's restart backoff is what bounds a crash loop's API spend.
+//!   forecast for up to six hours, which the website shows as a missing forecast. The cost
+//!   is that every rebuild fetches: a component that fails its task (a panic, not a failed
+//!   fetch, which waits a full period) is rebuilt after the supervisor's full-jitter
+//!   backoff, capped at 60 s, so a deterministic panic spends about one call per span per
+//!   minute. Go under systemd's restart policy had the same exposure.
 //! - **No `Capability::ConfigStore`**, which §4.3's table declares. Nothing provides it:
 //!   `config:sqlite` has no work item and the configuration rows reach every registrar
 //!   through `main` as a root resource (**D-41**). A **hard** need on an unprovided
@@ -550,9 +552,8 @@ fn forecast_spec(
             deadline: deadline(period),
             // Go fetches before starting its ticker; see the module documentation.
             first: FirstRun::Immediate,
-            // Two spans for one station, and N stations, separated by a reproducible
-            // amount. `Aligned` would put every forecast fetch on the same second, which
-            // against one vendor with one rate budget is the one phase choice to avoid.
+            // Inert under `Immediate`: the clock reads the phase only for `AtPhase`, so
+            // every span and station fetches at start and then a period apart, as in Go.
             phase: Phase::Spread,
             floor,
         },
@@ -716,8 +717,8 @@ fn gc_spec(zone: Option<Zone>) -> Result<ComponentSpec, AerisPlanError> {
 /// One occurrence's deadline: the attempt budget, capped at the period.
 ///
 /// `deadline <= period` is a plan-time check (`PlanError::DeadlineExceedsPeriod`), and the
-/// alerts component's period is fifteen minutes while the forecast's is an hour — so the
-/// `min` is what keeps one constant correct for both. The budget itself is one attempt:
+/// shortest period here is fifteen minutes (alerts, and the hourly forecast's derived
+/// period) — so the `min` is what keeps one constant correct for every component. The budget itself is one attempt:
 /// there is no retry on this path (see the module documentation), so the deadline only has
 /// to cover a connect, a handshake, a request and a bounded read.
 fn deadline(period: Duration) -> Duration {
