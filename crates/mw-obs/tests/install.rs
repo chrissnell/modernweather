@@ -38,6 +38,18 @@ fn install_claims_the_process_globals_once_and_reports_a_second_attempt() {
     log.reset()
         .expect("reset returns to the starting directive");
 
+    // Raising the level at runtime reaches the ring, not just stderr: the Activity page
+    // reads the ring, and a ring filter frozen at the startup level hid every line the
+    // operator had just asked for.
+    log.set("info,mw_station=debug")
+        .expect("a valid directive is adopted");
+    tracing::debug!(target: "mw_station::airgradient", station = "backyard", "admitted a poll");
+    let records = obs.rings().ring(Stream::App).snapshot();
+    assert_eq!(records.len(), 2, "{records:#?}");
+    assert_eq!(records[1].message, "admitted a poll");
+    log.reset()
+        .expect("reset returns to the starting directive");
+
     // The recorder is installed and its own counters are described and zeroed, so a
     // scrape of a daemon that has done nothing is still a payload.
     let payload = obs.metrics().render();

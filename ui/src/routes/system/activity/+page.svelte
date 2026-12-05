@@ -61,11 +61,17 @@
     ...config.stations.map((s) => ({ value: s.key, label: s.name }))
   ]);
 
-  /** §5.5: the target picker lists plain names and maps to a `tracing` target here. */
+  /**
+   * §5.5: the target picker lists plain names and maps to a `tracing` target here.
+   * A station is `station:<key>`: drivers log `station` as an event field, which a
+   * directive cannot select on, so `raise()` records all of `mw_station` and narrows
+   * the view to that station instead.
+   */
+  const STATION_PREFIX = 'station:';
   const targetOptions = $derived([
     { value: '', label: 'Everything' },
     ...config.stations.map((s) => ({
-      value: `mw_station[station="${s.key}"]`,
+      value: `${STATION_PREFIX}${s.key}`,
       label: `${s.name} (${s.kind_display})`
     })),
     { value: 'mw_output', label: 'Uploads to weather services' },
@@ -90,12 +96,17 @@
    * default here and the chip below is what keeps it visible.
    */
   async function raise() {
-    const directive = overrideTarget
-      ? `info,${overrideTarget}=${overrideLevel}`
-      : overrideLevel;
+    const stationKey = overrideTarget.startsWith(STATION_PREFIX)
+      ? overrideTarget.slice(STATION_PREFIX.length)
+      : null;
+    const target = stationKey !== null ? 'mw_station' : overrideTarget;
+    const directive = target ? `info,${target}=${overrideLevel}` : overrideLevel;
     try {
       unwrap(await api.POST('/api/v1/runtime/log-level', { body: { directive } }));
       await refreshLevels();
+      // Recording more is no use if the view still hides it.
+      if (level !== 'trace') level = overrideLevel as ViewFilter['level'];
+      if (stationKey !== null) station = stationKey;
       toast('Recording extra detail.', 'success');
       if (overrideFor !== 'forever') {
         const ms =
