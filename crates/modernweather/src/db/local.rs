@@ -40,12 +40,21 @@ pub async fn provision(
     let mut child = tokio::process::Command::new("runuser")
         .args(["-u", "postgres", "--"])
         .arg(&exe)
-        .args(["db", "_local-provision", "--database", target.database(), "--user", target.login()])
+        .args([
+            "db",
+            "_local-provision",
+            "--database",
+            target.database(),
+            "--user",
+            target.login(),
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .context("`runuser` could not be started; this needs a Linux machine with PostgreSQL installed")?;
+        .context(
+            "`runuser` could not be started; this needs a Linux machine with PostgreSQL installed",
+        )?;
 
     // The password on stdin, never on a command line.
     let mut stdin = child.stdin.take().context("the child's stdin")?;

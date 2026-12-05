@@ -239,7 +239,11 @@ pub(crate) fn preloads_timescale(setting: &str) -> bool {
 
 /// Step 1's verdict: can ModernWeather's database be set up on this server?
 fn assess_server(f: &ServerFacts) -> Result<String, Problem> {
-    let observed = Observed::new(f.pg_major, f.timescale_available.as_deref(), f.toolkit_available);
+    let observed = Observed::new(
+        f.pg_major,
+        f.timescale_available.as_deref(),
+        f.toolkit_available,
+    );
     if let Err(e) = version::check(&observed) {
         return Err(match e {
             VersionError::TimescaleAbsent { .. } => Problem::new(
@@ -299,7 +303,13 @@ pub(crate) fn describe(e: &sqlx::Error, who: Who, doing: &str) -> Problem {
     let db = e.as_database_error();
     let code = db.and_then(|d| d.code()).map(|c| c.into_owned());
     let message = db.map_or_else(|| e.to_string(), |d| d.message().to_string());
-    problem_for(code.as_deref(), &message, version::transport_failure(e), who, doing)
+    problem_for(
+        code.as_deref(),
+        &message,
+        version::transport_failure(e),
+        who,
+        doing,
+    )
 }
 
 fn problem_for(
@@ -405,9 +415,12 @@ async fn run_steps(
     let mut conn = connect(admin)
         .await
         .map_err(|e| (Step::CheckServer, describe(&e, Who::Admin, "connect")))?;
-    let facts = server_facts(&mut conn)
-        .await
-        .map_err(|e| (Step::CheckServer, describe(&e, Who::Admin, "read the server's version")))?;
+    let facts = server_facts(&mut conn).await.map_err(|e| {
+        (
+            Step::CheckServer,
+            describe(&e, Who::Admin, "read the server's version"),
+        )
+    })?;
     let detail = assess_server(&facts).map_err(|p| (Step::CheckServer, p))?;
     passed(report, Step::CheckServer, detail);
     let hba_file: Option<String> = sqlx::query_scalar("SELECT current_setting('hba_file')")
@@ -453,11 +466,19 @@ async fn create_login(conn: &mut PgConnection, t: &Target) -> Result<String, Pro
             .map_err(|e| describe(&e, Who::Admin, "look up logins"))?;
     if superuser == Some(true) {
         return Err(Problem::new(
-            format!("'{}' is a superuser. ModernWeather's login must not be one.", t.login),
+            format!(
+                "'{}' is a superuser. ModernWeather's login must not be one.",
+                t.login
+            ),
             "Choose another name with --user.",
         ));
     }
-    exec(conn, "SET password_encryption = 'scram-sha-256'", "set the password encryption").await?;
+    exec(
+        conn,
+        "SET password_encryption = 'scram-sha-256'",
+        "set the password encryption",
+    )
+    .await?;
     let pw = t.password.expose_secret();
     let (sql, detail) = match superuser {
         None => (
@@ -466,7 +487,10 @@ async fn create_login(conn: &mut PgConnection, t: &Target) -> Result<String, Pro
         ),
         Some(_) => (
             format!("ALTER ROLE \"{}\" WITH LOGIN PASSWORD '{pw}'", t.login),
-            format!("Login '{}' already existed; its password was changed", t.login),
+            format!(
+                "Login '{}' already existed; its password was changed",
+                t.login
+            ),
         ),
     };
     exec(conn, &sql, "create the login").await?;
@@ -556,7 +580,12 @@ async fn enable_extensions(
     toolkit_available: bool,
 ) -> Result<String, Problem> {
     let mut conn = on_database(admin, &t.database).await?;
-    exec(&mut conn, "CREATE EXTENSION IF NOT EXISTS timescaledb", "enable TimescaleDB").await?;
+    exec(
+        &mut conn,
+        "CREATE EXTENSION IF NOT EXISTS timescaledb",
+        "enable TimescaleDB",
+    )
+    .await?;
     let detail = if toolkit_available {
         exec(
             &mut conn,
@@ -662,8 +691,14 @@ mod tests {
     fn a_password_must_be_long_and_alphanumeric() {
         let short = SecretString::from("abc123".to_string());
         let quote = SecretString::from("abcdefghABCDEFGH'2345678".to_string());
-        assert_eq!(Target::new("a", "b", short).err(), Some(NameError::Password));
-        assert_eq!(Target::new("a", "b", quote).err(), Some(NameError::Password));
+        assert_eq!(
+            Target::new("a", "b", short).err(),
+            Some(NameError::Password)
+        );
+        assert_eq!(
+            Target::new("a", "b", quote).err(),
+            Some(NameError::Password)
+        );
     }
 
     #[test]
@@ -682,9 +717,18 @@ mod tests {
     #[test]
     fn the_hba_line_fits_a_local_or_a_remote_server() {
         let t = Target::new("weather", "mw", pw()).expect("valid");
-        assert_eq!(hba_line(&t, "127.0.0.1"), "host  weather  mw  127.0.0.1/32  scram-sha-256");
-        assert_eq!(hba_line(&t, "localhost"), "host  weather  mw  127.0.0.1/32  scram-sha-256");
-        assert_eq!(hba_line(&t, "192.168.1.20"), "host  weather  mw  samenet  scram-sha-256");
+        assert_eq!(
+            hba_line(&t, "127.0.0.1"),
+            "host  weather  mw  127.0.0.1/32  scram-sha-256"
+        );
+        assert_eq!(
+            hba_line(&t, "localhost"),
+            "host  weather  mw  127.0.0.1/32  scram-sha-256"
+        );
+        assert_eq!(
+            hba_line(&t, "192.168.1.20"),
+            "host  weather  mw  samenet  scram-sha-256"
+        );
     }
 
     #[test]
@@ -728,7 +772,10 @@ mod tests {
 
     #[test]
     fn a_server_without_timescaledb_is_stopped_with_an_install_fix() {
-        let f = ServerFacts { timescale_available: None, ..healthy() };
+        let f = ServerFacts {
+            timescale_available: None,
+            ..healthy()
+        };
         let p = assess_server(&f).expect_err("refused");
         assert_eq!(p.detail, "TimescaleDB is not installed on this server.");
         assert!(p.fix.is_some_and(|f| f.contains("Timescale's repository")));
@@ -736,15 +783,24 @@ mod tests {
 
     #[test]
     fn an_old_postgres_or_timescaledb_is_stopped() {
-        let old_pg = ServerFacts { pg_major: 16, ..healthy() };
+        let old_pg = ServerFacts {
+            pg_major: 16,
+            ..healthy()
+        };
         assert!(assess_server(&old_pg).is_err());
-        let old_ts = ServerFacts { timescale_available: Some("2.19.3".into()), ..healthy() };
+        let old_ts = ServerFacts {
+            timescale_available: Some("2.19.3".into()),
+            ..healthy()
+        };
         assert!(assess_server(&old_ts).is_err());
     }
 
     #[test]
     fn timescaledb_that_is_not_preloaded_is_stopped_with_the_tune_fix() {
-        let f = ServerFacts { preloaded: Some(false), ..healthy() };
+        let f = ServerFacts {
+            preloaded: Some(false),
+            ..healthy()
+        };
         assert_eq!(
             assess_server(&f),
             Err(Problem::new(
@@ -757,14 +813,20 @@ mod tests {
 
     #[test]
     fn an_admin_login_that_cannot_read_settings_is_stopped() {
-        let f = ServerFacts { preloaded: None, ..healthy() };
+        let f = ServerFacts {
+            preloaded: None,
+            ..healthy()
+        };
         let p = assess_server(&f).expect_err("refused");
         assert!(p.fix.is_some_and(|f| f.contains("superuser")));
     }
 
     #[test]
     fn the_apache_only_edition_is_stopped() {
-        let f = ServerFacts { license: Some("apache".into()), ..healthy() };
+        let f = ServerFacts {
+            license: Some("apache".into()),
+            ..healthy()
+        };
         let p = assess_server(&f).expect_err("refused");
         assert!(p.detail.contains("Apache"), "{}", p.detail);
     }
@@ -780,35 +842,75 @@ mod tests {
 
     #[test]
     fn a_wrong_admin_password_points_at_the_password_file() {
-        let p = problem_for(Some("28P01"), "password authentication failed", false, Who::Admin, "connect");
-        assert_eq!(p.detail, "The password for the admin login was not accepted.");
+        let p = problem_for(
+            Some("28P01"),
+            "password authentication failed",
+            false,
+            Who::Admin,
+            "connect",
+        );
+        assert_eq!(
+            p.detail,
+            "The password for the admin login was not accepted."
+        );
         assert!(p.fix.is_some_and(|f| f.contains("--admin-password-file")));
     }
 
     #[test]
     fn a_wrong_app_password_says_to_run_init_again() {
-        let p = problem_for(Some("28P01"), "password authentication failed", false, Who::App, "connect");
+        let p = problem_for(
+            Some("28P01"),
+            "password authentication failed",
+            false,
+            Who::App,
+            "connect",
+        );
         assert!(p.fix.is_some_and(|f| f.contains("db init")));
     }
 
     #[test]
     fn a_missing_privilege_asks_for_a_superuser() {
-        let p = problem_for(Some("42501"), "permission denied to create role", false, Who::Admin, "create the login");
+        let p = problem_for(
+            Some("42501"),
+            "permission denied to create role",
+            false,
+            Who::Admin,
+            "create the login",
+        );
         assert!(p.detail.contains("create the login"), "{}", p.detail);
         assert!(p.fix.is_some_and(|f| f.contains("superuser")));
     }
 
     #[test]
     fn an_unreachable_server_gets_the_network_fix() {
-        let e = sqlx::Error::Io(std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused"));
+        let e = sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "refused",
+        ));
         let p = describe(&e, Who::Admin, "connect");
-        assert!(p.detail.starts_with("Could not reach the database server"), "{}", p.detail);
+        assert!(
+            p.detail.starts_with("Could not reach the database server"),
+            "{}",
+            p.detail
+        );
         assert!(p.fix.is_some_and(|f| f.contains("listen_addresses")));
     }
 
     #[test]
     fn anything_else_is_reported_with_the_servers_words_and_no_fix() {
-        let p = problem_for(Some("XX000"), "internal error", false, Who::Admin, "create the database");
-        assert_eq!(p, Problem { detail: "Could not create the database: internal error".into(), fix: None });
+        let p = problem_for(
+            Some("XX000"),
+            "internal error",
+            false,
+            Who::Admin,
+            "create the database",
+        );
+        assert_eq!(
+            p,
+            Problem {
+                detail: "Could not create the database: internal error".into(),
+                fix: None
+            }
+        );
     }
 }

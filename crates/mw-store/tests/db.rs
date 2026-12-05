@@ -3226,7 +3226,11 @@ async fn provisioning_sets_up_a_database_its_own_login_can_migrate() {
     schema::migrate(&app)
         .await
         .expect("the database's owner can run every weather migration");
-    touched(&app, "provisioning_sets_up_a_database_its_own_login_can_migrate").await;
+    touched(
+        &app,
+        "provisioning_sets_up_a_database_its_own_login_can_migrate",
+    )
+    .await;
     app.close().await;
     forget(name).await;
 }
@@ -3241,7 +3245,9 @@ async fn provisioning_again_changes_the_password_and_keeps_the_schema() {
     let (first, reports) = provision_into(&target(name)).await;
     let old = first.unwrap_or_else(|e| panic!("{e}: {reports:#?}"));
     let app = pool_for(&old).await;
-    schema::migrate(&app).await.expect("the first run's login migrates");
+    schema::migrate(&app)
+        .await
+        .expect("the first run's login migrates");
     app.close().await;
 
     let (second, reports) = provision_into(&target(name)).await;
@@ -3257,12 +3263,18 @@ async fn provisioning_again_changes_the_password_and_keeps_the_schema() {
     assert!(detail(Step::CreateLogin).contains("already existed"));
     assert!(detail(Step::CreateDatabase).contains("already existed"));
     assert!(
-        sqlx::PgConnection::connect(old.expose_secret()).await.is_err(),
+        sqlx::PgConnection::connect(old.expose_secret())
+            .await
+            .is_err(),
         "the old password must stop working"
     );
     let app = pool_for(&new).await;
     assert_eq!(state(&app).await, SchemaState::Current);
-    touched(&app, "provisioning_again_changes_the_password_and_keeps_the_schema").await;
+    touched(
+        &app,
+        "provisioning_again_changes_the_password_and_keeps_the_schema",
+    )
+    .await;
     app.close().await;
     forget(name).await;
 }
@@ -3292,7 +3304,11 @@ async fn an_empty_database_owned_by_another_login_is_handed_over() {
     assert_eq!(owner, name);
     admin_pool.close().await;
     let shared = prepare(&[]).await;
-    touched(&shared, "an_empty_database_owned_by_another_login_is_handed_over").await;
+    touched(
+        &shared,
+        "an_empty_database_owned_by_another_login_is_handed_over",
+    )
+    .await;
     forget(name).await;
 }
 
@@ -3316,7 +3332,11 @@ async fn a_non_empty_database_owned_by_another_login_is_refused() {
 
     let (result, reports) = provision_into(&target(name)).await;
 
-    assert_eq!(result.err(), Some(Stopped(Step::CreateDatabase)), "{reports:#?}");
+    assert_eq!(
+        result.err(),
+        Some(Stopped(Step::CreateDatabase)),
+        "{reports:#?}"
+    );
     let last = reports.last().expect("a report");
     assert!(!last.ok);
     let admin_login = admin().get_username().to_string();
@@ -3332,7 +3352,11 @@ async fn a_non_empty_database_owned_by_another_login_is_refused() {
     assert_eq!(owner, admin_login);
     admin_pool.close().await;
     let shared = prepare(&[]).await;
-    touched(&shared, "a_non_empty_database_owned_by_another_login_is_refused").await;
+    touched(
+        &shared,
+        "a_non_empty_database_owned_by_another_login_is_refused",
+    )
+    .await;
     forget(name).await;
 }
 
@@ -3350,7 +3374,11 @@ async fn a_superuser_is_never_made_the_weather_login() {
 
     let (result, reports) = provision_into(&target(name)).await;
 
-    assert_eq!(result.err(), Some(Stopped(Step::CreateLogin)), "{reports:#?}");
+    assert_eq!(
+        result.err(),
+        Some(Stopped(Step::CreateLogin)),
+        "{reports:#?}"
+    );
     let no_password: bool =
         sqlx::query_scalar("SELECT rolpassword IS NULL FROM pg_authid WHERE rolname = $1")
             .bind(name)
@@ -3358,12 +3386,11 @@ async fn a_superuser_is_never_made_the_weather_login() {
             .await
             .expect("pg_authid is readable by a superuser");
     assert!(no_password, "the superuser's password must be untouched");
-    let databases: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM pg_database WHERE datname = $1")
-            .bind(name)
-            .fetch_one(&admin_pool)
-            .await
-            .expect("pg_database is readable");
+    let databases: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_database WHERE datname = $1")
+        .bind(name)
+        .fetch_one(&admin_pool)
+        .await
+        .expect("pg_database is readable");
     assert_eq!(databases, 0);
     admin_pool.close().await;
     let shared = prepare(&[]).await;
@@ -3393,11 +3420,18 @@ async fn db_check_passes_a_set_up_database_and_fails_one_with_unmanaged_tables()
 
     let checks = db_check::run(&options).await;
 
-    assert!(checks.iter().all(|c| c.status != Status::Fail), "{checks:#?}");
+    assert!(
+        checks.iter().all(|c| c.status != Status::Fail),
+        "{checks:#?}"
+    );
     assert_eq!(status(&checks, db_check::OWNER), Status::Pass);
     assert_eq!(status(&checks, db_check::LOADED), Status::Pass);
     assert_eq!(status(&checks, db_check::TABLES), Status::Pass);
-    touched(&app, "db_check_passes_a_set_up_database_and_fails_one_with_unmanaged_tables").await;
+    touched(
+        &app,
+        "db_check_passes_a_set_up_database_and_fails_one_with_unmanaged_tables",
+    )
+    .await;
     app.close().await;
     forget(name).await;
 
@@ -3408,6 +3442,10 @@ async fn db_check_passes_a_set_up_database_and_fails_one_with_unmanaged_tables()
         .await
         .expect("a hand-made table can be created");
     let checks = db_check::run(&admin().database(unmanaged)).await;
-    assert_eq!(status(&checks, db_check::TABLES), Status::Fail, "{checks:#?}");
+    assert_eq!(
+        status(&checks, db_check::TABLES),
+        Status::Fail,
+        "{checks:#?}"
+    );
     drop_scratch(pool, unmanaged).await;
 }

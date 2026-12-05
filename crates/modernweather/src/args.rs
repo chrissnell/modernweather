@@ -115,7 +115,10 @@ pub enum DbCommand {
     Init(DbInit),
     Check(DbCheck),
     /// Hidden: the half of `db init` that runs as the `postgres` OS user (§4.4).
-    LocalProvision { database: String, user: String },
+    LocalProvision {
+        database: String,
+        user: String,
+    },
 }
 
 /// `db init`.
@@ -241,10 +244,7 @@ pub enum ArgsError {
     },
     /// A flag that `db <command>` does not take.
     #[error("{flag} is not an option of `{command}`")]
-    NotAnOption {
-        flag: String,
-        command: String,
-    },
+    NotAnOption { flag: String, command: String },
     /// A value that is not one the flag accepts.
     #[error("`{value}` is not a valid {flag}; expected {expected}")]
     BadValue {
@@ -549,7 +549,14 @@ const DB_VALUED: &[&str] = &[
     "--url",
 ];
 const DB_SWITCHES: &[&str] = &["--if-unconfigured", "--no-restart"];
-const SSLMODES: &[&str] = &["disable", "allow", "prefer", "require", "verify-ca", "verify-full"];
+const SSLMODES: &[&str] = &[
+    "disable",
+    "allow",
+    "prefer",
+    "require",
+    "verify-ca",
+    "verify-full",
+];
 
 fn parse_db<I: Iterator<Item = OsString>>(mut args: I) -> Result<Parsed, ArgsError> {
     let sub = args
@@ -668,7 +675,9 @@ fn parse_db<I: Iterator<Item = OsString>>(mut args: I) -> Result<Parsed, ArgsErr
 
 /// `30`, `30s`, `5m`, `1h`.
 fn duration(text: &str) -> Option<std::time::Duration> {
-    let at = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let at = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
     let (digits, unit) = text.split_at(at);
     let n: u64 = digits.parse().ok()?;
     let secs = match unit {
@@ -1224,7 +1233,10 @@ mod tests {
     fn the_hidden_local_provision_takes_only_names() {
         assert_eq!(
             parse_db(&["_local-provision", "--database", "a", "--user", "b"]),
-            Ok(DbCommand::LocalProvision { database: "a".into(), user: "b".into() })
+            Ok(DbCommand::LocalProvision {
+                database: "a".into(),
+                user: "b".into()
+            })
         );
         assert!(matches!(
             parse_db(&["_local-provision", "--admin-url", "x"]),
@@ -1241,7 +1253,10 @@ mod tests {
                 command: "db check".into()
             })
         );
-        assert!(matches!(parse_db(&["init", "--url", "x"]), Err(ArgsError::NotAnOption { .. })));
+        assert!(matches!(
+            parse_db(&["init", "--url", "x"]),
+            Err(ArgsError::NotAnOption { .. })
+        ));
     }
 
     #[test]
@@ -1253,7 +1268,10 @@ mod tests {
             &["init", "--wait", "5x"][..],
             &["init", "--wait", ""][..],
         ] {
-            assert!(matches!(parse_db(args), Err(ArgsError::BadValue { .. })), "{args:?}");
+            assert!(
+                matches!(parse_db(args), Err(ArgsError::BadValue { .. })),
+                "{args:?}"
+            );
         }
     }
 
@@ -1261,9 +1279,14 @@ mod tests {
     fn an_unknown_db_command_is_refused() {
         assert_eq!(
             parse_db(&["frob"]),
-            Err(ArgsError::NoSuchCommand { words: "db frob".into() })
+            Err(ArgsError::NoSuchCommand {
+                words: "db frob".into()
+            })
         );
-        assert_eq!(parse_db(&[]), Err(ArgsError::NoSuchCommand { words: "db".into() }));
+        assert_eq!(
+            parse_db(&[]),
+            Err(ArgsError::NoSuchCommand { words: "db".into() })
+        );
     }
 
     #[test]

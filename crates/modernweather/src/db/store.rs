@@ -106,7 +106,9 @@ mod tests {
         let first = SecretString::from("postgres://mw:a@db:5432/modernweather".to_string());
         let second = SecretString::from("postgres://mw:b@db:5432/modernweather".to_string());
 
-        save_url(&path, &first).await.expect("saves into a new config.db");
+        save_url(&path, &first)
+            .await
+            .expect("saves into a new config.db");
         save_url(&path, &second).await.expect("saves again");
 
         let read = configured_url(&path).await.expect("reads").expect("a row");

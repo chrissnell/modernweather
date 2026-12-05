@@ -35,15 +35,30 @@ pub struct Check {
 
 impl Check {
     fn pass(name: &'static str, detail: impl Into<String>) -> Self {
-        Check { name, status: Status::Pass, detail: detail.into(), fix: None }
+        Check {
+            name,
+            status: Status::Pass,
+            detail: detail.into(),
+            fix: None,
+        }
     }
 
     fn warn(name: &'static str, detail: impl Into<String>, fix: Option<String>) -> Self {
-        Check { name, status: Status::Warn, detail: detail.into(), fix }
+        Check {
+            name,
+            status: Status::Warn,
+            detail: detail.into(),
+            fix,
+        }
     }
 
     fn fail(name: &'static str, detail: impl Into<String>, fix: Option<String>) -> Self {
-        Check { name, status: Status::Fail, detail: detail.into(), fix }
+        Check {
+            name,
+            status: Status::Fail,
+            detail: detail.into(),
+            fix,
+        }
     }
 }
 
@@ -99,7 +114,11 @@ fn postgres(f: &ServerFacts) -> Check {
     } else {
         Check::fail(
             POSTGRES,
-            format!("{} is older than {}", f.server_version, version::REQUIRED_PG_MAJOR),
+            format!(
+                "{} is older than {}",
+                f.server_version,
+                version::REQUIRED_PG_MAJOR
+            ),
             Some("ModernWeather needs PostgreSQL 17 or newer.".into()),
         )
     }
@@ -149,7 +168,9 @@ fn loaded(f: &ServerFacts) -> Check {
         Some(false) => Check::fail(
             LOADED,
             "TimescaleDB is installed but not loaded when the server starts.",
-            Some("Run `sudo timescaledb-tune` on the database server and restart PostgreSQL.".into()),
+            Some(
+                "Run `sudo timescaledb-tune` on the database server and restart PostgreSQL.".into(),
+            ),
         ),
         None => Check::warn(
             LOADED,
@@ -190,7 +211,10 @@ fn owner(f: &ServerFacts) -> Check {
     } else {
         Check::fail(
             OWNER,
-            format!("'{}' belongs to '{}', not to '{}'.", f.database, f.owner, f.login),
+            format!(
+                "'{}' belongs to '{}', not to '{}'.",
+                f.database, f.owner, f.login
+            ),
             Some(format!(
                 "ModernWeather's login must own its database to create the weather tables. As \
                  a superuser, run: ALTER DATABASE \"{}\" OWNER TO \"{}\";",
@@ -209,11 +233,15 @@ fn weather_tables(tables: &Result<SchemaState, SchemaError>) -> Check {
     match tables {
         Ok(SchemaState::Current) => Check::pass(
             TABLES,
-            format!("Up to date ({} updates applied)", schema::WEATHER_MIGRATOR.iter().count()),
+            format!(
+                "Up to date ({} updates applied)",
+                schema::WEATHER_MIGRATOR.iter().count()
+            ),
         ),
-        Ok(SchemaState::Empty) => {
-            Check::pass(TABLES, "Empty. ModernWeather creates the tables when it starts.")
-        }
+        Ok(SchemaState::Empty) => Check::pass(
+            TABLES,
+            "Empty. ModernWeather creates the tables when it starts.",
+        ),
         Ok(SchemaState::Pending(pending)) => Check::pass(
             TABLES,
             format!(
@@ -228,12 +256,18 @@ fn weather_tables(tables: &Result<SchemaState, SchemaError>) -> Check {
         ),
         Ok(SchemaState::Modified(version)) => Check::fail(
             TABLES,
-            SchemaError::Modified { file: schema::file_name(*version) }.to_string(),
+            SchemaError::Modified {
+                file: schema::file_name(*version),
+            }
+            .to_string(),
             restore,
         ),
         Ok(SchemaState::Dirty(version)) => Check::fail(
             TABLES,
-            SchemaError::Dirty { file: schema::file_name(*version) }.to_string(),
+            SchemaError::Dirty {
+                file: schema::file_name(*version),
+            }
+            .to_string(),
             restore,
         ),
         Ok(SchemaState::Unmanaged) => Check::fail(
@@ -282,47 +316,95 @@ mod tests {
     fn a_healthy_database_passes_every_check() {
         let checks = assess(&healthy(), &Ok(SchemaState::Current));
         assert_eq!(checks.len(), 6);
-        assert!(checks.iter().all(|c| c.status == Status::Pass), "{checks:#?}");
+        assert!(
+            checks.iter().all(|c| c.status == Status::Pass),
+            "{checks:#?}"
+        );
     }
 
     #[test]
     fn an_old_postgres_fails() {
-        let f = ServerFacts { pg_major: 16, ..healthy() };
-        assert_eq!(status(&assess(&f, &Ok(SchemaState::Current)), POSTGRES), Status::Fail);
+        let f = ServerFacts {
+            pg_major: 16,
+            ..healthy()
+        };
+        assert_eq!(
+            status(&assess(&f, &Ok(SchemaState::Current)), POSTGRES),
+            Status::Fail
+        );
     }
 
     #[test]
     fn timescaledb_missing_old_or_apache_only_fails() {
         for f in [
-            ServerFacts { timescale_installed: None, ..healthy() },
-            ServerFacts { timescale_installed: Some("2.19.3".into()), ..healthy() },
-            ServerFacts { license: Some("apache".into()), ..healthy() },
+            ServerFacts {
+                timescale_installed: None,
+                ..healthy()
+            },
+            ServerFacts {
+                timescale_installed: Some("2.19.3".into()),
+                ..healthy()
+            },
+            ServerFacts {
+                license: Some("apache".into()),
+                ..healthy()
+            },
         ] {
-            assert_eq!(status(&assess(&f, &Ok(SchemaState::Current)), TIMESCALE), Status::Fail);
+            assert_eq!(
+                status(&assess(&f, &Ok(SchemaState::Current)), TIMESCALE),
+                Status::Fail
+            );
         }
     }
 
     #[test]
     fn a_missing_extension_names_both_fixes() {
-        let f = ServerFacts { timescale_installed: None, ..healthy() };
+        let f = ServerFacts {
+            timescale_installed: None,
+            ..healthy()
+        };
         let checks = assess(&f, &Ok(SchemaState::Current));
-        let fix = checks.iter().find(|c| c.name == TIMESCALE).and_then(|c| c.fix.clone());
+        let fix = checks
+            .iter()
+            .find(|c| c.name == TIMESCALE)
+            .and_then(|c| c.fix.clone());
         let fix = fix.expect("a fix");
-        assert!(fix.contains("modernweather db init") && fix.contains("CREATE EXTENSION"), "{fix}");
+        assert!(
+            fix.contains("modernweather db init") && fix.contains("CREATE EXTENSION"),
+            "{fix}"
+        );
     }
 
     #[test]
     fn not_preloaded_fails_and_unknown_only_warns() {
-        let off = ServerFacts { preloaded: Some(false), ..healthy() };
-        assert_eq!(status(&assess(&off, &Ok(SchemaState::Current)), LOADED), Status::Fail);
-        let hidden = ServerFacts { preloaded: None, ..healthy() };
-        assert_eq!(status(&assess(&hidden, &Ok(SchemaState::Current)), LOADED), Status::Warn);
+        let off = ServerFacts {
+            preloaded: Some(false),
+            ..healthy()
+        };
+        assert_eq!(
+            status(&assess(&off, &Ok(SchemaState::Current)), LOADED),
+            Status::Fail
+        );
+        let hidden = ServerFacts {
+            preloaded: None,
+            ..healthy()
+        };
+        assert_eq!(
+            status(&assess(&hidden, &Ok(SchemaState::Current)), LOADED),
+            Status::Warn
+        );
     }
 
     #[test]
     fn a_missing_toolkit_is_reported_but_is_not_a_failure() {
-        let f = ServerFacts { toolkit_installed: false, ..healthy() };
-        assert_eq!(status(&assess(&f, &Ok(SchemaState::Current)), TOOLKIT), Status::Warn);
+        let f = ServerFacts {
+            toolkit_installed: false,
+            ..healthy()
+        };
+        assert_eq!(
+            status(&assess(&f, &Ok(SchemaState::Current)), TOOLKIT),
+            Status::Warn
+        );
     }
 
     #[test]
@@ -333,15 +415,32 @@ mod tests {
             owner: "postgres2".into(),
             ..healthy()
         };
-        assert_eq!(status(&assess(&superuser, &Ok(SchemaState::Current)), OWNER), Status::Warn);
-        let other = ServerFacts { owner: "someone".into(), ..healthy() };
-        assert_eq!(status(&assess(&other, &Ok(SchemaState::Current)), OWNER), Status::Fail);
+        assert_eq!(
+            status(&assess(&superuser, &Ok(SchemaState::Current)), OWNER),
+            Status::Warn
+        );
+        let other = ServerFacts {
+            owner: "someone".into(),
+            ..healthy()
+        };
+        assert_eq!(
+            status(&assess(&other, &Ok(SchemaState::Current)), OWNER),
+            Status::Fail
+        );
     }
 
     #[test]
     fn the_schema_states_that_the_daemon_handles_pass_and_the_refusals_fail() {
-        for ok in [SchemaState::Current, SchemaState::Empty, SchemaState::Pending(vec![1])] {
-            assert_eq!(status(&assess(&healthy(), &Ok(ok.clone())), TABLES), Status::Pass, "{ok:?}");
+        for ok in [
+            SchemaState::Current,
+            SchemaState::Empty,
+            SchemaState::Pending(vec![1]),
+        ] {
+            assert_eq!(
+                status(&assess(&healthy(), &Ok(ok.clone())), TABLES),
+                Status::Pass,
+                "{ok:?}"
+            );
         }
         for bad in [
             SchemaState::Newer(1),
@@ -349,9 +448,16 @@ mod tests {
             SchemaState::Dirty(1),
             SchemaState::Unmanaged,
         ] {
-            assert_eq!(status(&assess(&healthy(), &Ok(bad.clone())), TABLES), Status::Fail, "{bad:?}");
+            assert_eq!(
+                status(&assess(&healthy(), &Ok(bad.clone())), TABLES),
+                Status::Fail,
+                "{bad:?}"
+            );
         }
         let unreadable = Err(SchemaError::Database(sqlx::Error::RowNotFound));
-        assert_eq!(status(&assess(&healthy(), &unreadable), TABLES), Status::Fail);
+        assert_eq!(
+            status(&assess(&healthy(), &unreadable), TABLES),
+            Status::Fail
+        );
     }
 }

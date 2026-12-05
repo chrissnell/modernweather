@@ -34,7 +34,10 @@ pub async fn run(cmd: &DbCheck) -> anyhow::Result<bool> {
 /// Run every check against `url` and print them. `Ok(false)` when any failed.
 pub async fn show(url: &SecretString) -> anyhow::Result<bool> {
     let options: PgConnectOptions = url.expose_secret().parse().with_context(|| {
-        format!("{} is not a PostgreSQL URL", version::redact(url.expose_secret()))
+        format!(
+            "{} is not a PostgreSQL URL",
+            version::redact(url.expose_secret())
+        )
     })?;
     say(format!("Checking {}", version::redact(url.expose_secret())));
     let checks = db_check::run(&options).await;
@@ -80,7 +83,12 @@ mod tests {
 
     #[test]
     fn a_passing_check_is_one_line() {
-        let c = Check { name: db_check::POSTGRES, status: Status::Pass, detail: "17.6".into(), fix: None };
+        let c = Check {
+            name: db_check::POSTGRES,
+            status: Status::Pass,
+            detail: "17.6".into(),
+            fix: None,
+        };
         assert_eq!(render(&c), ["✅ PostgreSQL: 17.6"]);
     }
 }

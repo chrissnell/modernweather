@@ -31,7 +31,10 @@ pub async fn run(cmd: &DbInit) -> anyhow::Result<bool> {
         Some(url) => {
             let admin = admin_options(url, cmd.admin_password_file.as_deref())?;
             wait_for(&admin, cmd.wait).await;
-            let host = cmd.host.clone().unwrap_or_else(|| admin.get_host().to_string());
+            let host = cmd
+                .host
+                .clone()
+                .unwrap_or_else(|| admin.get_host().to_string());
             let port = cmd.port.unwrap_or(admin.get_port());
             match provision::prepare(&admin, &target, &mut report).await {
                 Ok(prepared) => (prepared, host, port),
