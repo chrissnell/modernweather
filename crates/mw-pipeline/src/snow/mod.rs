@@ -769,12 +769,13 @@ impl Depth {
                         station: gauge.key.clone(),
                         metric: MetricKey::SnowDepth,
                         level: BucketLevel::FiveMinute,
-                        since: midnight,
+                        since: with_context(midnight, BucketLevel::FiveMinute),
                         until: None,
-                        limit: buckets_in(Duration::from_secs(25 * 3600), BucketLevel::FiveMinute),
+                        limit: buckets_in(Duration::from_secs(25 * 3600), BucketLevel::FiveMinute)
+                            + CONTEXT_BUCKETS,
                     })
                     .await?;
-                accumulated(&series)
+                accumulated(&series, midnight)
             }
             // Unreachable: `register` refuses a gauge with no zone. Answered rather than
             // asserted, because a component body may not panic over a configuration value.
@@ -795,12 +796,12 @@ impl Depth {
                 station: gauge.key.clone(),
                 metric: MetricKey::SnowDepth,
                 level: BucketLevel::Hour,
-                since: now - STORM_WINDOW,
+                since: with_context(now - STORM_WINDOW, BucketLevel::Hour),
                 until: None,
-                limit: buckets_in(STORM_WINDOW, BucketLevel::Hour),
+                limit: buckets_in(STORM_WINDOW, BucketLevel::Hour) + CONTEXT_BUCKETS,
             })
             .await?;
-        let storm = accumulated(&storm_series);
+        let storm = accumulated(&storm_series, now - STORM_WINDOW);
 
         Ok(SnowPatch {
             depth,
@@ -864,30 +865,52 @@ fn rate(minutes: &[MeanBucket], now: DateTime<Utc>) -> Option<f32> {
 ///
 /// # The predicate is "did the gauge report", **not** "did the filter keep anything"
 ///
-/// `threshold::depths_from` drops a bucket for two unrelated reasons — no reading in it, and
-/// a depth within 2 mm of bare ground (bare ground, which migration 011 excludes so that a
-/// zero depth cannot re-base the walk). Treating an empty *filtered* series as "unknown"
-/// conflates them, and the conflation is not harmless on `snowtoday`: that window **resets
-/// at local midnight**, so a gauge that is reporting bare ground all day never produces a
-/// kept depth, never writes a column, and `/snow` serves yesterday's `snowtoday` — 2.0
-/// inches on a clear Wednesday, and on every day after it until the next snowfall. The other
+/// `threshold::depths_from` drops a bucket for unrelated reasons — no reading in it, a
+/// dropout under snow, and a calibration fault. Treating an empty *filtered* series as
+/// "unknown" conflates them, and the conflation is not harmless on `snowtoday`: that window
+/// **resets at local midnight**, so a gauge that reports nothing the filter keeps all day
+/// (a mis-calibrated one, or, before bare ground read as zero, a clear one) never writes a
+/// column, and `/snow` serves yesterday's `snowtoday` — 2.0 inches on a clear Wednesday,
+/// and on every day after it until the next snowfall. The other
 /// totals slide continuously and reach `Some(0.0)` before their window empties, which is why
 /// this only ever showed up here.
 ///
 /// So the emptiness that means "unknown" is counted on the **unfiltered** series, and bare
 /// ground is a known zero. Go answers `0.0` for both, which is the other half of the same
 /// trade: its gauge that goes offline at noon reports no snow today by one o'clock.
-fn accumulated(series: &[MeanBucket]) -> Option<f32> {
-    if !series.iter().any(|bucket| bucket.mean.is_some()) {
+///
+/// `series` starts up to [`CONTEXT_BUCKETS`] before `since`. Those buckets are not walked;
+/// they tell [`threshold::depths_from`] whether snow was on the ground when the window
+/// opened, so a dropout in its first bucket is not read as bare ground.
+fn accumulated(series: &[MeanBucket], since: DateTime<Utc>) -> Option<f32> {
+    let split = series.partition_point(|b| b.bucket < since);
+    let (context, window) = series.split_at(split);
+    if !window.iter().any(|bucket| bucket.mean.is_some()) {
         return None;
     }
-    let pairs: Vec<(DateTime<Utc>, Option<f64>)> =
-        series.iter().map(|b| (b.bucket, b.mean)).collect();
-    let depths: Vec<f64> = threshold::depths_from(&pairs)
+    let pairs = |buckets: &[MeanBucket]| -> Vec<(DateTime<Utc>, Option<f64>)> {
+        buckets.iter().map(|b| (b.bucket, b.mean)).collect()
+    };
+    let prior = threshold::depths_from(&pairs(context), None)
+        .last()
+        .map(|&(_, mm)| mm);
+    let depths: Vec<f64> = threshold::depths_from(&pairs(window), prior)
         .into_iter()
         .map(|(_, mm)| mm)
         .collect();
     Some(units::serving_inches(threshold::accumulated_mm(&depths)))
+}
+
+/// How many buckets before a total's window are read for [`accumulated`]'s context.
+///
+/// Six, so a dropout has to last six buckets to look like bare ground at a window's start.
+const CONTEXT_BUCKETS: usize = 6;
+
+/// `since`, moved back by [`CONTEXT_BUCKETS`] of `level`.
+fn with_context(since: DateTime<Utc>, level: BucketLevel) -> DateTime<Utc> {
+    let span = chrono::Duration::from_std(level.span() * CONTEXT_BUCKETS as u32)
+        .unwrap_or_else(|_| chrono::Duration::hours(6));
+    since - span
 }
 
 /// How many buckets a window holds at one level, as a read's `limit`.
@@ -1139,7 +1162,10 @@ fn overlap() -> chrono::Duration {
 fn estimates(series: &[MeanBucket], previous: Option<DepthEstimate>) -> Vec<DepthEstimate> {
     let pairs: Vec<(DateTime<Utc>, Option<f64>)> =
         series.iter().map(|b| (b.bucket, b.mean)).collect();
-    let samples: Vec<smoothing::Sample> = threshold::depths_from(&pairs)
+    // The carried estimate is the depth before this pass, so a dropout in the pass's first
+    // bucket reads against it rather than as bare ground.
+    let prior = previous.map(|p| f64::from(p.depth_in) * units::MM_PER_INCH);
+    let samples: Vec<smoothing::Sample> = threshold::depths_from(&pairs, prior)
         .into_iter()
         .map(|(at, depth_mm)| smoothing::Sample {
             at,
@@ -1307,7 +1333,7 @@ impl Events {
             .await?;
         let pairs: Vec<(DateTime<Utc>, Option<f64>)> =
             series.iter().map(|b| (b.bucket, b.mean)).collect();
-        let depths = threshold::depths_from(&pairs);
+        let depths = threshold::depths_from(&pairs, None);
         if depths.is_empty() {
             // No usable readings in the window, so no events -- and the empty write above
             // is what removes the ones the last pass found. A chart that kept drawing a

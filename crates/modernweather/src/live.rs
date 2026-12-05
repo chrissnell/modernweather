@@ -75,13 +75,19 @@ impl Latest {
             wind_dir_degrees: r.wind_dir,
             solar_wm2: r.solar_watts,
             rain_day_in: r.day_rain,
-            snow_depth_in: r.snow_depth,
+            snow_depth_in: snow_depth_in(r.snow_depth),
         };
         self.by_station
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, reading);
     }
+}
+
+/// A reading's `snow_depth` is millimetres; the live wire's field is inches.
+fn snow_depth_in(mm: Option<f32>) -> Option<f32> {
+    #[allow(clippy::cast_possible_truncation)]
+    mm.map(|mm| mw_pipeline::snow::units::inches_from_mm(f64::from(mm)) as f32)
 }
 
 impl Readings for Latest {
@@ -323,5 +329,20 @@ pub struct NoReadings;
 impl Readings for NoReadings {
     fn latest(&self) -> Vec<LatestReading> {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snow_depth_in;
+
+    #[test]
+    fn the_live_snow_depth_is_inches_not_millimetres() {
+        let inches = snow_depth_in(Some(94.0)).expect("a depth");
+        assert!(
+            (inches - 3.700_787).abs() < 1e-4,
+            "94 mm is 3.7 in, got {inches}"
+        );
+        assert_eq!(snow_depth_in(None), None);
     }
 }

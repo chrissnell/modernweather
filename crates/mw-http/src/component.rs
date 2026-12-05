@@ -65,7 +65,7 @@ use tracing::info;
 
 use crate::mount::Mount;
 use crate::sni::SniResolver;
-use crate::socket::{self, Bound, Listen, Management};
+use crate::socket::{self, Bound, Hosts, Listen, Management};
 
 /// The component's id. A constant because the spec, the log lines and a plan test name it.
 pub const ID: &str = "http:listener";
@@ -193,7 +193,8 @@ pub fn register<C: ListenerConfig>(
                         &listen,
                         mount.router(),
                         resolver,
-                        mount.hosts(),
+                        // Live, because this socket outlives a save that changes the sites.
+                        Hosts::Live((*mount).clone()),
                         management,
                         ingest_tls,
                     )

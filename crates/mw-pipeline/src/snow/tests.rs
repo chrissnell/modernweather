@@ -912,6 +912,53 @@ mod driven {
         assert!(cache.patches().is_empty());
     }
 
+    /// Snow that fell on bare ground while the gauge was offline counts in the storm total
+    /// (2026-12-05: bare at 08:17, 94 mm when readings resumed at 17:44).
+    #[tokio::test]
+    async fn the_storm_total_counts_snow_that_fell_on_bare_ground() {
+        let hourly = buckets(
+            now() - chrono::Duration::hours(12),
+            chrono::Duration::hours(1),
+            &[
+                Some(-2.0),
+                Some(-3.0),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(94.0),
+            ],
+        );
+        let cache = Arc::new(Cache::default());
+        let mut body = depth_body(
+            Series::default().with(BucketLevel::Hour, hourly),
+            Arc::clone(&cache),
+        );
+        body.tick(&cx()).await.expect("a successful occurrence");
+        assert_eq!(cache.only_patch().storm, Some(3.7));
+    }
+
+    /// An hour-long dropout under snow becomes the storm window's first bucket a day later.
+    /// The bucket before the window says snow was on the ground, so nothing is counted.
+    #[tokio::test]
+    async fn a_dropout_at_the_start_of_the_storm_window_counts_nothing() {
+        let hourly = buckets(
+            now() - chrono::Duration::hours(25),
+            chrono::Duration::hours(1),
+            &[Some(300.0), Some(1.0), Some(300.0), Some(300.0)],
+        );
+        let cache = Arc::new(Cache::default());
+        let mut body = depth_body(
+            Series::default().with(BucketLevel::Hour, hourly),
+            Arc::clone(&cache),
+        );
+        body.tick(&cx()).await.expect("a successful occurrence");
+        assert_eq!(cache.only_patch().storm, Some(0.0));
+    }
+
     /// The storm total is the stored depth series, walked by the quick rule.
     ///
     /// **What this test used to be about.** `calculate_storm_snowfall` carries
@@ -921,7 +968,7 @@ mod driven {
     /// distance in this path any more -- the gauge subtracts its own, in NVRAM -- so what is
     /// left to assert is the walk itself over the depths the column holds, and the bucket
     /// that used to prove the station's number was read now proves the bare-ground filter
-    /// still drops what it dropped.
+    /// still drops a dropout under snow.
     #[tokio::test]
     async fn the_storm_total_is_computed_from_the_stored_depth() {
         // Hourly buckets of **stored depth**, where this used to seed distances and subtract a
@@ -931,12 +978,10 @@ mod driven {
             now() - chrono::Duration::hours(23),
             chrono::Duration::hours(1),
             &[
-                // 1 mm is within the 2 mm bare-ground threshold, so it is dropped. This used
-                // to be a distance of 1499 against a 1500 base, which is the same bucket --
-                // `threshold::the_bare_ground_filter_is_the_same_test_it_always_was` is where
-                // that equivalence is pinned.
-                Some(1.0),
                 Some(200.0),
+                // 1 mm under 200 mm of snow is a dropout, so it is dropped rather than
+                // re-basing the walk at zero.
+                Some(1.0),
                 Some(300.0),
             ],
         );
@@ -984,7 +1029,8 @@ mod driven {
                 .next()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(usize::MAX);
-            assert!(limit > 0 && limit <= 301, "{query}");
+            // 25 hours of 5-minute buckets, plus the six read before the window as context.
+            assert!(limit > 0 && limit <= 301 + 6, "{query}");
         }
     }
 
@@ -1489,7 +1535,7 @@ mod driven {
     #[tokio::test]
     async fn a_snow_free_day_reports_no_new_snow_rather_than_yesterdays() {
         // Buckets since midnight, every one a depth within the 2 mm bare-ground threshold,
-        // which `depths_from` filters out entirely.
+        // which `depths_from` keeps as zeros.
         let five = buckets(
             midnight(),
             chrono::Duration::minutes(5),

@@ -3924,6 +3924,13 @@ ends is already written and already tested: §5.2's one reconnect, a `gap` if ap
 and an `INFO` line — because "a server restart is not an error" is the same situation seen
 from the other side. The save now completes in the time the reconciliation takes.
 
+*Follow-up, 2026-12-05.* Ending the streams was not enough in production: on a node behind
+a Cloudflare tunnel, every station add or remove still logged "connections did not drain
+inside the deadline", and for those 10 s the old sockets accepted nothing and the new ones
+were not yet bound, so the management UI reported "Failed to fetch". `http:listener` is now
+exempt from the epoch stamp (`crates/modernweather/src/boot.rs`, `Slots`): it holds nothing
+the epoch rebuilds, so it restarts only when its own sockets change.
+
 ### A-M7-3-3 — `GET /api/v1/fleet`, and a `501` for a capability this node does not have
 
 *Proposed by implementation-plan.md **M7-3** (work item **N-11**), 2026-11-14.*
@@ -4298,3 +4305,37 @@ which is this programme's rule for a design document.
   `metrics/registry.toml` describes no metric for it. Reading it is also the only reason this
   daemon makes an outbound request to a gauge outside the collection path, which is why it is
   a `GaugeProbe` the binary implements rather than a query inside `mw-api-mgmt`.
+
+## Snow that starts on bare ground
+
+### A-SNOW-1 — bare ground before snow is a zero, not a gap
+
+**Amends migration 011's filter as A-GRA811-3 restates it.** Go dropped every bare-ground bucket
+(`depth <= 2 mm`) so a dropout under a pack could not re-base the walk at zero. Dropping them
+all also dropped the zero a storm starts from: the first snowy bucket became the baseline and
+never counted. That loses up to one bucket of snowfall at the start of every storm, and the
+whole depth when the gauge is offline while it falls. On 2026-12-05 the gauge read bare ground
+at 08:17 UTC and 94 mm when readings resumed at 17:44, and every total was 3.7" short.
+
+`threshold::depths_from` now keeps a bare bucket, as `0.0`, when the ground was already near
+bare: nothing kept before it in the series, or the last kept depth at most 10 mm. A bare bucket
+under more than that is still dropped, as Go dropped it. A depth below -10 mm is a calibration
+fault, not ground, and is dropped either way. The rule applies to every reader of the series:
+`snowtoday`, `snowstorm`, the smoothed estimates behind `snowlast24`, `snowlast72` and
+`snowseason`, and the event detector.
+
+Without context, a dropout in a window's first bucket would read as bare ground, and the walk
+would count the whole pack. The storm window slides, so every hour-long dropout under snow would
+open it once, a day later. So each total reads six buckets before its window and walks only the
+window: the last depth before it is what the first bucket is judged against. The smoothing
+passes use the carried estimate the same way. A dropout has to last six buckets, or reach the
+start of a pass with no estimate before it, to read as bare ground.
+
+What this costs on clear ground: the baseline is now 0 instead of the first reading above 2 mm,
+so a 16 mm rise from bare ground crosses the 15 mm gradual threshold where a rise from 3 mm did
+not. A signal swinging between bare and 16 mm with no snow on the ground (vegetation, rain on the
+transducer) would count each swing.
+
+Rolling this out needs the gauge's `snow_depth_estimates` cleared. Otherwise the season's first
+estimate stays the first snowy bucket instead of the zero before it, and `snowseason` stays
+short until the next season.

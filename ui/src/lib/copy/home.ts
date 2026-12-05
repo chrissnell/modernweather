@@ -54,8 +54,9 @@ export const home = {
     willStart: (names: string[]) => `Saving will start ${list(names)}.`,
     willStop: (names: string[]) => `Saving will stop ${list(names)}.`,
     everything:
-      'Adding or removing a station or a website restarts everything, because they all have to be rebuilt together.',
-    unchanged: (n: number) => `${n} other things are left alone.`,
+      'Adding or removing a station or a website restarts nearly everything, because those parts have to be rebuilt together. This page stays connected.',
+    unchanged: (n: number) =>
+      n === 1 ? '1 other thing is left alone.' : `${n} other things are left alone.`,
     nothingToDo: 'Nothing changes.',
     checking: 'Working out what this affects…',
     invalid: 'That cannot be saved yet:'

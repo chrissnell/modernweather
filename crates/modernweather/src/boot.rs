@@ -751,7 +751,7 @@ fn attach_registry(
     );
     cfg.set_legacy(Arc::clone(&slots.legacy_routes), Arc::clone(&renderer));
 
-    // Everything that was just built, and the epoch that makes the whole plan restart.
+    // Everything that was just built, and the epoch that restarts the plan (bar the listener).
     // Bumped rather than set from the fingerprint, so that the log line and the digests
     // read as "the Nth shape of this process" rather than as an opaque hash.
     slots.epoch = slots.epoch.saturating_add(1);
@@ -839,8 +839,8 @@ fn shared_fingerprint(
 ///
 /// > A shared root resource is reused while the inputs it was constructed from are
 /// > unchanged, and rebuilt when they change. A rebuild bumps [`Slots::epoch`], which
-/// > [`stamp`] folds into **every** component's `ConfigDigest` -- so the whole plan restarts
-/// > and nothing is left holding the previous object.
+/// > [`stamp`] folds into every component's `ConfigDigest` but the listener's -- so the whole
+/// > plan restarts and nothing is left holding the previous object.
 ///
 /// The epoch is what makes that honest rather than hopeful. Without it, a station added to
 /// the configuration would rebuild the rollup state, restart `window:rollup` -- whose digest
@@ -850,8 +850,18 @@ fn shared_fingerprint(
 /// station except the new one.
 ///
 /// What it costs is stated rather than implied: **adding or removing a station or a website
-/// restarts every component**, which the save preview says in advance because the preview is
-/// the same `plan()` and the same diff. Editing a station's settings, a service, the forecast
+/// restarts every component but `http:listener`**, which the save preview says in advance
+/// because the preview is the same `plan()` and the same diff.
+///
+/// The listener is the exception because restarting it closes the socket the management API
+/// answers on. The old sockets stop accepting when the drain starts and the new ones bind
+/// only after it ends, so the save's own browser tab is refused ("Failed to fetch") for the
+/// whole drain -- and in production something always outlived it, so that was the full
+/// `DRAIN`. It holds nothing the epoch rebuilds: the mount, both SNI resolvers and the
+/// redirector's host table are read through handles `publish` swaps in place, the
+/// management router is built once, and the ingest socket's TLS configuration is built once
+/// at boot over the live SNI resolver and peer registry. It still restarts when its own
+/// digest changes, which is a port or the management certificate's presence. Editing a station's settings, a service, the forecast
 /// account, the storage connection or the ports restarts only what changed.
 #[derive(Clone)]
 pub(crate) struct Slots {
@@ -1084,8 +1094,13 @@ async fn attach_peers(
 /// the configuration **its own builder** closes over, and the shared root state is
 /// configuration it closes over that no registrar can see -- so the one place that can
 /// account for it is the one place that owns it.
+///
+/// Except `http:listener`, which [`Slots`] has the argument for.
 pub(crate) fn stamp(specs: &mut [mw_component::ComponentSpec], epoch: u64) {
     for spec in specs {
+        if spec.id.as_str() == mw_http::ID {
+            continue;
+        }
         spec.config_digest = mw_component::ConfigDigest::of(&(spec.config_digest.get(), epoch));
     }
 }
