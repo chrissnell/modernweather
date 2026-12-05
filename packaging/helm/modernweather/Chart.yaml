@@ -3,7 +3,7 @@
 # "they name nodes, host paths and addresses, and this repository is public". A chart
 # names none of those -- its *values* do. So the chart ships with the image it deploys
 # and is versioned alongside it, and the file that says `lil-bulky`,
-# `/var/mnt/modernweather-db` and `preview.suncrestweather.com` stays private.
+# `/var/mnt/modernweather-db` and `suncrestweather.com` stays private.
 # packaging/helm/modernweather/README.md has the whole argument and the values file.
 apiVersion: v2
 name: modernweather
@@ -11,7 +11,7 @@ description: Weather station data collection and distribution, with its Timescal
 type: application
 
 # The chart's own version. Bumped when the templates change, independently of the daemon.
-version: 0.2.0
+version: 0.2.1
 
 # The daemon. Overridden per install by `image.tag`; prefer the immutable `sha-<short>`
 # tag the release workflow publishes for every build over either this or `latest`.

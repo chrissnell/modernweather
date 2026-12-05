@@ -28,7 +28,7 @@ So the split is along that line rather than along repository boundaries:
 | | Where | Why |
 |---|---|---|
 | The chart | `packaging/helm/modernweather`, here | It is a build artefact of this repository. It deploys the image this repository's release workflow pushes, and a template that outlives its binary is a template that drifts |
-| `values-site.yaml` — `lil-bulky`, `/var/mnt/modernweather-db`, `preview.suncrestweather.com`, `10.50.0.221` | `kube-cluster-helm-values` | Exactly the content `/deploy/` is ignored for |
+| `values-site.yaml` — `lil-bulky`, `/var/mnt/modernweather-db`, `suncrestweather.com`, `10.50.0.221` | `kube-cluster-helm-values` | Exactly the content `/deploy/` is ignored for |
 
 `.helmignore` excludes `values-site*.yaml`, so a copy left in this directory cannot be
 packaged into a chart tarball by accident. It is not a substitute for not committing it.
@@ -324,6 +324,7 @@ the right way round for the only copy of a decade of observations.
 | `setupListen` | `""` | `0.0.0.0` for a first install. See decision 4 |
 | `service.type` | `ClusterIP` | `LoadBalancer` + `service.loadBalancerIP` for a MetalLB address. One Service does both jobs; there is no second object for an Ingress backend to drift away from |
 | `service.grpc.enabled` | `false` | The collector uplink and peer enrolment. A Service port in front of an unbound socket hangs rather than refusing, so it is off until there is a peer |
+| `ingress.extraHosts` | `[]` | More hostnames on the same Ingress, such as the `www.` form of `ingress.host`. The daemon needs no change: a host it has no website row for falls back to the default website |
 | `containerPorts.*` | 8080 / 8081 / 50051 | Must match the `listener` row in the configuration database. The chart cannot write that row, so changing a port here means changing it in the management UI too |
 | `timescaledb.enabled` | `true` | `false` points the daemon at a database elsewhere — still configured through the management UI |
 | `timescaledb.auth.existingSecret` | — | **Required.** The chart does not generate a superuser password: a generated one would rotate on every `helm upgrade` unless the chart read back its own Secret, and this database holds a decade of observations |
