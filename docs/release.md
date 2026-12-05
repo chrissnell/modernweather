@@ -21,7 +21,8 @@ stronger than comparing union-view text. See §2 and the proposed amendment A-1 
 | Path | What it is |
 |---|---|
 | `.github/workflows/pr.yml` | the PR gate; the single required check is `gate` |
-| `.github/workflows/platform.yml` | cross-compilation and the ARMv6 answer, re-measured |
+| `.github/workflows/full.yml` | the heavy checks, on demand only |
+| `.github/workflows/platform.yml` | cross-compilation and the ARMv6 answer, re-measured on demand |
 | `.github/workflows/release.yml` | tag-driven release; publishes nothing until configured |
 | `ci/gates.toml` | the deferred-gate manifest, and the mechanism that arms each one |
 | `ci/release.toml` | the target matrix, read by both `cargo xtask` and the workflow |
@@ -72,33 +73,21 @@ build that was tested is not the build that was reviewed.
 
 ### Required checks: exactly one
 
-`gate` is the single entry in branch protection. It `needs:` every other job and fails if
-any of them is anything other than `success` — including `skipped` and `cancelled`, which
-GitHub's own aggregation would let through. Adding a job means adding it to one `needs:`
-list, not editing a repository setting that nobody remembers exists.
+`gate` is the single entry in branch protection, and the only job in `pr.yml`.
 
-### Push versus pull request
+### What runs when
 
 | Event | What runs |
 |---|---|
-| `pull_request` | the whole gate |
-| `push` to `main` | the whole gate |
-| `merge_group` | the whole gate |
-| `pull_request` touching `Cargo.lock`, `rust-toolchain.toml`, `ci/release.toml`, `ci/spike/**` | the gate, plus `platform.yml` |
-| `push` to `main` | plus `platform.yml` |
-| weekly schedule | `platform.yml` |
+| `pull_request` | `pr.yml` (the gate) |
+| on demand | `pr.yml`, `full.yml` (heavy checks), `platform.yml` (cross-compilation) |
 | tag `v*` | `release.yml` |
 
-**Cross-compilation is not in the required set, and that is a decision rather than an
-omission.** Five `cross` builds pull five container images and cost on the order of ten
-minutes. Paying that on every PR to answer a question that can only change when the
-dependency graph, the toolchain pin or the target matrix changes is the wrong trade — so
-`platform.yml` triggers on exactly those paths, on every push to `main`, and weekly. The
-weekly run exists because the answer can also change without any commit at all: a caret
-requirement picks up a new transitive version that ships new assembly.
-
-Nothing can regress the ARMv6 answer without either touching one of those paths or a
-dependency publishing an update, and both cases are covered.
+Nothing runs on push to `main` or on a schedule: runner minutes are the constraint. Run
+`full.yml` before a release and on PRs that touch concurrency, the database, the drivers
+or the frozen contract. Run `platform.yml` when a change touches `Cargo.lock`,
+`rust-toolchain.toml`, `ci/release.toml` or `ci/spike/**`; a caret requirement can also pick
+up a new transitive version between runs, so run it before a release too.
 
 ### Concurrency
 
@@ -740,23 +729,21 @@ filename collision that §4 documents, which is the real defect sitting behind i
 
 # Decisions
 
-1. The single required check is `gate`, a job that `needs:` every other job in `pr.yml` and
-   fails on any result other than `success` — including `skipped` and `cancelled`.
-2. The PR gate is `fmt`, `clippy`, `build`, `test`, `workflows` (actionlint and
-   shellcheck), `race` (ThreadSanitizer), `loom`, `gates`, `codegen-drift`, `conformance`,
-   `driver-emulators`, `database` and `coverage`.
+1. The single required check is `gate`, the only job in `pr.yml`. One job rather than many
+   because each job pays its own checkout, toolchain and cache restore in billed minutes.
+2. The PR gate is `cargo fmt --check`, `clippy -D warnings` (over `--all-targets`, which
+   also proves the build), `cargo test`, the `layout` and drift gates, and the management
+   UI's check, lint, test and build.
 3. Every `cargo` invocation in the gate passes `--locked`, so a dependency change must be
    committed as a lockfile change and therefore reviewed.
 4. Everything the gate does is a `cargo xtask` subcommand, reproducible locally with the
-   identical command. The gate also lints *itself* with `actionlint` and `shellcheck`,
-   because a GitHub expression error makes the whole workflow file be rejected before any
-   job runs — so the gate reports *nothing* rather than reporting a problem. That happened
-   on this work item's own first CI run, which is why the job exists.
-5. The whole gate runs on pull requests, on pushes to `main`, and in a merge group.
-6. Cross-compilation runs in a separate workflow (`platform.yml`) on PRs that touch
-   `Cargo.lock`, `rust-toolchain.toml`, `ci/release.toml` or `ci/spike/**`, on every push to
-   `main`, weekly, and on demand. It is not in the required set.
-7. Concurrency cancels superseded PR runs and never cancels a run on `main`.
+   identical command.
+5. The PR gate runs on pull requests and on demand. Nothing runs on push to `main` or on a
+   schedule. The heavy checks — ThreadSanitizer, loom, coverage, conformance, the database,
+   driver-emulator and diff harnesses, actionlint and shellcheck — are in `full.yml`,
+   which runs on demand only.
+6. Cross-compilation is in `platform.yml`, on demand only. It is not in the required set.
+7. Concurrency cancels superseded PR gate runs.
 8. Checks whose subject is another work item's deliverable are declared in `ci/gates.toml`
    with the path that arms them; `cargo xtask gate <id>` reports deferred or runs the check,
    so no human has to remember to turn one on.

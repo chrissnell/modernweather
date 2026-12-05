@@ -1,19 +1,9 @@
 # Cross-compilation and target validation.
 #
-# Separate from the PR gate on purpose. Four `cross` builds pull four Docker images and
-# cost roughly ten minutes; paying that on every PR to answer a question that only changes
-# when a dependency or a toolchain changes is the wrong trade. So this workflow runs:
-#
-#   * on PRs that touch the dependency graph, the toolchain pin, the target matrix, or the
-#     probe itself — the only changes that can alter the answer;
-#   * on every push to main;
-#   * weekly, because the answer can also change when a *transitive* dependency publishes
-#     a new version that a caret requirement picks up;
-#   * on demand.
-#
-# It is NOT in the required-checks set. A PR cannot regress it without touching one of the
-# paths below, and when it does the job runs and blocks nothing but is visible on the PR.
-# docs/release.md §1 states this explicitly so it is a decision rather than an omission.
+# Separate from the PR gate on purpose, and on demand only: four `cross` builds pull four
+# Docker images and cost roughly ten minutes. Run it when a change touches Cargo.lock, the
+# toolchain pin, ci/release.toml or ci/spike/, and before a release. It is not a required
+# check. docs/release.md §1 records this.
 #
 # What it proves is the ARMv6 question: that the chosen crate stack — including sqlx's
 # bundled C SQLite and a rustls crypto provider — builds for, and *runs on*, an ARM1176,
@@ -23,19 +13,6 @@
 name: platform
 
 on:
-  pull_request:
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "ci/release.toml"
-      - "ci/spike/**"
-      - ".github/workflows/platform.yml"
-  push:
-    branches: [main]
-  schedule:
-    # Mondays, 05:17 UTC. Off the hour because every cron job in the world runs at :00.
-    - cron: "17 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -43,7 +20,7 @@ permissions:
 
 concurrency:
   group: platform-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   probe:
