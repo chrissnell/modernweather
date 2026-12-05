@@ -92,21 +92,26 @@ second is the expensive direction for this gate to be wrong in.
 ## What the Rust target's run does, in order
 
 1. preflight the tools and the two ports;
-2. build the daemon and recreate `$PGDATABASE` from `migrations/`;
-3. **seed the weather database** from `ci/conformance/rust-seed/` — the `stations` projection, about
+2. build the daemon and recreate `$PGDATABASE` empty, with the `timescaledb` extension;
+3. bootstrap the configuration database by starting the binary once, point it at
+   `127.0.0.1:18080` and the weather database, then start it again with nothing else
+   configured so `db:postgres` creates the weather schema through its own migrator — the
+   same path an install takes. It is stopped as soon as `_sqlx_migrations` holds every file in
+   `migrations/`;
+4. **seed the weather database** from `ci/conformance/rust-seed/` — the `stations` projection, about
    22,700 readings across five stations, a refresh of all four aggregate levels, and
    `snow_totals_cache` and `forecasts`. Asserted **per station** and in both
    directions: two stations must have *no* readings, because that is what `latest-no-recent-data`,
    `span-empty`, `almanac-empty` and `snow-device-never-reported` are.
-   **`almanac_cache` is not seeded** — see step 6;
-4. bootstrap the configuration database by starting the binary once, then seed the listener, the
-   weather database URL, the node row and W1's seven stations and six websites;
-5. start the daemon and wait for **`snapshot:warm`** to have run. That wait is not tidiness:
+   **`almanac_cache` is not seeded** — see step 7;
+5. seed the node row and W1's seven stations and six websites from `rust-seed/01-config.sql`,
+   and remove the spool the earlier starts allocated under the node identity the seed replaces;
+6. start the daemon and wait for **`snapshot:warm`** to have run. That wait is not tidiness:
    `snapshot:warm` is `OnStartup` with a hard `ReadingStore`, so it runs after `db:postgres` has
    connected — which is after the daemon answers on `/metrics`. A replay that started first would
    read a 404 from `/latest` for every station and report it as a contract break;
-6. replay all 70 fixtures with `--deviation DEV-10`, and judge by class;
-7. if accepted, replay through `mangle_proxy.py` and require it to have broken at least twenty of
+7. replay all 70 fixtures with `--deviation DEV-10`, and judge by class;
+8. if accepted, replay through `mangle_proxy.py` and require it to have broken at least twenty of
    the 48 responses the target serves. Measured at **23**: every JSON object or array on an
    implemented endpoint. The 25 that still pass are the plain-text error bodies, the `403`, and the
    whole `/forecast` family — the proxy rewrites parsed JSON and `/forecast`'s body is `jsonb` text
