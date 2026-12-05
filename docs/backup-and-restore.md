@@ -96,7 +96,8 @@ check in.
 ```sh
 # 1. a database at HEAD. The restore does not create the schema.
 createdb modernweather && psql -c 'CREATE EXTENSION timescaledb' modernweather
-sqlx migrate run                       # or ci/db/migrate-twice.sh's applier
+sqlx migrate run --source migrations   # must be sqlx: the daemon refuses a schema with
+                                       # no _sqlx_migrations record (database-provisioning.md §3.3)
 
 # 2. SUSPEND THE BACKGROUND JOBS. See the box below; this is not optional.
 psql -c "SELECT alter_job(job_id, scheduled => false)
