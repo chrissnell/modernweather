@@ -319,6 +319,49 @@ async fn request(port: u16, method: &str, path: &str, body: Option<Value>) -> (u
 /// This is §2.2's comparison, read off the wire: `applied_generation` is the generation the
 /// live instance was built from, so the set that equals the newest generation is exactly the
 /// set that has been rebuilt since.
+/// One `GET` on a connection the caller keeps open, and its status.
+///
+/// Keep-alive rather than [`request`]'s `Connection: close`, so a test can ask whether the
+/// same TCP connection survives something: a listener restart closes every connection.
+async fn get_on(socket: &mut TcpStream, path: &str) -> u16 {
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {}\r\nX-MW-Request: 1\r\n\r\n",
+        session_cookie()
+    );
+    socket
+        .write_all(head.as_bytes())
+        .await
+        .expect("the request head is written on the open connection");
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    while !buf.ends_with(b"\r\n\r\n") {
+        let n = tokio::time::timeout(PATIENCE, socket.read(&mut byte))
+            .await
+            .expect("the response head arrived before the deadline")
+            .expect("the open connection is readable");
+        assert_eq!(n, 1, "the server closed the connection");
+        buf.push(byte[0]);
+    }
+    let head = String::from_utf8(buf).expect("an ASCII head");
+    let length: usize = head
+        .lines()
+        .find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse().ok())?
+        })
+        .expect("a Json response carries a Content-Length");
+    let mut body = vec![0u8; length];
+    socket
+        .read_exact(&mut body)
+        .await
+        .expect("the response body is read");
+    head.split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no status line in {head}"))
+}
+
 async fn built_from(port: u16, generation: u64) -> Vec<String> {
     let (status, body) = request(port, "GET", "/api/v1/runtime/components", None).await;
     assert_eq!(status, 200, "{body}");
@@ -496,6 +539,12 @@ async fn adding_a_station_restarts_the_whole_plan_but_the_listener() {
 
     // Not collecting, for `configure`'s reason: the assertion is about the plan diff, and a
     // station that cannot reach its datalogger would never report an applied generation.
+    // Opened before the save and used after it: the browser tab that pressed Save.
+    let mut open = TcpStream::connect(("127.0.0.1", mgmt))
+        .await
+        .expect("the management API is listening");
+    assert_eq!(get_on(&mut open, "/api/v1/config").await, 200);
+
     let station = json!({
         "key": "summit",
         "name": "Summit",
@@ -549,6 +598,11 @@ async fn adding_a_station_restarts_the_whole_plan_but_the_listener() {
         .collect();
     expected.sort();
     assert_eq!(built_from(mgmt, generation).await, expected);
+    assert_eq!(
+        get_on(&mut open, "/api/v1/config").await,
+        200,
+        "a connection opened before the save still answers after it"
+    );
 
     terminate(&mut child).await;
 }

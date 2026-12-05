@@ -3924,6 +3924,13 @@ ends is already written and already tested: §5.2's one reconnect, a `gap` if ap
 and an `INFO` line — because "a server restart is not an error" is the same situation seen
 from the other side. The save now completes in the time the reconciliation takes.
 
+*Follow-up, 2026-12-05.* Ending the streams was not enough in production: on a node behind
+a Cloudflare tunnel, every station add or remove still logged "connections did not drain
+inside the deadline", and for those 10 s the old sockets accepted nothing and the new ones
+were not yet bound, so the management UI reported "Failed to fetch". `http:listener` is now
+exempt from the epoch stamp (`crates/modernweather/src/boot.rs`, `Slots`): it holds nothing
+the epoch rebuilds, so it restarts only when its own sockets change.
+
 ### A-M7-3-3 — `GET /api/v1/fleet`, and a `501` for a capability this node does not have
 
 *Proposed by implementation-plan.md **M7-3** (work item **N-11**), 2026-11-14.*

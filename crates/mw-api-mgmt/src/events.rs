@@ -601,9 +601,9 @@ pub async fn observe(
                 };
                 let generation = rendering.generation;
                 let before = hub.generation.swap(generation, Ordering::Relaxed);
-                // A committed change restarts components, and adding or removing a station
-                // or a website restarts **every** component -- including the one listener.
-                // Ending the streams here is what lets it stop; see `Hub::epoch`.
+                // A committed change restarts components, and one that moves a port restarts
+                // the listener. Ending the streams here is what lets it stop; see
+                // `Hub::epoch`.
                 if before != 0 && before != generation {
                     hub.close_all();
                 }

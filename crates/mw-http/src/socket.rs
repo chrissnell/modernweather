@@ -1197,6 +1197,40 @@ mod tests {
         assert!(resp.headers().get(header::LOCATION).is_none());
     }
 
+    /// `http:listener` outlives a save that adds a website, so its redirector has to see
+    /// the hostname the swap brings rather than the table it was bound with.
+    #[tokio::test]
+    async fn a_live_redirector_follows_a_swapped_host_table() {
+        use tower::ServiceExt;
+        let (mount, _) = crate::mount::Mount::new(Vec::new(), crate::host::HostTable::default())
+            .expect("mounts");
+        let router = redirector(443, Hosts::Live(mount.clone()));
+        let status = |router: Router| async move {
+            router
+                .oneshot(
+                    Request::builder()
+                        .uri("/")
+                        .header(header::HOST, "example.com")
+                        .body(Body::empty())
+                        .expect("a legal request"),
+                )
+                .await
+                .expect("infallible")
+                .status()
+        };
+        assert_eq!(status(router.clone()).await, StatusCode::NOT_FOUND);
+        mount
+            .swap(
+                Vec::new(),
+                crate::host::HostTable::new([(
+                    "example.com".to_string(),
+                    mw_types::WebsiteId::new(1),
+                )]),
+            )
+            .expect("swaps");
+        assert_eq!(status(router).await, StatusCode::MOVED_PERMANENTLY);
+    }
+
     #[tokio::test]
     async fn a_request_with_no_host_cannot_be_redirected() {
         use tower::ServiceExt;
