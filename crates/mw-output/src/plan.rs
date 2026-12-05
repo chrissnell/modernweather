@@ -70,7 +70,7 @@ use tracing::warn;
 use crate::encoder::account::Account;
 use crate::encoder::{cwop, pws, wu};
 use crate::error::Target;
-use crate::frame::{FrameSink, SharedSink};
+use crate::frame::{FrameSink, SharedSink, APRS_IS_SOFTWARE};
 use crate::https::{Endpoint, EndpointError, HttpUpload, AGENT};
 use crate::interval::{RadioInterval, TooFast};
 use crate::retry::DEFAULT_BUDGET;
@@ -524,7 +524,7 @@ fn aprs_spec(
                     port,
                     source: source.clone(),
                     passcode,
-                    software: AGENT.to_string(),
+                    software: APRS_IS_SOFTWARE.to_string(),
                 },
             )
         }
