@@ -14,17 +14,17 @@ function entry(
   level: string,
   message: string,
   stream = 'app',
-  spans: string[] = []
+  fields: Schemas['LogEntry']['fields'] = []
 ): Row {
   const e: Schemas['LogEntry'] = {
     ts: '2026-11-14T00:00:00Z',
     level,
     stream,
     target: 'mw_station::davis',
-    spans,
+    spans: [],
     message,
     causes: [],
-    fields: []
+    fields
   };
   return { kind: 'entry', ts: e.ts, entry: e };
 }
@@ -57,10 +57,17 @@ describe('the view filter', () => {
     expect(matches(entry('INFO', 'x', 'access'), { ...base, stream: 'access' })).toBe(true);
   });
 
-  it('narrows by station through the span chain', () => {
-    const row = entry('INFO', 'reading accepted', 'app', ['station=backyard']);
-    expect(matches(row, { ...base, station: 'backyard' })).toBe(true);
-    expect(matches(row, { ...base, station: 'frontyard' })).toBe(false);
+  it('narrows by the station field', () => {
+    const row = entry('DEBUG', 'admitted an AirGradient poll', 'app', [
+      { name: 'station', value: 'backyard' }
+    ]);
+    expect(matches(row, { ...base, level: 'debug', station: 'backyard' })).toBe(true);
+    expect(matches(row, { ...base, level: 'debug', station: 'back' })).toBe(false);
+  });
+
+  it('does not match a station named only in the message', () => {
+    const row = entry('INFO', 'reading accepted for backyard');
+    expect(matches(row, { ...base, station: 'backyard' })).toBe(false);
   });
 
   it('never hides a marker', () => {

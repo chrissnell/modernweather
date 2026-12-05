@@ -18,7 +18,7 @@ import type { Channel, ComponentFrame, GapFrame, ReadingFrame } from './wire';
  * point travels as `?last_event_id=`. The server accepts either, so a browser that
  * reconnects on its own behalf still resumes correctly.
  */
-class Stream {
+export class Stream {
   state = $state<StreamState>(initial);
 
   /** §2.3's component list, keyed for delta application. */
@@ -74,15 +74,22 @@ class Stream {
   }
 
   /**
-   * §5.1: channel subscription is adjustable in-stream, so navigating from Home to the
-   * activity log does not drop and re-establish the connection -- which would mean a
-   * fresh backfill and a visible stall on a route change.
+   * §5.1: channel subscription is adjustable in-stream, so most route changes do not drop
+   * and re-establish the connection. The exception is gaining `logs`: the ring's backfill
+   * is only sent when a connection opens, so the activity view reconnects without
+   * resuming, at the cost of a fresh components snapshot and a brief `backfilling` phase.
    */
   async setChannels(channels: Channel[]): Promise<void> {
     const same =
       channels.length === this.#channels.length && channels.every((c) => this.#channels.includes(c));
     if (same) return;
+    const addsLogs = channels.includes('logs') && !this.#channels.includes('logs');
     this.#channels = channels;
+    if (addsLogs) {
+      this.#apply({ kind: 'forget' });
+      this.#reopen();
+      return;
+    }
     if (!this.#streamId) {
       this.#reopen();
       return;
@@ -123,6 +130,10 @@ class Stream {
   }
 
   #reopen(): void {
+    // A pending retry would otherwise fire on the new, live connection and report it as
+    // `connecting`; and the old id must not receive a channel change meant for this one.
+    this.#clearTimer();
+    this.#streamId = null;
     this.#source?.close();
     this.#source = null;
     this.#open();
@@ -136,7 +147,13 @@ class Stream {
     // and still delivering frames the client appends a second time.
     if (this.#source) return;
     const params = new URLSearchParams({ channels: this.#channels.join(',') });
-    if (this.state.lastEventId) params.set('last_event_id', this.state.lastEventId);
+    if (this.state.lastEventId) {
+      params.set('last_event_id', this.state.lastEventId);
+    } else if (this.#channels.includes('logs')) {
+      // No resume point means the server sends the ring's backfill, which supersedes
+      // whatever rows are held; keeping them would show the history twice.
+      this.clearRows();
+    }
     const source = new EventSource(`/api/v1/events?${params.toString()}`);
     this.#source = source;
 
@@ -204,6 +221,7 @@ class Stream {
 
     source.onerror = () => {
       source.close();
+      if (this.#source === source) this.#streamId = null;
       // Only the current connection drives the backoff. A superseded one firing its own
       // error would otherwise increment `attempt` a second time and overwrite the single
       // `#timer`, so the schedule stops being §5.2's 1/2/4/8/15.
