@@ -88,7 +88,7 @@
           <th class="c-status">{copy.diagnostics.columns.status}</th>
           <th class="c-sched">{copy.diagnostics.columns.schedule}</th>
           <th class="c-last">{copy.diagnostics.columns.lastRun}</th>
-          <th class="end"><span class="visually-hidden">Actions</span></th>
+          <th class="c-acts end"><span class="visually-hidden">Actions</span></th>
         </tr>
       </thead>
       {#each groups as group (group.label)}
@@ -180,21 +180,27 @@
     align-items: center;
     gap: var(--space-2);
   }
+  /* Fixed layout: column widths come from the header, never from cell content, so a run
+     that changes a timestamp or status word does not resize every column. The name column
+     takes what the others leave. */
   .table {
     min-width: 760px;
-  }
-  /* Fixed shares, so a long error wraps instead of squeezing the name column. */
-  .c-what {
-    width: 38%;
+    table-layout: fixed;
   }
   .c-status {
-    width: 15%;
+    width: 10rem;
   }
   .c-sched {
-    width: 20%;
+    width: 26%;
   }
   .c-last {
-    width: 14%;
+    width: 11rem;
+  }
+  .c-acts {
+    width: 12rem;
+  }
+  td {
+    font-variant-numeric: tabular-nums;
   }
   .group {
     padding-top: var(--space-5);
