@@ -143,9 +143,11 @@ Defaults: `--config /var/lib/modernweather/config.db`, `--database modernweather
 `--host` defaults to the `--admin-url` host, or `127.0.0.1` on the local path. It is the
 address written into the application URL, so it is the address the daemon will use.
 
-Two hidden subcommands, not shown in help and not documented for users:
+Hidden subcommands, not shown in help and not documented for users:
 
 - `db _local-provision` — the run-as-`postgres` half of the local path (§4.4).
+- `db _config-read` / `db _config-save` — read or save the URL in `config.db` as the owner of
+  its directory (§4.3 step 6).
 - `db _make-secret <path>` — writes 32 random alphanumeric characters to `<path>` with mode
   `0600` if the file is missing or empty; otherwise does nothing. Used by Compose (§5.2),
   because the image is `FROM scratch` and has no shell.
@@ -165,20 +167,25 @@ Each step is safe to repeat.
    stores it as `scram-sha-256`.
 3. **Create the database** if missing: `CREATE DATABASE "<db>" OWNER "<user>"`. If it exists
    and is owned by someone else, `ALTER DATABASE … OWNER TO` only when `public` has no tables;
-   otherwise stop and name the owner.
+   otherwise stop and name the owner. `postgres` and template databases are always refused.
 4. **Enable extensions** in that database: `CREATE EXTENSION IF NOT EXISTS timescaledb`, then
    `timescaledb_toolkit` if available. If Toolkit is missing, print that stats_agg and rollup
    will be unavailable and continue.
 5. **Test the new login over TCP**, as the daemon will connect. A `pg_hba.conf` refusal
    (SQLSTATE `28000`, or `28P01` for a password failure) is answered with the file's path
    (`SHOW hba_file`, read on the admin connection) and the line to add:
-   `host  <db>  <user>  127.0.0.1/32  scram-sha-256`. The file is not edited. RHEL-family
+   `host  "<db>"  "<user>"  127.0.0.1/32  scram-sha-256` (`::1/128` for IPv6 loopback,
+   `samehost` for `localhost`, `samenet` for a remote server). The file is not edited. RHEL-family
    defaults need this; Debian and Ubuntu do not.
 6. **Write the URL** into `config.db` through `config_admin::apply(Change::PutWeatherDatabase)`,
    the code path the management API uses, after opening `config.db` with the configuration
-   migrator (so it works before the daemon has ever started). When running as root, the file
-   and its WAL/SHM files are chowned to the directory's owner and set to `0640`, matching
-   `postinst`.
+   migrator (so it works before the daemon has ever started). The file and its WAL/SHM files
+   are set to `0640`, matching `postinst`. When running as root and the directory belongs to
+   another account, `config.db` is read and written by this binary re-run as that account
+   (`setpriv`, `db _config-read`/`_config-save`), never by root: the account could otherwise
+   plant a symlink there and have root write through it. If a re-run stops after step 2 has
+   changed the login's password and the saved URL is for that login and database, the new URL
+   is saved anyway, since the old one no longer works.
 7. **Restart ModernWeather if it is running**: `systemctl try-restart modernweather` on systemd
    hosts, skipped with `--no-restart` or when systemd is absent (containers). The daemon reads
    `weather_database` only at start. The database server is never restarted.

@@ -145,15 +145,21 @@ pub fn app_url(target: &Target, host: &str, port: u16, sslmode: &str) -> SecretS
 }
 
 /// The `pg_hba.conf` line that lets the login in from where the daemon connects.
+///
+/// Names are quoted, so a database called `all` is not read as the keyword. A remote server
+/// gets `samenet` rather than one address: in a container the daemon's address changes
+/// whenever it restarts.
 pub fn hba_line(target: &Target, host: &str) -> String {
-    let local = host == "localhost"
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    let from = if local { "127.0.0.1/32" } else { "samenet" };
+    let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+    let from = match ip {
+        Ok(std::net::IpAddr::V6(v6)) if v6.is_loopback() => "::1/128",
+        Ok(ip) if ip.is_loopback() => "127.0.0.1/32",
+        // `localhost` may resolve to either; `samehost` matches both.
+        _ if host == "localhost" => "samehost",
+        _ => "samenet",
+    };
     format!(
-        "host  {}  {}  {from}  scram-sha-256",
+        "host  \"{}\"  \"{}\"  {from}  scram-sha-256",
         target.database, target.login
     )
 }
@@ -510,14 +516,20 @@ async fn create_database(
     admin: &PgConnectOptions,
     t: &Target,
 ) -> Result<String, Problem> {
-    let owner: Option<String> = sqlx::query_scalar(
-        "SELECT pg_get_userbyid(datdba)::text FROM pg_database WHERE datname = $1",
+    if t.database == "postgres" {
+        return Err(not_ours(&t.database));
+    }
+    let found: Option<(String, bool)> = sqlx::query_as(
+        "SELECT pg_get_userbyid(datdba)::text, datistemplate FROM pg_database WHERE datname = $1",
     )
     .bind(&t.database)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|e| describe(&e, Who::Admin, "look up databases"))?;
-    match owner {
+    if found.as_ref().is_some_and(|(_, template)| *template) {
+        return Err(not_ours(&t.database));
+    }
+    match found.map(|(owner, _)| owner) {
         None => {
             exec(
                 conn,
@@ -565,6 +577,15 @@ async fn create_database(
             ))
         }
     }
+}
+
+/// `postgres` and the templates are the server's own, however empty they look: taking one
+/// over would hand it to the login, and a template's extensions to every later database.
+fn not_ours(database: &str) -> Problem {
+    Problem::new(
+        format!("Database '{database}' is one of the server's own and cannot be used."),
+        "Choose another name with --database, or leave it out to use 'modernweather'.",
+    )
 }
 
 async fn on_database(admin: &PgConnectOptions, database: &str) -> Result<PgConnection, Problem> {
@@ -717,18 +738,33 @@ mod tests {
     #[test]
     fn the_hba_line_fits_a_local_or_a_remote_server() {
         let t = Target::new("weather", "mw", pw()).expect("valid");
+        let line = |host| hba_line(&t, host);
         assert_eq!(
-            hba_line(&t, "127.0.0.1"),
-            "host  weather  mw  127.0.0.1/32  scram-sha-256"
+            line("127.0.0.1"),
+            r#"host  "weather"  "mw"  127.0.0.1/32  scram-sha-256"#
         );
         assert_eq!(
-            hba_line(&t, "localhost"),
-            "host  weather  mw  127.0.0.1/32  scram-sha-256"
+            line("::1"),
+            r#"host  "weather"  "mw"  ::1/128  scram-sha-256"#
         );
         assert_eq!(
-            hba_line(&t, "192.168.1.20"),
-            "host  weather  mw  samenet  scram-sha-256"
+            line("[::1]"),
+            r#"host  "weather"  "mw"  ::1/128  scram-sha-256"#
         );
+        assert_eq!(
+            line("localhost"),
+            r#"host  "weather"  "mw"  samehost  scram-sha-256"#
+        );
+        assert_eq!(
+            line("192.168.1.20"),
+            r#"host  "weather"  "mw"  samenet  scram-sha-256"#
+        );
+    }
+
+    #[test]
+    fn a_database_called_all_is_not_the_keyword() {
+        let t = Target::new("all", "mw", pw()).expect("valid");
+        assert!(hba_line(&t, "10.0.0.5").starts_with(r#"host  "all"  "mw""#));
     }
 
     #[test]

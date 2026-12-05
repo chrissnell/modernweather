@@ -135,6 +135,7 @@ const DECLARED: &[&str] = &[
     "provisioning_again_changes_the_password_and_keeps_the_schema",
     "an_empty_database_owned_by_another_login_is_handed_over",
     "a_non_empty_database_owned_by_another_login_is_refused",
+    "an_empty_template_database_is_refused",
     "a_superuser_is_never_made_the_weather_login",
     // §4.5: `db check` against a real server.
     "db_check_passes_a_set_up_database_and_fails_one_with_unmanaged_tables",

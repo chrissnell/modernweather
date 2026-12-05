@@ -3360,6 +3360,46 @@ async fn a_non_empty_database_owned_by_another_login_is_refused() {
     forget(name).await;
 }
 
+/// §4.3 step 3: a template is never taken over, however empty it is; its owner and its
+/// extensions would pass to every database created from it.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn an_empty_template_database_is_refused() {
+    let name = "mw_prov_template";
+    let admin_pool = connect_to("postgres").await;
+    let untemplate = format!("ALTER DATABASE \"{name}\" IS_TEMPLATE false");
+    let _ = sqlx::query(&untemplate).execute(&admin_pool).await;
+    forget(name).await;
+    sqlx::query(&format!("CREATE DATABASE \"{name}\" IS_TEMPLATE true"))
+        .execute(&admin_pool)
+        .await
+        .expect("the test login can create and drop scratch databases");
+
+    let (result, reports) = provision_into(&target(name)).await;
+
+    assert_eq!(
+        result.err(),
+        Some(Stopped(Step::CreateDatabase)),
+        "{reports:#?}"
+    );
+    let owner: String = sqlx::query_scalar(
+        "SELECT pg_get_userbyid(datdba)::text FROM pg_database WHERE datname = $1",
+    )
+    .bind(name)
+    .fetch_one(&admin_pool)
+    .await
+    .expect("pg_database is readable");
+    assert_eq!(owner, admin().get_username());
+    sqlx::query(&untemplate)
+        .execute(&admin_pool)
+        .await
+        .expect("the template flag can be cleared");
+    admin_pool.close().await;
+    let shared = prepare(&[]).await;
+    touched(&shared, "an_empty_template_database_is_refused").await;
+    forget(name).await;
+}
+
 /// `--user postgres` must not reset a superuser's password.
 #[tokio::test]
 #[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
