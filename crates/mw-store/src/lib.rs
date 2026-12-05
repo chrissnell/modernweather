@@ -23,6 +23,8 @@ pub mod config_db;
 pub mod config_go;
 /// A configured station key against the history the database already holds under it.
 pub mod coverage;
+/// `modernweather db check`: what is wrong with a weather database, and the fix.
+pub mod db_check;
 /// `ForecastStore` and `SnowCache`: the frozen REST surface's own two reads.
 pub mod frozen;
 /// Minting this node's `NodeId` and an enrolment token, with no UUID or RNG crate (W7 D-5).
