@@ -202,7 +202,7 @@ impl mw_types::Classify for VersionError {
 /// that happened to the socket or the session, and everything else -- the server rejecting
 /// the statement, a column that is not there, a value that will not decode -- is this
 /// build disagreeing with the server it was built against.
-fn transport_failure(error: &sqlx::Error) -> bool {
+pub(crate) fn transport_failure(error: &sqlx::Error) -> bool {
     matches!(
         error,
         sqlx::Error::Io(_)

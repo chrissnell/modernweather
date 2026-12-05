@@ -94,9 +94,14 @@ check in.
 ## 3. Restore, and the order it has to happen in
 
 ```sh
-# 1. a database at HEAD. The restore does not create the schema.
+# 1. a database at the schema of the ModernWeather you run. The restore does not create it.
+#    Run every step from a checkout of the release tag you have installed, so migrations/
+#    matches the binary; the daemon refuses a schema with no _sqlx_migrations record, or
+#    with one that differs from its own (database-provisioning.md §3.3).
 createdb modernweather && psql -c 'CREATE EXTENSION timescaledb' modernweather
-sqlx migrate run                       # or ci/db/migrate-twice.sh's applier
+git checkout v<installed version>
+cargo install sqlx-cli --no-default-features --features postgres   # once
+DATABASE_URL=…/modernweather sqlx migrate run --source migrations
 
 # 2. SUSPEND THE BACKGROUND JOBS. See the box below; this is not optional.
 psql -c "SELECT alter_job(job_id, scheduled => false)

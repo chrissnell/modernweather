@@ -46,6 +46,7 @@ use tracing::{error, info, warn};
 
 use crate::coverage;
 use crate::frozen::FrozenReads;
+use crate::schema::{self, SchemaError};
 use crate::store::TimescaleStore;
 use crate::version::{self, VersionError};
 
@@ -343,7 +344,8 @@ impl Pool {
         Ok(())
     }
 
-    /// Open the pool and re-assert **D-62** on its first connection.
+    /// Open the pool, re-assert **D-62** on its first connection, and bring the weather
+    /// schema up to date (**D-8**) before the pool is returned.
     ///
     /// `Err` carries the outcome to return: a version that is wrong is a component error,
     /// and so is a connection that could not be made.
@@ -390,19 +392,35 @@ impl Pool {
                 )));
             }
         };
-        match self.assert_version(&pool).await {
-            Ok(()) => {
-                self.report_coverage(&pool).await;
-                Ok(pool)
-            }
-            Err(e) => {
-                pool.close().await;
-                Err(Err(ComponentError::tick(
-                    "assert the weather database version (D-62)",
-                    e,
-                )))
-            }
+        if let Err(e) = self.assert_version(&pool).await {
+            pool.close().await;
+            return Err(Err(ComponentError::tick(
+                "assert the weather database version (D-62)",
+                e,
+            )));
         }
+        // After the version assertion, so a server that is too old gets that error rather
+        // than a failed migration; before the pool is returned, so nothing writes into
+        // tables that do not exist yet (docs/database-provisioning.md §3.1).
+        let migrated = tokio::select! {
+            () = cx.cancelled() => {
+                // The migration in flight never commits: closing the pool ends the sessions,
+                // and the server rolls it back and releases the advisory lock when the
+                // statement it is running ends, so a restart may wait on that lock.
+                pool.close().await;
+                return Err(Ok(()));
+            }
+            migrated = self.apply_schema(&pool) => migrated,
+        };
+        if let Err(e) = migrated {
+            pool.close().await;
+            return Err(Err(ComponentError::tick(
+                "apply the weather database migrations (D-8)",
+                e,
+            )));
+        }
+        self.report_coverage(&pool).await;
+        Ok(pool)
     }
 
     /// Say whether the configured station keys and the recorded ones are the same set.
@@ -489,6 +507,32 @@ impl Pool {
         }
         info!(server = %observed, "database version asserted on the pool's own connection");
         Ok(())
+    }
+
+    /// **D-8**: bring the weather schema up to date from the migrations this build embeds.
+    ///
+    /// Logged here as well as returned: the supervisor logs state transitions at `debug!`,
+    /// and a refused database is something the operator has to act on.
+    async fn apply_schema(&self, pool: &PgPool) -> Result<(), SchemaError> {
+        match schema::migrate(pool).await {
+            Ok(applied) => {
+                info!(
+                    applied = applied.len(),
+                    migrations = schema::WEATHER_MIGRATOR.iter().count(),
+                    "the weather database schema is current"
+                );
+                Ok(())
+            }
+            Err(e) => {
+                error!(
+                    err = %DisplayChain(&e),
+                    class = e.class().as_str(),
+                    "the weather database schema could not be brought up to date; this \
+                     component will retry, and readings keep spooling (D-27)"
+                );
+                Err(e)
+            }
+        }
     }
 }
 

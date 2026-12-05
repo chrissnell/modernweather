@@ -133,22 +133,33 @@ recreate() {
   on "$1" -c "CREATE EXTENSION IF NOT EXISTS timescaledb"
 }
 
-# The same applier ci/db/migrate-twice.sh uses, and for the same reason: it must run before
-# the daemon's toolchain exists, and a loop that re-applies every file in filename order
-# would say nothing about the schema. Matches sqlx-migrate on the two properties that
-# matter here -- each migration applied exactly once, in filename order, in a transaction.
-LEDGER="_mw_ci_applied"
+# Applies migrations/ and records them in `_sqlx_migrations` exactly as sqlx 0.8 does --
+# version, description (the file name's underscores as spaces), and the SHA-384 of the
+# file's bytes -- because `db:postgres` refuses a weather schema without that record
+# (docs/database-provisioning.md §3.3), and docs/backup-and-restore.md §3 step 1 is
+# `sqlx migrate run`. Shell rather than sqlx-cli so the rehearsal needs no Rust toolchain.
+# Each file is applied once, in filename order, in one transaction with its ledger row.
 apply_migrations() {
-  local db="$1" f base
-  on "$db" -c "CREATE TABLE IF NOT EXISTS $LEDGER (filename text PRIMARY KEY,
-                                                   applied_at timestamptz NOT NULL DEFAULT now())"
+  local db="$1" f base version description checksum
+  on "$db" -c "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+                 version BIGINT PRIMARY KEY,
+                 description TEXT NOT NULL,
+                 installed_on TIMESTAMPTZ NOT NULL DEFAULT now(),
+                 success BOOLEAN NOT NULL,
+                 checksum BYTEA NOT NULL,
+                 execution_time BIGINT NOT NULL)"
   for f in $(find migrations -maxdepth 1 -name '*.sql' | sort); do
-    base="$(basename "$f")"
-    [ -z "$(onv "$db" -c "SELECT 1 FROM $LEDGER WHERE filename = '$base'")" ] || continue
-    on "$db" -1 -o /dev/null -f "$f"
-    on "$db" -c "INSERT INTO $LEDGER (filename) VALUES ('$base')"
+    base="$(basename "$f" .sql)"
+    version="${base%%_*}"
+    description="${base#*_}"
+    description="${description//_/ }"
+    [ -z "$(onv "$db" -c "SELECT 1 FROM _sqlx_migrations WHERE version = $version")" ] || continue
+    checksum="$(python3 -c 'import hashlib,sys; print(hashlib.sha384(open(sys.argv[1],"rb").read()).hexdigest())' "$f")"
+    on "$db" -1 -o /dev/null -f "$f" \
+      -c "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+          VALUES ($version, '$description', true, '\\x$checksum', -1)"
   done
-  printf '  %s migrations applied\n' "$(onv "$db" -c "SELECT count(*) FROM $LEDGER")"
+  printf '  %s migrations applied\n' "$(onv "$db" -c "SELECT count(*) FROM _sqlx_migrations")"
 }
 
 # ----------------------------------------------------------------------------------------

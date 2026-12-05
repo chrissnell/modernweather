@@ -334,10 +334,12 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
 
     build_target(&opts)?;
     prepare_weather_database(&opts)?;
-    seed_weather_database(&opts)?;
 
     let mut procs = Processes::new(opts.keep_running);
     let config_db = bootstrap_configuration(&opts, &mut procs)?;
+    point_at_weather_database(&opts, &config_db)?;
+    bootstrap_weather_schema(&opts, &config_db, &mut procs)?;
+    seed_weather_database(&opts)?;
     seed_configuration(&opts, &config_db)?;
     start_daemon(&opts, &config_db, &mut procs)?;
 
@@ -1371,9 +1373,9 @@ fn prepare_weather_database(opts: &Options) -> Result<(), String> {
     )?;
 
     let target = db.target_url();
-    // The daemon does not create its own extensions; **D-8** forbids startup DDL and the
-    // migrations assume `timescaledb` is already there, the same way `migrate-twice.sh`
-    // does. `timescaledb_toolkit` is created when the server has it and skipped when it has
+    // The daemon creates the schema (`bootstrap_weather_schema`) but not the extensions:
+    // they need a superuser and are in no migration (docs/database-provisioning.md §3.4).
+    // `timescaledb_toolkit` is created when the server has it and skipped when it has
     // not, which is exactly what the version assertion treats as a warning rather than an
     // error (W4 owns OQ-3).
     psql(
@@ -1395,14 +1397,6 @@ fn prepare_weather_database(opts: &Options) -> Result<(), String> {
         println!("    {line}");
     }
 
-    say("Applying migrations/");
-    for path in sql_files(&opts.root.join("migrations"))? {
-        println!("    {}", path.display());
-        // `-1` wraps each migration in one transaction, which is the property of
-        // `sqlx::migrate` that matters here: a migration that fails half way through leaves
-        // nothing behind. Applied in filename order, which is the other one.
-        psql(opts, &target, &["-1", "-f", &path.to_string_lossy()])?;
-    }
     Ok(())
 }
 
@@ -1617,12 +1611,15 @@ fn bootstrap_configuration(opts: &Options, procs: &mut Processes) -> Result<Path
     Ok(config_db)
 }
 
-/// The two rows that make this a seeded configuration rather than a default one.
+/// Point the daemon at `127.0.0.1:REST_PORT` and at the weather database prepared above.
+///
+/// Before the schema start rather than in `seed_configuration`, because that start needs
+/// both: the URL to migrate, and a listener that is not the seeded `0.0.0.0:8080`.
 ///
 /// `listener` is seeded by the migration and *updated* here; `weather_database` has no
 /// seeded row at all, which is **D-44**'s "a node with no row has no `db:postgres`" — so
 /// writing it is what connects the daemon to the database prepared above.
-fn seed_configuration(opts: &Options, config_db: &Path) -> Result<(), String> {
+fn point_at_weather_database(opts: &Options, config_db: &Path) -> Result<(), String> {
     say("Seeding the listener and the weather database");
     sqlite_write(
         config_db,
@@ -1641,6 +1638,68 @@ fn seed_configuration(opts: &Options, config_db: &Path) -> Result<(), String> {
             opts.db.target_url().replace('\'', "''")
         ),
     )?;
+    Ok(())
+}
+
+/// Let the daemon create the weather schema, as an install does (docs/database-provisioning.md §3).
+///
+/// `db:postgres` applies `migrations/` with `sqlx::migrate!` and refuses a database with
+/// tables but no migration record, so these files can no longer go in through `psql`. The
+/// daemon runs with no stations and no websites, so the migrator is the only writer, and is
+/// stopped once every migration is recorded. The seed then loads into the schema the shipped
+/// binary produced.
+fn bootstrap_weather_schema(
+    opts: &Options,
+    config_db: &Path,
+    procs: &mut Processes,
+) -> Result<(), String> {
+    let migrations = sql_files(&opts.root.join("migrations"))?.len();
+    say(&format!(
+        "Bootstrapping the weather schema ({migrations} migration(s))"
+    ));
+    let mut cmd = Command::new(&opts.target_binary);
+    cmd.args(["--config"])
+        .arg(config_db)
+        .args(["--log-format", "json"]);
+    let bootstrap = procs.spawn(opts, "schema", cmd)?;
+
+    let target = opts.db.target_url();
+    // Before the ledger table exists this is an error, which `.ok()` reads as "not yet".
+    let applied = || -> bool {
+        psql_query(
+            opts,
+            &target,
+            "select count(*) from _sqlx_migrations where success",
+        )
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+            == Some(migrations)
+    };
+    let log = opts.log_dir.join("schema.log");
+    await_for("the weather schema", Duration::from_secs(120), || {
+        if applied() {
+            return Wait::Ready;
+        }
+        if procs.exited(bootstrap) {
+            if applied() {
+                return Wait::Ready;
+            }
+            return Wait::GiveUp(format!(
+                "the daemon exited before it had applied {migrations} weather migration(s)"
+            ));
+        }
+        Wait::Pending
+    })
+    .map_err(|e| format!("{e}. The daemon's log is {}", log.display()))?;
+
+    // The migrations have committed; nothing is left to flush.
+    procs.stop(bootstrap)?;
+    Ok(())
+}
+
+/// W1's stations and websites, and the spool reset that has to follow them.
+fn seed_configuration(opts: &Options, config_db: &Path) -> Result<(), String> {
+    say("Seeding the stations and websites");
     // W1's seven stations and six websites, in the new schema. Here rather than in
     // `seed_weather_database` because it is a different database and a different tool, and
     // because it has to run while the daemon is **stopped** -- the bootstrap start holds
