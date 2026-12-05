@@ -55,10 +55,25 @@ pub const MELT_MM: f64 = 10.0;
 /// > the baseline gets reset to 0 mm. Later depth increases are then incorrectly counted as
 /// > new snow.*
 ///
-/// So bare ground is **excluded from the series** rather than entered as a zero. It is a
-/// property of the *filter* and not of the walk, which is why it is applied by
+/// So a bare-ground reading **under snow** is excluded from the series rather than entered
+/// as a zero. One on ground that was already bare is a zero, and [`depths_from`] has why. It
+/// is a property of the *filter* and not of the walk, which is why it is applied by
 /// [`depths_from`] rather than inside [`accumulated_mm`].
 pub const BARE_GROUND_MM: f64 = 2.0;
+
+/// How far below zero a reading may be and still be bare ground, in millimetres.
+///
+/// A gauge whose calibration is a few millimetres off reports bare ground as `-3`; one whose
+/// calibration is wrong reports `-271`, and that is a fault, not ground.
+pub const BARE_GROUND_FLOOR_MM: f64 = -10.0;
+
+/// Whether a depth reads as bare ground: within [`BARE_GROUND_MM`] of zero or below it.
+///
+/// Exactly the old `snowdistance >= base - 2`, restated over the depth.
+#[must_use]
+pub fn is_bare(depth: f64) -> bool {
+    depth <= BARE_GROUND_MM
+}
 
 /// Walk a depth series and return the accumulated new snow, in millimetres.
 ///
@@ -107,7 +122,7 @@ pub fn accumulated_mm(depths: &[f64]) -> f64 {
     total
 }
 
-/// A **depth** series, with bare ground and absent buckets dropped.
+/// A **depth** series, with absent buckets and bare ground under snow dropped.
 ///
 /// # This used to do the subtraction, and no longer does
 ///
@@ -123,25 +138,49 @@ pub fn accumulated_mm(depths: &[f64]) -> f64 {
 ///
 /// * an absent bucket — one no reading fell in — is `None` here and is dropped rather than
 ///   interpolated;
-/// * bare ground is `depth <= 2 mm` ([`BARE_GROUND_MM`]), which is exactly the old
+/// * bare ground is `depth <= 2 mm` ([`is_bare`]), which is exactly the old
 ///   `snowdistance >= base - 2`: subtract both sides from the base and the two are the same
-///   test. **That equivalence is the whole correctness argument for this change** and
-///   `the_bare_ground_filter_is_the_same_test_it_always_was` is where it is asserted.
+///   test, which `the_bare_ground_test_is_the_same_test_it_always_was` asserts. What happens
+///   to a bare bucket is below.
+///
+/// # Bare ground before snow is a zero, not a gap
+///
+/// Dropping every bare bucket made the first snowy bucket of a storm the walk's baseline,
+/// so it never counted: up to a bucket's worth of snowfall lost at the start of every
+/// storm, and the whole depth when the gauge was offline while it fell (2026-12-05: bare
+/// at 08:17, 94 mm when readings resumed at 17:44, and 3.7" missing from every total).
+///
+/// So a bare bucket is kept, as `0.0`, when the ground was already near bare: no depth
+/// before it, or the last one at most [`MELT_MM`]. A bare bucket under a real pack is still
+/// dropped, which is the dropout migration 011 guards against, and so is one below
+/// [`BARE_GROUND_FLOOR_MM`], which is a calibration fault.
+///
+/// `prior` is the depth just before the series, when the caller knows it. Without it, a
+/// dropout in a window's first bucket would read as bare ground and the walk would count
+/// the whole pack: a sliding window starts on every dropout once, a window-length later.
 ///
 /// The input is `(instant, Option<f64>)` because that is what a bucket series is, and the
 /// instants come back with the depths because [`super::pelt`] needs them to label a
 /// segment. The walk above does not.
-pub fn depths_from<T: Copy>(series: &[(T, Option<f64>)]) -> Vec<(T, f64)> {
-    series
-        .iter()
-        .filter_map(|&(at, depth)| {
-            let depth = depth?;
-            if !depth.is_finite() || depth <= BARE_GROUND_MM {
-                return None;
-            }
-            Some((at, depth))
-        })
-        .collect()
+pub fn depths_from<T: Copy>(series: &[(T, Option<f64>)], prior: Option<f64>) -> Vec<(T, f64)> {
+    let mut kept: Vec<(T, f64)> = Vec::with_capacity(series.len());
+    let mut last = prior;
+    for &(at, depth) in series {
+        let Some(depth) = depth.filter(|d| d.is_finite()) else {
+            continue;
+        };
+        if !is_bare(depth) {
+            kept.push((at, depth));
+            last = Some(depth);
+            continue;
+        }
+        let ground_was_bare = last.is_none_or(|last| last <= MELT_MM);
+        if depth >= BARE_GROUND_FLOOR_MM && ground_was_bare {
+            kept.push((at, 0.0));
+            last = Some(0.0);
+        }
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -149,7 +188,10 @@ mod tests {
     use super::*;
 
     fn depths(series: &[(i32, Option<f64>)]) -> Vec<f64> {
-        depths_from(series).into_iter().map(|(_, d)| d).collect()
+        depths_from(series, None)
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect()
     }
 
     /// A NaN in the series is a datum and not the start of it, which is what the PL/pgSQL's
@@ -232,23 +274,75 @@ mod tests {
     }
 
     /// The bare-ground filter, which migration 011 added because a depth of exactly zero
-    /// re-based the baseline and made the next snowfall count twice.
+    /// under a pack re-based the baseline and made the next snowfall count twice.
     #[test]
-    fn bare_ground_is_dropped_from_the_series_rather_than_entered_as_zero() {
+    fn bare_ground_under_snow_is_dropped_rather_than_entered_as_zero() {
         let series = [
-            (1, Some(0.0)),   // bare ground, dropped
-            (2, Some(1.0)),   // within 2 mm of bare ground, dropped
+            (1, Some(100.0)), // kept
+            (2, Some(0.0)),   // bare under 100 mm of snow: a dropout, dropped
             (3, Some(2.0)),   // the boundary, also dropped
-            (4, Some(100.0)), // kept
-            (5, None),        // no reading in the bucket -- dropped
-            (6, Some(200.0)), // kept
+            (4, None),        // no reading in the bucket -- dropped
+            (5, Some(200.0)), // kept
             // **A depth below zero**, which the device reports when its own NVRAM
             // calibration is wrong and which is stored rather than discarded (owner
             // decision, 2026-11-21). It is further from snow than bare ground is, so this
             // filter is what keeps a mis-calibrated gauge out of the totals.
-            (7, Some(-271.0)), // dropped
+            (6, Some(-271.0)), // dropped
         ];
         assert_eq!(depths(&series), vec![100.0, 200.0]);
+    }
+
+    /// Bare ground before the snow is the zero a storm is measured from, including a
+    /// gauge a few millimetres off in calibration and one that melted out.
+    #[test]
+    fn bare_ground_before_snow_is_a_zero() {
+        let series = [
+            (1, Some(-3.0)), // bare, slightly mis-calibrated
+            (2, Some(1.0)),  // bare
+            (3, Some(94.0)),
+            (4, Some(8.0)), // melted nearly out
+            (5, Some(0.0)), // and then bare
+            (6, Some(40.0)),
+        ];
+        assert_eq!(depths(&series), vec![0.0, 0.0, 94.0, 8.0, 0.0, 40.0]);
+        // A calibration fault is not bare ground, before snow or after it.
+        assert_eq!(depths(&[(1, Some(-271.0)), (2, Some(50.0))]), vec![50.0]);
+    }
+
+    /// A dropout in a window's first bucket, with snow known to be on the ground before
+    /// the window, is a dropout and not the zero a storm starts from.
+    #[test]
+    fn a_dropout_at_the_start_of_a_window_reads_against_the_depth_before_it() {
+        let series = [(1, Some(1.0)), (2, Some(300.0)), (3, Some(300.0))];
+        let kept: Vec<f64> = depths_from(&series, Some(300.0))
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(kept, vec![300.0, 300.0]);
+        assert_eq!(accumulated_mm(&kept), 0.0);
+        // Bare ground known before the window is the zero it starts from.
+        let kept: Vec<f64> = depths_from(&series, Some(0.0))
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(accumulated_mm(&kept), 300.0);
+    }
+
+    /// The case that found it: bare ground, the gauge offline while 94 mm fell, then a
+    /// steady climb. Every millimetre counts, not only the climb after readings resumed.
+    #[test]
+    fn snow_that_fell_on_bare_ground_counts_from_zero() {
+        let series = [
+            (1, Some(-2.0)),
+            (2, Some(-3.0)),
+            (3, None),
+            (4, Some(94.0)),
+            (5, Some(133.0)),
+            (6, Some(164.0)),
+            (7, Some(199.0)),
+            (8, Some(219.0)),
+        ];
+        assert_eq!(accumulated_mm(&depths(&series)), 219.0);
     }
 
     #[test]
@@ -257,22 +351,19 @@ mod tests {
         assert_eq!(depths(&series), vec![100.0]);
     }
 
-    /// **The equivalence this whole change rests on.** The filter used to be
-    /// `snowdistance >= base - 2` over a distance series; it is now `depth <= 2` over a
-    /// depth series. Subtract both sides of the old test from the base and they are the
-    /// same test — so switching the read path from the distance to the stored depth drops
-    /// exactly the buckets it always dropped, and the totals do not move.
+    /// The bare-ground test used to be `snowdistance >= base - 2` over a distance series;
+    /// it is now `depth <= 2` over a depth series. Subtract both sides of the old test from
+    /// the base and they are the same test, so switching the read path from the distance to
+    /// the stored depth classifies every bucket as it always did.
     #[test]
-    fn the_bare_ground_filter_is_the_same_test_it_always_was() {
+    fn the_bare_ground_test_is_the_same_test_it_always_was() {
         let base = 1500.0;
         for distance in [1500.0, 1499.0, 1498.0, 1497.9, 1400.0, 1300.0, 0.5] {
             let depth = base - distance;
-            // What the old code did: drop when `distance >= base - BARE_GROUND_MM`.
-            let dropped_before = distance >= base - BARE_GROUND_MM;
-            // What this code does, over the depth the device (or the backfill) stored.
-            let dropped_now = depths(&[(0, Some(depth))]).is_empty();
+            let bare_before = distance >= base - BARE_GROUND_MM;
             assert_eq!(
-                dropped_before, dropped_now,
+                bare_before,
+                is_bare(depth),
                 "distance {distance} -> depth {depth}"
             );
         }
@@ -283,6 +374,6 @@ mod tests {
     #[test]
     fn the_filter_keeps_each_depths_own_instant() {
         let series = [(7, Some(100.0)), (9, Some(200.0))];
-        assert_eq!(depths_from(&series), vec![(7, 100.0), (9, 200.0)]);
+        assert_eq!(depths_from(&series, None), vec![(7, 100.0), (9, 200.0)]);
     }
 }
