@@ -124,6 +124,7 @@ const DECLARED: &[&str] = &[
     "a_weather_database_one_migration_behind_applies_only_that_one",
     "a_weather_database_migrated_by_a_newer_build_is_refused",
     "a_changed_weather_migration_is_refused_by_its_file_name",
+    "a_weather_migration_recorded_as_failed_is_refused",
     "a_database_with_tables_but_no_migration_record_is_refused",
     "two_daemons_migrating_one_database_at_once_both_succeed",
 ];

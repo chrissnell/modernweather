@@ -42,6 +42,9 @@ pub enum SchemaState {
     Newer(i64),
     /// A recorded migration's checksum differs from this build's file: the oldest such.
     Modified(i64),
+    /// A migration is recorded as failed (`success = false`): the oldest such. sqlx 0.8
+    /// never writes one, so this is a ledger edited by hand or by another tool.
+    Dirty(i64),
     /// `observations` exists but there is no migration record.
     Unmanaged,
 }
@@ -67,14 +70,20 @@ pub enum SchemaError {
     )]
     Unmanaged,
 
-    #[error("migration {file} failed and was rolled back")]
+    #[error(
+        "migration {file} is recorded in the weather database as failed; repair or recreate \
+         the database before starting ModernWeather against it"
+    )]
+    Dirty { file: String },
+
+    #[error("migration {file} failed")]
     Failed {
         file: String,
         #[source]
         source: sqlx::Error,
     },
 
-    #[error("the weather database's migration record could not be read")]
+    #[error("the weather database's migration record could not be read or written")]
     Database(#[source] sqlx::Error),
 
     #[error("the weather migrations could not be applied")]
@@ -91,6 +100,9 @@ impl From<MigrateError> for SchemaError {
             MigrateError::Execute(source) => SchemaError::Database(source),
             MigrateError::VersionMissing(version) => SchemaError::Newer { version },
             MigrateError::VersionMismatch(version) => SchemaError::Modified {
+                file: file_name(version),
+            },
+            MigrateError::Dirty(version) => SchemaError::Dirty {
                 file: file_name(version),
             },
             other => SchemaError::Migrate(other),
@@ -152,10 +164,13 @@ fn state_of(applied: &[(i64, Vec<u8>)]) -> SchemaState {
 }
 
 /// Read the database's migration record and say what it holds (spec §3.2).
+///
+/// The names are unqualified, so they resolve through `search_path` exactly as sqlx's own
+/// `_sqlx_migrations` and the migrations' tables do.
 pub async fn inspect(conn: &mut PgConnection) -> Result<SchemaState, SchemaError> {
     let (ledger, observations): (bool, bool) = sqlx::query_as(
-        "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL, \
-                to_regclass('public.observations') IS NOT NULL",
+        "SELECT to_regclass('_sqlx_migrations') IS NOT NULL, \
+                to_regclass('observations') IS NOT NULL",
     )
     .fetch_one(&mut *conn)
     .await
@@ -167,12 +182,22 @@ pub async fn inspect(conn: &mut PgConnection) -> Result<SchemaState, SchemaError
             SchemaState::Empty
         });
     }
-    let applied: Vec<(i64, Vec<u8>)> =
-        sqlx::query_as("SELECT version, checksum FROM public._sqlx_migrations ORDER BY version")
+    let rows: Vec<(i64, Vec<u8>, bool)> =
+        sqlx::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&mut *conn)
             .await
             .map_err(SchemaError::Database)?;
-    Ok(state_of(&applied))
+    let applied: Vec<(i64, Vec<u8>)> = rows.iter().map(|(v, c, _)| (*v, c.clone())).collect();
+    let state = state_of(&applied);
+    // Below Newer and Modified, which are refusals already; above Current and Pending, so
+    // a failed row is never read as applied and sqlx's own dirty check is not skipped.
+    let failed = rows.iter().find(|(_, _, ok)| !ok).map(|(v, _, _)| *v);
+    Ok(match (state, failed) {
+        (SchemaState::Current | SchemaState::Pending(_), Some(version)) => {
+            SchemaState::Dirty(version)
+        }
+        (state, _) => state,
+    })
 }
 
 /// Bring the weather schema up to date, or refuse (spec §3.3). Returns the versions that
@@ -192,6 +217,11 @@ pub async fn migrate(pool: &PgPool) -> Result<Vec<i64>, SchemaError> {
         SchemaState::Newer(version) => return Err(SchemaError::Newer { version }),
         SchemaState::Modified(version) => {
             return Err(SchemaError::Modified {
+                file: file_name(version),
+            })
+        }
+        SchemaState::Dirty(version) => {
+            return Err(SchemaError::Dirty {
                 file: file_name(version),
             })
         }
@@ -283,6 +313,11 @@ mod tests {
                 .to_string()
                 .contains("20261028165610_initial_schema.sql"),
             "{changed}"
+        );
+        let dirty = SchemaError::from(MigrateError::Dirty(first()));
+        assert!(
+            matches!(&dirty, SchemaError::Dirty { file } if file == "20261028165610_initial_schema.sql"),
+            "{dirty:?}"
         );
         assert_eq!(
             SchemaError::Unmanaged.to_string(),

@@ -3048,6 +3048,38 @@ async fn a_changed_weather_migration_is_refused_by_its_file_name() {
     drop_scratch(pool, name).await;
 }
 
+/// A ledger row recorded as failed is refused rather than read as applied.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_weather_migration_recorded_as_failed_is_refused() {
+    let name = "mw_schema_dirty";
+    let pool = scratch(name).await;
+    schema::migrate(&pool)
+        .await
+        .expect("an empty database migrates");
+    let first = schema::WEATHER_MIGRATOR
+        .iter()
+        .next()
+        .expect("a migration")
+        .version;
+    sqlx::query("UPDATE _sqlx_migrations SET success = false WHERE version = $1")
+        .bind(first)
+        .execute(&pool)
+        .await
+        .expect("a ledger row can be changed");
+
+    let e = schema::migrate(&pool)
+        .await
+        .expect_err("a failed migration is refused");
+
+    assert!(
+        matches!(&e, SchemaError::Dirty { file } if file == "20261028165610_initial_schema.sql"),
+        "{e:?}"
+    );
+    touched(&pool, "a_weather_migration_recorded_as_failed_is_refused").await;
+    drop_scratch(pool, name).await;
+}
+
 /// §3.3, "Tables but no migration record": refused before anything is written.
 #[tokio::test]
 #[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]

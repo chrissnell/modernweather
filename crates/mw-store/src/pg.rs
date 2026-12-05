@@ -344,7 +344,8 @@ impl Pool {
         Ok(())
     }
 
-    /// Open the pool and re-assert **D-62** on its first connection.
+    /// Open the pool, re-assert **D-62** on its first connection, and bring the weather
+    /// schema up to date (**D-8**) before the pool is returned.
     ///
     /// `Err` carries the outcome to return: a version that is wrong is a component error,
     /// and so is a connection that could not be made.
@@ -403,8 +404,9 @@ impl Pool {
         // tables that do not exist yet (docs/database-provisioning.md §3.1).
         let migrated = tokio::select! {
             () = cx.cancelled() => {
-                // Closing the pool ends the sessions, so the server rolls back the migration
-                // in flight and releases the migrator's advisory lock.
+                // The migration in flight never commits: closing the pool ends the sessions,
+                // and the server rolls it back and releases the advisory lock when the
+                // statement it is running ends, so a restart may wait on that lock.
                 pool.close().await;
                 return Err(Ok(()));
             }
