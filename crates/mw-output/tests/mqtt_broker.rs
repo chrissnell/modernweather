@@ -298,3 +298,30 @@ async fn a_discovery_message_over_ten_kib_goes_through() {
         got.iter().map(|p| p.payload.len()).collect::<Vec<_>>()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mosquitto broker; run ci/mqtt/run-tests.sh"]
+async fn switching_off_leaves_another_servers_devices_alone() {
+    let ours = settings(PASSWORD, "shared");
+    let mut theirs = ours.clone();
+    theirs.topics.prefix = "mw-shared-barn".into();
+    say(ours.topics.discovery(3), "{}", true).await;
+    say(theirs.topics.discovery(3), "{}", true).await;
+
+    let (cx, _token) = cx("mqtt:retire");
+    let mut retire = Retire::new(
+        ComponentId::new("mqtt:retire").expect("valid"),
+        ours.clone(),
+    );
+    retire.tick(&cx).await.expect("cleans up");
+
+    let mine = watch(ours.topics.discovery(3), Duration::from_secs(1)).await;
+    assert!(mine.iter().all(|p| p.payload.is_empty()), "{mine:?}");
+    let other = watch(theirs.topics.discovery(3), Duration::from_secs(1)).await;
+    assert!(
+        other.iter().any(|p| !p.payload.is_empty()),
+        "the other server's device is still there"
+    );
+    // Leave the broker as it was.
+    say(theirs.topics.discovery(3), "", true).await;
+}

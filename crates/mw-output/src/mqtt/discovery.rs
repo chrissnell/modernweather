@@ -24,7 +24,7 @@ pub struct Device<'a> {
 
 /// The discovery message for one station.
 pub fn message(topics: &Topics, device: &Device<'_>, fields: &[Field]) -> Value {
-    let node = format!("modernweather_{}", device.id);
+    let node = topics.object_id(device.id);
     let mut components = Map::new();
     for field in fields {
         let id = format!("{node}_{}", field.name);
@@ -218,6 +218,30 @@ mod tests {
             "{packet} bytes: no longer proves rumqttc's 10 KiB default is too small"
         );
         assert!(packet < crate::mqtt::client::MAX_PACKET, "{packet} bytes");
+    }
+
+    #[test]
+    fn another_topic_prefix_gives_other_ids() {
+        let seen: BTreeSet<&'static str> = ["out_temp"].into_iter().collect();
+        let device = Device {
+            id: 3,
+            name: "Barn",
+            model: "davis",
+            page: None,
+            version: "1.2.3",
+        };
+        let barn = Topics {
+            prefix: "barn/weather".into(),
+            discovery: "homeassistant".into(),
+        };
+        let got = message(&barn, &device, &advertised(&seen));
+        assert_eq!(got["device"]["identifiers"], json!(["barn_weather_3"]));
+        assert_eq!(
+            got["components"]["barn_weather_3_out_temp"]["unique_id"],
+            json!("barn_weather_3_out_temp")
+        );
+        let house = message(&topics(), &device, &advertised(&seen));
+        assert_ne!(got["device"]["identifiers"], house["device"]["identifiers"]);
     }
 
     #[test]
