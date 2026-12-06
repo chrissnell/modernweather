@@ -1653,7 +1653,7 @@ lost**. `disposition` is a closed vocabulary — `stored`, `spooled`, `dropped`,
 
 ### 5.10 Metrics are not logs
 
-**Decision: Prometheus text exposition on an additive `/metrics` route on the one listener**, via the
+**Decision: Prometheus text exposition on a `/metrics` route on the management socket, outside its login guard** (moved off the public listener so the public site does not expose it), via the
 `metrics` facade and `metrics-exporter-prometheus`, with the same numbers available as JSON on the
 management API for the UI to read without a scraper.
 
