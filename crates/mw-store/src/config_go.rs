@@ -419,7 +419,7 @@ pub enum ConfigGoError {
          its own SSID, e.g. -12 and -13, before importing."
     )]
     SameCallsignTwice {
-        /// The call sign, upper-cased.
+        /// The call sign, as parsed.
         callsign: String,
         /// The first device.
         first: String,
@@ -2974,7 +2974,7 @@ pub fn translate(
         }
     }
     for account in accounts {
-        changes.push(Change::PutService(account.finish(&mut report)));
+        changes.push(Change::PutService(account.finish(&mut report)?));
     }
 
     // ---- the forecast account ----
@@ -3195,22 +3195,6 @@ impl Account {
             if a.aprs_comment != s.aprs_comment {
                 return Err(disagree("comment"));
             }
-            let call = |p: &Pairing| {
-                p.remote_station_id
-                    .as_deref()
-                    .map(|c| c.trim().to_ascii_uppercase())
-            };
-            if let Some(mine) = s.pairings.first().and_then(call) {
-                for (other, m) in self.write.pairings.iter().zip(&self.members) {
-                    if call(other).as_deref() == Some(mine.as_str()) {
-                        return Err(ConfigGoError::SameCallsignTwice {
-                            callsign: mine,
-                            first: m.station.clone(),
-                            second: member.station,
-                        });
-                    }
-                }
-            }
         }
         self.write.pairings.extend(s.pairings);
         self.members.push(member);
@@ -3225,7 +3209,11 @@ impl Account {
     /// or call sign is a plan refusal, and that stops every uploader on the node. When it
     /// was uploading for none, the account is off and every pairing is kept, so turning it
     /// on is one toggle.
-    fn finish(mut self, report: &mut Report) -> ServiceWrite {
+    ///
+    /// D6 is checked here, over the pairings actually written and with the planner's own
+    /// call-sign parse: `NW5W` and `NW5W-0` are one login, and a duplicate that got through
+    /// would refuse every uploader on the node at the first boot.
+    fn finish(mut self, report: &mut Report) -> Result<ServiceWrite, ConfigGoError> {
         let any_ready = self.members.iter().any(|m| m.ready);
         self.write.enabled = any_ready;
         let mut kept = Vec::new();
@@ -3256,11 +3244,30 @@ impl Account {
             );
         }
         self.write.pairings = kept;
+        if self.kind == "aprs" {
+            let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+            for p in &self.write.pairings {
+                let Some(call) = p
+                    .remote_station_id
+                    .as_deref()
+                    .and_then(|t| mw_aprs::Callsign::parse(t).ok())
+                else {
+                    continue;
+                };
+                if let Some(first) = seen.insert(call.to_string(), &p.station_key) {
+                    return Err(ConfigGoError::SameCallsignTwice {
+                        callsign: call.to_string(),
+                        first: first.to_string(),
+                        second: p.station_key.clone(),
+                    });
+                }
+            }
+        }
         // Named after the first station on it, as a one-station account always was.
         if let Some(first) = self.write.pairings.first() {
             self.write.name = format!("{}-{}", self.prefix, first.station_key);
         }
-        self.write
+        Ok(self.write)
     }
 }
 
@@ -5131,6 +5138,56 @@ mod tests {
             matches!(&e, ConfigGoError::RadioSendsOneStation { .. }),
             "{e}"
         );
+    }
+
+    /// D6 with the planner's parse: `NW5W` and `NW5W-0` are the same login.
+    #[tokio::test]
+    async fn the_same_callsign_spelled_two_ways_is_refused() {
+        let scratch = Scratch::new("aprs-dup");
+        let e = translated(
+            &scratch,
+            &[
+                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
+                                      timezone, latitude, longitude, aprs_enabled,
+                                      aprs_callsign)
+                 VALUES (1, 1, 'backyard', 'davis', 1, '/dev/ttyUSB0', 19200, 'America/Denver',
+                         45.1, -122.0, 1, 'NW5W');",
+                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
+                                      timezone, latitude, longitude, aprs_enabled,
+                                      aprs_callsign)
+                 VALUES (2, 1, 'garden', 'davis', 1, '/dev/ttyUSB1', 19200, 'America/Denver',
+                         45.2, -122.1, 1, 'nw5w-0');",
+            ],
+        )
+        .await
+        .expect_err("refused");
+        assert!(
+            matches!(&e, ConfigGoError::SameCallsignTwice { callsign, .. } if callsign == "NW5W"),
+            "{e}"
+        );
+    }
+
+    /// A device Go was skipping is not on the account, so its call sign cannot clash.
+    #[tokio::test]
+    async fn a_skipped_devices_callsign_does_not_count() {
+        let scratch = Scratch::new("aprs-dup-skipped");
+        translated(
+            &scratch,
+            &[
+                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
+                                      timezone, latitude, longitude, aprs_enabled,
+                                      aprs_callsign)
+                 VALUES (1, 1, 'backyard', 'davis', 1, '/dev/ttyUSB0', 19200, 'America/Denver',
+                         45.1, -122.0, 1, 'NW5W-12');",
+                // No coordinates, so Go was not beaconing it.
+                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
+                                      timezone, aprs_enabled, aprs_callsign)
+                 VALUES (2, 1, 'garden', 'davis', 1, '/dev/ttyUSB1', 19200, 'America/Denver',
+                         1, 'NW5W-12');",
+            ],
+        )
+        .await
+        .expect("the skipped device is left off the account");
     }
 
     /// **One station with three services.** `uploader.name` is UNIQUE across kinds, so the

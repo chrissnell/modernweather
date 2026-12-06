@@ -262,7 +262,7 @@ pub struct StorageInput {
 }
 
 /// One station a service is turned on for.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct PairingInput {
     /// Which station.
     pub station_key: String,
@@ -274,6 +274,19 @@ pub struct PairingInput {
     /// Never returned.
     #[serde(default)]
     pub remote_station_key: Option<String>,
+}
+
+impl std::fmt::Debug for PairingInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingInput")
+            .field("station_key", &self.station_key)
+            .field("remote_station_id", &self.remote_station_id)
+            .field(
+                "remote_station_key",
+                &self.remote_station_key.as_ref().map(|_| "<set>"),
+            )
+            .finish()
+    }
 }
 
 /// One upload service, as its page submits it — the account and its stations together.

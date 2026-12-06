@@ -1,7 +1,8 @@
 <!--
   APRS / CWOP keeps its own words (call sign, symbol, digipeater path): they are the words on
-  the licence. Each station has its own call sign here; the passcode is worked out from it. A TNC serial port is exclusive, so pointing this at a port a
-  station already uses is a save-time error on the field, from the server's plan.
+  the licence. Each station has its own call sign here; the passcode is worked out from it.
+  A TNC serial port is exclusive, so pointing this at a port a station already uses is a
+  save-time error on the field, from the server's plan.
 -->
 <script lang="ts">
   import FailureNotice from '$lib/components/FailureNotice.svelte';
@@ -91,7 +92,7 @@
   function build(): Schemas['ServiceInput'] {
     const stations = Object.entries(pairings)
       .filter(([, c]) => c.trim() !== '')
-      .map(([station_key, c]) => ({ station_key, remote_station_id: c.trim() }));
+      .map(([station_key, c]) => ({ station_key, remote_station_id: c.trim().toUpperCase() }));
     sent = stations.map((p) => p.station_key);
     return {
       name: view?.name ?? SERVICE,
@@ -389,17 +390,14 @@
                 <td class="name">{station.name}</td>
                 <td>
                   <input
-                    class="w-sm code"
+                    class="w-sm code callsign"
                     value={pairings[station.key] ?? ''}
                     aria-label={copy.aprs.callsignFor(station.name)}
                     aria-invalid={rowError ? true : undefined}
                     autocomplete="off"
                     spellcheck="false"
                     oninput={(e) =>
-                      (pairings = {
-                        ...pairings,
-                        [station.key]: e.currentTarget.value.toUpperCase()
-                      })}
+                      (pairings = { ...pairings, [station.key]: e.currentTarget.value })}
                   />
                   {#if rowError}<p class="row-error">{rowError}</p>{/if}
                 </td>
@@ -471,6 +469,10 @@
   }
   .code {
     font-family: var(--font-mono);
+  }
+  /* Shown upper-case as typed; `build()` upper-cases what is sent. */
+  .callsign {
+    text-transform: uppercase;
   }
   .name {
     font-weight: 550;
