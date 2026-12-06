@@ -4,9 +4,8 @@
 //!
 //! `docs/component-model.md` §4.1b: **`LatestSnapshot` hard, `ReadingStore` soft,
 //! `ForecastStore` soft, `AlertStore` soft, `SnowCache` soft**, providing `HttpRoutes`.
-//! `AlertStore` is the one this build does not declare, because `/alerts` is not carried
-//! forward (**D-69**) and a requirement for a capability no handler reads is a declaration
-//! nobody checks.
+//! `AlertStore` is not declared, because `/alerts` is not carried forward (**D-69**);
+//! `AlertReader` is, soft, for the owned `/api/alerts` the weather page's pills read.
 //!
 //! **The hard set being exactly `{LatestSnapshot}` is the whole of D-48**, and M4-1
 //! recorded that nothing asserted it. [`tests::the_hard_needs_are_exactly_the_snapshot`] is
@@ -47,9 +46,9 @@ use axum::http::{HeaderMap, Response, StatusCode, Uri};
 use axum::routing::any;
 use axum::Router;
 use mw_component::{
-    Builder, Capability, ComponentError, ComponentId, ComponentSpec, ConfigDigest, Cx, Deferred,
-    ForecastStore, LatestSnapshot, Methods, Need, Provision, Publisher, ReadingStore, RouteEntry,
-    RouteManifest, RouteProvider, Scope, Serve, SnowCache, Store, Trigger,
+    AlertReader, Builder, Capability, ComponentError, ComponentId, ComponentSpec, ConfigDigest, Cx,
+    Deferred, ForecastStore, LatestSnapshot, Methods, Need, Provision, Publisher, ReadingStore,
+    RouteEntry, RouteManifest, RouteProvider, Scope, Serve, SnowCache, Store, Trigger,
 };
 use tracing::info;
 
@@ -79,6 +78,8 @@ pub struct Handlers {
     pub store: Deferred<Arc<dyn Store>>,
     /// `/forecast`'s read.
     pub forecasts: Deferred<Arc<dyn ForecastStore>>,
+    /// `/api/alerts`'s read.
+    pub alerts: Deferred<Arc<dyn AlertReader>>,
     /// `/snow`'s read.
     pub snow: Deferred<Arc<dyn SnowCache>>,
     /// `/span`'s 60-second prefix cache (**D-54**).
@@ -94,6 +95,7 @@ impl std::fmt::Debug for Handlers {
             .field("stations", &self.directory.stations().len())
             .field("store", &self.store.is_available())
             .field("forecasts", &self.forecasts.is_available())
+            .field("alerts", &self.alerts.is_available())
             .field("snow", &self.snow.is_available())
             .finish_non_exhaustive()
     }
@@ -178,7 +180,7 @@ impl RouteState {
 
 /// Every path `api:legacy` claims, as the pure declaration **D-51** puts on the provision.
 ///
-/// `Methods::ANY` on all seven, which is the frozen surface's actual behaviour rather than
+/// `Methods::ANY` on all eight, which is the frozen surface's actual behaviour rather than
 /// a shortcut: no Go route calls `.Methods(...)`, so `POST /latest` returns the same body
 /// as `GET` and W1 pinned that (Q-17).
 ///
@@ -197,6 +199,7 @@ pub fn manifest() -> RouteManifest {
             RouteEntry::exact("/forecast/{span}", Methods::ANY),
             RouteEntry::exact("/almanac", Methods::ANY),
             RouteEntry::exact("/api/stations", Methods::ANY),
+            RouteEntry::exact("/api/alerts", Methods::ANY),
         ],
     )
 }
@@ -241,6 +244,7 @@ pub fn routes(state: Arc<RouteState>) -> Router {
         .route("/forecast/{span}", any(forecast))
         .route("/almanac", any(almanac))
         .route("/api/stations", any(stations))
+        .route("/api/alerts", any(alerts))
         .with_state(state)
 }
 
@@ -406,6 +410,23 @@ async fn stations(
     crate::stations::handle(&h, &host_of(&uri, &headers))
 }
 
+async fn alerts(
+    State(state): State<Arc<RouteState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    let Some(h) = state.handlers() else {
+        return unmounted();
+    };
+    crate::alerts::handle(
+        &h,
+        &host_of(&uri, &headers),
+        &Params::parse(query.as_deref()),
+    )
+    .await
+}
+
 /// Why `api:legacy` could not be planned.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LegacyPlanError {
@@ -499,6 +520,7 @@ pub fn register<C: LegacyConfig>(
                     // documentation.
                     let store = cx.deferred::<Arc<dyn Store>>()?;
                     let forecasts = cx.deferred::<Arc<dyn ForecastStore>>()?;
+                    let alerts = cx.deferred::<Arc<dyn AlertReader>>()?;
                     let snow = cx.deferred::<Arc<dyn SnowCache>>()?;
                     info!(
                         websites = directory.websites().len(),
@@ -515,6 +537,7 @@ pub fn register<C: LegacyConfig>(
                             snapshot,
                             store,
                             forecasts,
+                            alerts,
                             snow,
                             span_cache: SpanCache::new(),
                         }),
@@ -527,6 +550,7 @@ pub fn register<C: LegacyConfig>(
             Need::hard(Capability::LatestSnapshot),
             Need::soft(Capability::ReadingStore),
             Need::soft(Capability::ForecastStore),
+            Need::soft(Capability::AlertReader),
             Need::soft(Capability::SnowCache),
         ])
         .provides([Provision::routes(manifest())])
@@ -834,9 +858,11 @@ mod tests {
             vec![
                 Capability::ReadingStore,
                 Capability::ForecastStore,
+                Capability::AlertReader,
                 Capability::SnowCache
             ],
-            "AlertStore is absent because /alerts is not carried forward (D-69)"
+            "AlertStore is absent because /alerts is not carried forward (D-69); AlertReader \
+             serves /api/alerts"
         );
         // Read access only: nothing on this surface writes.
         assert!(
@@ -847,13 +873,13 @@ mod tests {
         );
     }
 
-    /// The manifest covers the five frozen patterns and the two coupled ones, every one of
-    /// them `ANY` (Q-17), in one `Scope::Any` table.
+    /// The manifest covers the five frozen patterns and the three coupled or owned ones,
+    /// every one of them `ANY` (Q-17), in one `Scope::Any` table.
     #[test]
     fn the_manifest_declares_every_path_for_every_method() {
         let m = manifest();
         assert_eq!(m.scope, Scope::Any);
-        assert_eq!(m.entries.len(), 7);
+        assert_eq!(m.entries.len(), 8);
         for entry in &m.entries {
             assert_eq!(entry.methods, Methods::ANY, "{}", entry.pattern);
             assert_eq!(entry.matching, Match::Exact, "{}", entry.pattern);
@@ -864,6 +890,7 @@ mod tests {
         }
         assert!(patterns.contains(&"/almanac"));
         assert!(patterns.contains(&"/api/stations"));
+        assert!(patterns.contains(&"/api/alerts"));
     }
 
     /// The provision carries the manifest, which is what makes a duplicate route a
