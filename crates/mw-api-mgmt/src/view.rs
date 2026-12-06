@@ -463,6 +463,9 @@ pub struct ConfigView {
     /// Forecasts and alerts, if an account is configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecasts: Option<ForecastsView>,
+    /// The MQTT output, if it was set up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mqtt: Option<crate::mqtt::MqttView>,
 }
 
 impl ConfigView {
