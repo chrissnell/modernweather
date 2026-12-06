@@ -26,7 +26,16 @@ spec:
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with .Values.podAnnotations }}
+      {{- $annotations := dict }}
+      {{- if .Values.metrics.podAnnotations }}
+      {{- $_ := set $annotations "prometheus.io/scrape" "true" }}
+      {{- $_ := set $annotations "prometheus.io/port" (toString .Values.containerPorts.management) }}
+      {{- $_ := set $annotations "prometheus.io/path" "/metrics" }}
+      {{- $_ := set $annotations "prometheus.io/scheme" .Values.metrics.scheme }}
+      {{- end }}
+      {{- /* podAnnotations last, so an explicit value wins over the generated ones. */}}
+      {{- $annotations = mergeOverwrite $annotations (deepCopy (.Values.podAnnotations | default dict)) }}
+      {{- with $annotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
