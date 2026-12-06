@@ -1,0 +1,208 @@
+# Installing ModernWeather on Red Hat, Rocky or Alma Linux
+
+This guide installs ModernWeather and its database on one Red Hat Enterprise Linux, Rocky Linux
+or AlmaLinux machine. For other setups, see [INSTALL.md](../INSTALL.md).
+
+## What you need
+
+- Red Hat Enterprise Linux, Rocky Linux or AlmaLinux 9, on an x86_64 (Intel or AMD) machine.
+  Timescale does not publish its database packages for 64-bit ARM on these systems, or for
+  Fedora. On those, use [Docker Compose](install-docker-compose.md) instead.
+- An account that can use `sudo`.
+- Enough disk and memory for the database: see "How big" in [INSTALL.md](../INSTALL.md#how-big).
+
+## Steps
+
+### 1. Install the database
+
+ModernWeather stores its readings in PostgreSQL with TimescaleDB. Both come from their makers'
+own package repositories.
+
+Add the two repositories:
+
+```bash
+sudo dnf install -y "https://download.postgresql.org/pub/repos/yum/reporpms/EL-$(rpm -E %{rhel})-x86_64/pgdg-redhat-repo-latest.noarch.rpm"
+sudo dnf -qy module disable postgresql
+sudo tee /etc/yum.repos.d/timescale_timescaledb.repo <<EOF
+[timescale_timescaledb]
+name=timescale_timescaledb
+baseurl=https://packagecloud.io/timescale/timescaledb/el/$(rpm -E %{rhel})/\$basearch
+repo_gpgcheck=1
+gpgcheck=0
+enabled=1
+gpgkey=https://packagecloud.io/timescale/timescaledb/gpgkey
+sslverify=1
+sslcacert=/etc/pki/tls/certs/ca-bundle.crt
+metadata_expire=300
+EOF
+```
+
+Install the database, create its files, set it up for this machine's memory, and start it:
+
+```bash
+sudo dnf install -y postgresql17-server timescaledb-2-postgresql-17 timescaledb-toolkit-postgresql-17
+sudo /usr/pgsql-17/bin/postgresql-17-setup initdb
+sudo timescaledb-tune --pg-config=/usr/pgsql-17/bin/pg_config --quiet --yes
+sudo systemctl enable --now postgresql-17
+```
+
+When `dnf` asks whether to import the repositories' signing keys, answer `y`.
+
+### 2. Install ModernWeather
+
+This finds the newest release and installs it:
+
+```bash
+VERSION=$(curl -fsSL https://api.github.com/repos/chrissnell/modernweather/releases/latest \
+  | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p')
+curl -fLO "https://github.com/chrissnell/modernweather/releases/download/v${VERSION}/modernweather-${VERSION}-1.x86_64.rpm"
+sudo dnf install -y "./modernweather-${VERSION}-1.x86_64.rpm"
+```
+
+### 3. Set up ModernWeather's database
+
+```bash
+sudo modernweather db init
+```
+
+It prints one line per step, and every line should start with ✅:
+
+```
+✅ Database server: PostgreSQL 17.12, TimescaleDB 2.32.2
+✅ Login: Login 'modernweather' created
+✅ Database: Database 'modernweather' created
+✅ TimescaleDB: TimescaleDB and TimescaleDB Toolkit enabled
+✅ Connection test: ModernWeather's login connected to 127.0.0.1
+✅ Saved in /var/lib/modernweather/config.db: ModernWeather will connect to postgres://modernweather:***@127.0.0.1:5432/modernweather?sslmode=prefer
+```
+
+It then runs `modernweather db check` for you (see "Check that it worked" below).
+
+What it did:
+
+- created a database login and a database, both called `modernweather`;
+- made a random password for that login and saved it where ModernWeather reads it, so you
+  never see or type it;
+- restarted ModernWeather if it was already running.
+
+Running it again is safe: it gives the login a new password and changes nothing else.
+
+### 4. Start ModernWeather and sign in
+
+```bash
+sudo systemctl enable --now modernweather
+sudo journalctl -u modernweather | grep -A7 'not set up yet'
+```
+
+The second command shows a one-time setup code, like this:
+
+```
+ ModernWeather is not set up yet.
+
+ Open  http://localhost:8081/  on this machine and enter this one-time
+ setup code:
+
+     BSNF-3A5S-F7RG-53DF-TS03-VX1N-PKHQ-HK08-7QW2-CZBT-WJKQ-GTFF-S400
+```
+
+Open `http://localhost:8081/` and enter the code. You will create your administrator account.
+
+**If this machine has no screen**, reach that page from your own computer through SSH. Find the
+machine's address with `hostname -I` (the first address it prints), then run this on your own
+computer and keep it open:
+
+```bash
+ssh -L 8081:localhost:8081 <your-user>@<machine-address>
+```
+
+Now open `http://localhost:8081/` on your own computer. After you have signed in, you can make
+the admin page reachable from your home network: set **System → Advanced → Admin address** to
+`0.0.0.0`, and open the port in the firewall:
+`sudo firewall-cmd --permanent --add-port=8081/tcp && sudo firewall-cmd --reload`.
+
+If the setup code has scrolled away, make a new one:
+
+```bash
+sudo -u modernweather modernweather reset-setup-token --config /var/lib/modernweather/config.db
+```
+
+## Check that it worked
+
+```bash
+sudo modernweather db check
+```
+
+Every line should start with ✅. Once ModernWeather has started, the last line reads
+`✅ Weather tables: Up to date`.
+
+## Using another database server
+
+If PostgreSQL with TimescaleDB already runs on another machine, skip step 1. In step 3, tell
+`db init` where that server is and give it the password of the server's `postgres` user in a
+file, so the password is never typed on a command line:
+
+```bash
+nano pg_admin          # type the postgres password on the first line, save, and exit
+sudo modernweather db init --admin-url postgres://postgres@<database-address>/postgres \
+  --admin-password-file pg_admin
+rm pg_admin
+```
+
+`<database-address>` is the database machine's address (run `hostname -I` on it). ModernWeather
+does not keep the `postgres` password: it creates its own login with its own password, as above.
+
+If ModernWeather must reach the database by a different address than the one you used in
+`--admin-url`, add `--host <that address>`. It is the address saved for ModernWeather to use.
+
+## Troubleshooting
+
+Start with `sudo modernweather db check`. Each ❌ line says what is wrong and the line under it,
+starting `Fix:`, says what to do. On these systems the database service is called
+`postgresql-17`, so where a `Fix:` line says `systemctl … postgresql`, use `postgresql-17`.
+
+**`❌ Database server: TimescaleDB is not installed on this server.`**
+The database server has no TimescaleDB. Do step 1 again and check that
+`dnf list installed timescaledb-2-postgresql-17` finds it.
+
+**`❌ Database server: TimescaleDB is installed but not loaded.`**
+TimescaleDB is installed, but PostgreSQL was not told to load it. Run
+`sudo timescaledb-tune --pg-config=/usr/pgsql-17/bin/pg_config --quiet --yes`, then
+`sudo systemctl restart postgresql-17`, then `sudo modernweather db init` again.
+
+**`❌ Database server: This TimescaleDB is the Apache-only edition, …`**
+The TimescaleDB installed is a cut-down edition. Install `timescaledb-2-postgresql-17` from
+Timescale's repository as in step 1, not a package with `oss` in its name.
+
+**`❌ Database server: The password for the admin login was not accepted.`**
+With `--admin-password-file`, the password in that file is wrong. Check that the file holds only
+the `postgres` user's password, on the first line.
+
+**`❌ Database server: Could not reach the database server: …`**
+ModernWeather cannot connect. On this machine, check that PostgreSQL is running:
+`sudo systemctl status postgresql-17`. For another server, check the address, that PostgreSQL
+there listens on the network (its `listen_addresses` setting), and that no firewall is in the
+way.
+
+**`❌ Database: Database 'modernweather' already exists, belongs to '…' and has … table(s) in it.`**
+ModernWeather only sets up an empty database, so it will not take over one that already holds
+tables. If that is an old ModernWeather database, keep using it: enter its address on the
+**Storage → Weather database** page. Otherwise choose another name with `--database`, for
+example `sudo modernweather db init --database weather`.
+
+**`❌ Login: 'modernweather' is a superuser. ModernWeather's login must not be one.`**
+A login called `modernweather` already exists with full rights over the database server.
+ModernWeather will not run with those. Choose another name with `--user`, for example
+`sudo modernweather db init --user mw`.
+
+**`❌ Connection test: The database server refused ModernWeather's login.`**
+The database server does not let ModernWeather's login connect. The `Fix:` line names a file and
+gives one line to add to it. Open the file with `sudo nano <file>`, paste the line above the
+first line that starts with `host`, save, then run `sudo systemctl reload postgresql-17` and
+`sudo modernweather db init` again.
+
+## Upgrading
+
+Back up first: see [backup-and-restore.md](backup-and-restore.md).
+
+Download the new release's package with step 2's commands and install it the same way. The
+package restarts ModernWeather, which updates its own tables in the database as it starts.

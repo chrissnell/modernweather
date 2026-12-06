@@ -10,7 +10,7 @@ below sets up both ModernWeather and its database, from nothing to your first si
 |---|---|---|
 | Raspberry Pi | [install-raspberry-pi.md](docs/install-raspberry-pi.md) | your station plugs into a Pi |
 | Debian or Ubuntu | [install-debian.md](docs/install-debian.md) | you have a Debian or Ubuntu computer or server |
-| Red Hat, Rocky, Alma or Fedora | [install-rhel.md](docs/install-rhel.md) | you have one of those |
+| Red Hat, Rocky or Alma Linux | [install-rhel.md](docs/install-rhel.md) | you have one of those on an Intel or AMD machine |
 | Docker Compose | [install-docker-compose.md](docs/install-docker-compose.md) | you already use Docker |
 | Kubernetes (Helm) | [install-helm.md](docs/install-helm.md) | you already run a Kubernetes cluster |
 
