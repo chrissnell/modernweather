@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Stop serving `/metrics` on the public website (it answers 404 there, whatever host or tunnel is in front) and serve it on the management port instead, without a login. Then add a chart option that tags the pod so Prometheus finds and collects it on its own.
+**Goal:** Stop serving `/metrics` on the public website (it answers 404 there, whatever host or tunnel is in front) and serve it on the management port instead, without a login. Add a `/healthz` page on the public port for the pod's health checks, which currently use `/metrics`. Then add a chart option that tags the pod so Prometheus finds and collects it on its own.
 
 **Architecture:** Today `boot::build_route_tables` puts `mw_http::metrics_table(...)` into the public route tables every time the config is planned. After this change, `/metrics` is a plain `axum` route that `boot::run` merges into the management router *after* `mw_api_mgmt::router` has wrapped its API in the login guard. A route merged after `.layer(...)` is not covered by that layer, so the endpoint stays outside the login check. The scrape closure still gets rebuilt on every plan, because it captures the snapshot state and the collector slot, and those change when the config is saved. It is published into a `LiveMetrics` slot that lives in `Slots`, so it survives re-plans and is swapped at the same moment as the route tables. The management route reads from that slot.
 
@@ -23,7 +23,7 @@ This is written down as a comment at the merge site (Task 3) so nobody later "fi
 
 ## Things the executor must know
 
-1. **The chart's probes hit `/metrics` on the `http` port** (`packaging/helm/modernweather/values.yaml:175-194`). Once the daemon change ships, those probes get 404 and the pod is killed. They can't move to the management port either, because that port listens only on loopback until the instance is claimed. Task 6 changes them to `tcpSocket` probes on `http`. That's the same check in practice: the old probe only showed that the process accepts HTTP.
+1. **The chart's probes hit `/metrics` on the `http` port** (`packaging/helm/modernweather/values.yaml:175-194`). Once the daemon change ships, those probes get 404 and the pod is killed. They can't move to the management port either, because that port listens only on loopback until the instance is claimed. `tcpSocket` probes are not enough: the kernel completes a TCP connect from the listen backlog, so a wedged daemon would still pass the liveness probe. So the public listener gets its own `/healthz` route (decided 2026-12-05). It takes the slot `/metrics` leaves: a `Scope::Any` table owned by `http:listener`, the shape that already answered the kubelet's `Host: <pod-ip>`. It replies `ok` from the listener and checks nothing else, because a probe that failed on a down database would restart a daemon that is correctly waiting for one. Task 6 points all three probes at it.
 2. **Prometheus can only reach the management port after it binds `0.0.0.0`.** On a claimed install that means `listener.management_listen_addr = 0.0.0.0` (the user's cluster already has it, which is why `http://10.50.0.225/metrics` works). The chart README says so (Task 7).
 3. **If a management TLS certificate is configured, the scrape scheme is `https`.** The chart value `metrics.scheme` covers that.
 4. **Linux vs macOS tests:** see the `docker-linux-builds` memory. A test that fails only on macOS must be checked in the Linux Docker build before it is put down to the platform.
@@ -32,16 +32,16 @@ This is written down as a comment at the merge site (Task 3) so nobody later "fi
 
 | File | Change |
 |---|---|
-| `crates/mw-http/src/lib.rs` | Replace `metrics_table` (a `RouteTable`) with `metrics_router` (a plain `Router`). Update module docs and the unit test. |
+| `crates/mw-http/src/lib.rs` | Replace `metrics_table` (a `RouteTable`) with `metrics_router` (a plain `Router`). Add `health_table` (`/healthz`, owned by the listener). Update module docs and the unit tests. |
 | `crates/mw-http/tests/listener.rs`, `crates/mw-http/tests/tls.rs` | These used `metrics_table` only because it was a handy always-there table. Swap in a local `/probe` table. |
 | `crates/mw-http/src/component.rs`, `crates/mw-http/src/mount.rs` | Doc comments that say "`/metrics` is on the one listener". |
 | `crates/modernweather/src/scrape.rs` (new) | `LiveMetrics` slot, and `with_metrics(mgmt_router, live)`, which merges the route outside the guard. |
 | `crates/modernweather/src/main.rs` | `mod scrape;` |
-| `crates/modernweather/src/boot.rs` | Stop mounting `/metrics` on the public tables. Carry the scrape closure in `Mounted`. Add `Slots::metrics`, publish it at boot, and merge into the management router. Remove the `http:listener` owner filter. |
+| `crates/modernweather/src/boot.rs` | Mount `/healthz` instead of `/metrics` on the public tables. Carry the scrape closure in `Mounted`. Add `Slots::metrics`, publish it at boot, and merge into the management router. Reword the `http:listener` owner filter's comments. |
 | `crates/modernweather/src/admin.rs` | Publish the new scrape closure after a commit. |
 | `crates/modernweather/Cargo.toml` | `tower` dev-dependency for `oneshot`. |
-| `crates/modernweather/tests/boot.rs` | Public `/metrics` → 404. Management `/metrics` → 200. |
-| `packaging/helm/modernweather/values.yaml`, `templates/deployment.yaml`, `README.md` | `metrics.*` values, pod annotations, `tcpSocket` probes. |
+| `crates/modernweather/tests/boot.rs` | Public `/metrics` → 404. Public `/healthz` → 200. Management `/metrics` → 200. |
+| `packaging/helm/modernweather/values.yaml`, `templates/deployment.yaml`, `README.md` | `metrics.*` values, pod annotations, probes on `/healthz`. |
 | `ci/helm/render.sh` | Render checks for the annotations and probes. |
 | `docs/service-architecture.md` | §5.10's one-line decision. |
 
@@ -86,12 +86,43 @@ Replace the test `metrics_is_a_route_table` in `crates/mw-http/src/lib.rs` with:
             .expect("a readable body");
         assert_eq!(&body[..], b"mw_up 1\n");
     }
+
+    /// `/healthz` is the listener's own table: `Scope::Any`, so any `Host` reaches it,
+    /// including the kubelet's `<pod-ip>:<port>`.
+    #[tokio::test]
+    async fn healthz_is_the_listeners_own_table_and_answers_ok() {
+        let table = health_table();
+        assert_eq!(table.owner().as_str(), "http:listener");
+        assert_eq!(table.scope(), Scope::Any);
+        assert_eq!(
+            table.manifest().entries,
+            vec![RouteEntry::exact("/healthz", Methods::READ)]
+        );
+
+        let (mount, _) = Mount::new(vec![table], HostTable::default()).expect("mounts");
+        let resp = mount
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .header(header::HOST, "10.42.0.17:8080")
+                    .body(Body::empty())
+                    .expect("a legal request"),
+            )
+            .await
+            .expect("infallible");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 64)
+            .await
+            .expect("a readable body");
+        assert_eq!(&body[..], b"ok\n");
+    }
 ```
 
-- [ ] **Step 2: Run it to confirm it fails**
+- [ ] **Step 2: Run them to confirm they fail**
 
-Run: `cargo test -p mw-http --lib metrics_router_serves_the_rendered_payload`
-Expected: compile error `cannot find function 'metrics_router'`.
+Run: `cargo test -p mw-http --lib -- metrics_router_serves_the_rendered_payload healthz_is_the_listeners_own_table_and_answers_ok`
+Expected: compile errors, `cannot find function 'metrics_router'` and `cannot find function 'health_table'`.
 
 - [ ] **Step 3: Replace `metrics_table` with `metrics_router`**
 
@@ -121,7 +152,30 @@ pub fn metrics_router(metrics: MetricsRoute) -> Router {
 }
 ```
 
-Fix the imports at the top of `lib.rs`. `ComponentId`, `Methods`, `RouteEntry`, `RouteManifest` and `Scope` are still used by `upload_table`, so only remove what the compiler reports as unused.
+Directly after it, add the health table:
+
+```rust
+/// `/healthz` as a route table, owned by the listener: what the pod's health checks ask.
+///
+/// Answers `ok` from the listener itself, so it says the process is serving HTTP and
+/// nothing about stations or databases: a check that failed on a down database would
+/// restart a daemon that is correctly waiting for one. `Scope::Any`, so the kubelet's
+/// `Host: <pod-ip>` reaches it. Owned by `http:listener` for the reason `/metrics` was
+/// before it: naming an owner lets [`mount`]'s conflict check report a clash by name.
+pub fn health_table() -> RouteTable {
+    RouteTable::new(
+        // `expect` rather than `?`: the id is a literal this function owns.
+        ComponentId::new(ID).expect("`http:listener` is a legal component id"),
+        RouteManifest::new(
+            Scope::Any,
+            vec![RouteEntry::exact("/healthz", Methods::READ)],
+        ),
+        Router::new().route("/healthz", get(|| async { "ok\n" })),
+    )
+}
+```
+
+The imports stay as they are: `ComponentId`, `Methods`, `RouteEntry`, `RouteManifest` and `Scope` are used by `health_table` and `upload_table`. Remove only what the compiler reports as unused.
 
 - [ ] **Step 4: Update the module docs**
 
@@ -137,12 +191,15 @@ Replace the `# /metrics is a route table like any other` section of the crate do
 //! `metrics-exporter-prometheus` is pinned `default-features = false` in
 //! `[workspace.dependencies]`: with `http-listener` on, the exporter would bind a port of
 //! its own and be a listener-owning site outside this crate.
+//!
+//! The listener's one public table of its own is [`health_table`], `/healthz`, which the
+//! pod's health checks ask.
 ```
 
-- [ ] **Step 5: Run the unit test to confirm it passes**
+- [ ] **Step 5: Run the unit tests to confirm they pass**
 
-Run: `cargo test -p mw-http --lib metrics_router_serves_the_rendered_payload`
-Expected: PASS. (The integration tests in `tests/` will not compile yet. Task 2 fixes them.)
+Run: `cargo test -p mw-http --lib -- metrics_router_serves_the_rendered_payload healthz_is_the_listeners_own_table_and_answers_ok`
+Expected: 2 passed. (The integration tests in `tests/` will not compile yet. Task 2 fixes them.)
 
 - [ ] **Step 6: Commit (after Task 2, so the crate builds)**
 
@@ -200,11 +257,12 @@ Then, in this file:
 Append to `crates/mw-http/tests/listener.rs`:
 
 ```rust
-/// `/metrics` is the management socket's (it is merged there by the binary). A public
-/// listener with only ordinary tables mounted answers it with the one 404.
+/// `/metrics` is the management socket's (it is merged there by the binary). The public
+/// listener answers it with the one 404 for every host, and answers `/healthz` for every
+/// host, which is what the pod's health checks rely on.
 #[tokio::test]
-async fn the_public_listener_does_not_serve_metrics() {
-    let mount = mount(vec![frozen_like()]);
+async fn the_public_listener_serves_healthz_and_not_metrics() {
+    let mount = mount(vec![mw_http::health_table(), frozen_like()]);
     let bound = bind(&any_port(), mount.router(), None)
         .await
         .expect("bindable");
@@ -214,9 +272,12 @@ async fn the_public_listener_does_not_serve_metrics() {
         let _ = stopped.await;
     });
     let client = async move {
-        for host in ["localhost", "weather.example.com", "10.0.0.5"] {
+        for host in ["localhost", "weather.example.com", "10.0.0.5:8080"] {
             let r = request(addr, host, "/metrics").await;
             assert!(r.starts_with("HTTP/1.1 404"), "{host}: {r}");
+            let h = request(addr, host, "/healthz").await;
+            assert!(h.starts_with("HTTP/1.1 200 OK"), "{host}: {h}");
+            assert!(h.ends_with("ok\n"), "{host}: {h}");
         }
         stop.send(()).expect("still listening");
     };
@@ -254,16 +315,16 @@ Check with `grep -n metrics crates/mw-http/tests/tls.rs` that nothing else asser
 In `crates/mw-http/src/component.rs`:
 - crate-level doc (around line 7): replace "`/metrics` had to be served before any component existed" with "the public site's 404 had to be served before any component existed".
 - `fn management` doc: replace "`/metrics` is on the one listener and every node has a `listener` row" with "every node has a `listener` row".
-- `register` doc: replace the sentence starting "`/metrics` is on the one listener (§5.10)" through "...says it does." with: "The schema's `listener` row is seeded with defaults, so every node has an address. A node with no website and no station still answers `404 page not found`, which is what `mw_pipeline::snapshot`'s note about a node with no frozen route table says it does."
-- the `.requires(...)` comment: "a node whose only route table is the listener's own `/metrics` plans and serves" → "a node with no route provider plans and serves".
-- test doc `the_route_subscription_is_soft`: "a node whose only table is `/metrics`" → "a node with no route provider".
+- `register` doc: replace the sentence starting "`/metrics` is on the one listener (§5.10)" through "...says it does." with: "The schema's `listener` row is seeded with defaults, so every node has an address. A node with no website and no station still serves `/healthz` and still answers `404 page not found`, which is what `mw_pipeline::snapshot`'s note about a node with no frozen route table says it does."
+- the `.requires(...)` comment: "the listener's own `/metrics`" → "the listener's own `/healthz`".
+- test doc `the_route_subscription_is_soft`: "a node whose only table is `/metrics`" → "a node whose only table is `/healthz`".
 
-In `crates/mw-http/src/mount.rs`, the `RouteConflict` doc: replace "This check exists for the one that does not -- the listener's own `/metrics` table (§5.10) -- and because" with "This check exists for any table that does not, and because".
+In `crates/mw-http/src/mount.rs`, the `RouteConflict` doc: replace "the listener's own `/metrics` table (§5.10)" with "the listener's own `/healthz` table".
 
 - [ ] **Step 5: Run the whole crate**
 
 Run: `cargo test -p mw-http`
-Expected: all pass, including `the_public_listener_does_not_serve_metrics`.
+Expected: all pass, including `the_public_listener_serves_healthz_and_not_metrics`.
 
 Run: `cargo clippy -p mw-http --all-targets -- -D warnings`
 Expected: no warnings.
@@ -272,7 +333,7 @@ Expected: no warnings.
 
 ```bash
 git add crates/mw-http
-git commit -m "mw-http: /metrics is a management router, not a public route table"
+git commit -m "mw-http: /metrics is a management router; /healthz is the listener's own table"
 ```
 
 ---
@@ -489,12 +550,12 @@ to
 ```rust
             render()
         });
-    let mut tables = Vec::new();
+    let mut tables = vec![mw_http::health_table()];
 ```
 
 Keep the closure body (the two sweeps and their comments) unchanged. Add `metrics,` to the `Ok(Mounted { ... })` literal (~line 1429).
 
-Update the doc table on `build_route_tables` (~line 1206): delete the row `` | `/metrics` | none -- §5.10 puts it on the one listener, so every node has it | ``. Below the table, add: "`/metrics` is not a table here. Its renderer is built here and carried out in [`Mounted`] for the management socket (`crate::scrape`)."
+Update the doc table on `build_route_tables` (~line 1206): replace the row `` | `/metrics` | none -- §5.10 puts it on the one listener, so every node has it | `` with `` | `/healthz` | none -- the pod's health checks ask it, so every node has it | ``. Below the table, add: "`/metrics` is not a table here. Its renderer is built here and carried out in [`Mounted`] for the management socket (`crate::scrape`)."
 
 - [ ] **Step 3: `into_parts` returns the renderer too**
 
@@ -561,38 +622,19 @@ with
 
 `admin.install_router(mgmt_router.clone())` already follows, so every re-plan's management socket keeps the route.
 
-- [ ] **Step 5: Remove the `http:listener` exemption from both pairing checks**
+- [ ] **Step 5: Keep the `http:listener` exemption, and reword it for `/healthz`**
 
-Nothing owned by `http:listener` is mounted any more. In `assert_mounted_tables_match` (~line 973) and `assert_route_tables_match_the_plan` (~line 1645):
-- delete `.filter(|owner| owner != mw_http::ID)`
-- delete the comment above it that begins "`http:listener` owns `/metrics`"
+The listener still owns one table, `/healthz`, so both pairing checks keep `.filter(|owner| owner != mw_http::ID)`. Only the reasons change:
+- `assert_mounted_tables_match` (~line 973): the comment "`http:listener` owns `/metrics` and provides nothing (§5.10)" → "`http:listener` owns `/healthz` and provides nothing".
+- `assert_route_tables_match_the_plan` (~line 1645): "`http:listener` owns `/metrics` and provides nothing: §5.10 makes that route the listener's own rather than a component's" → "`http:listener` owns `/healthz` and provides nothing: that route is the listener's own rather than a component's".
+- The test (~line 3193): the comment "by design (§5.10)" → "by design (`/healthz`)", and `.expect("`http:listener` owns `/metrics` and provides nothing")` → `.expect("`http:listener` owns `/healthz` and provides nothing")`.
 
-In the test that exercises it (~line 3193), delete the last block:
-
-```rust
-        // And the listener itself is mounted and never planned, by design (§5.10).
-        cfg.mount = Some(mount(&["a:one", "b:two", mw_http::ID]));
-        assert_route_tables_match_the_plan(&cfg, &agreeing)
-            .expect("`http:listener` owns `/metrics` and provides nothing");
-```
-
-In its place, add the reverse assertion, which is now the true one:
-
-```rust
-        // The listener mounts nothing of its own any more: a table it owned would be
-        // mounted-not-planned like any other.
-        cfg.mount = Some(mount(&["a:one", "b:two", mw_http::ID]));
-        let err = assert_route_tables_match_the_plan(&cfg, &agreeing)
-            .expect_err("`http:listener` provides no routes");
-        assert!(format!("{err:#}").contains("mounted-not-planned"));
-```
-
-Also fix two stale comments: the doc near line 19 ("because `/metrics` had to be served before any component existed") becomes "because the public 404 had to be served before any component existed". At ~line 2536 ("The one listener, planned unconditionally: §5.10 puts `/metrics` on it"), replace the `/metrics` reason with "every node serves the public 404 and the management socket". At ~line 3113, change "still serves `/metrics`, `/privacy` and `/support`" to "still serves `/privacy` and `/support`".
+Also fix three stale comments: the doc near line 19 ("because `/metrics` had to be served before any component existed") becomes "because `/healthz` and the public 404 had to be served before any component existed". At ~line 2536 ("The one listener, planned unconditionally: §5.10 puts `/metrics` on it"), replace the `/metrics` reason with "every node serves `/healthz` and the management socket". At ~line 3113, change "still serves `/metrics`, `/privacy` and `/support`" to "still serves `/healthz`, `/privacy` and `/support`".
 
 - [ ] **Step 6: Build and run the crate's unit tests**
 
 Run: `cargo test -p modernweather --bin modernweather`
-Expected: all pass. If `mw_http::ID` becomes unused in `boot.rs` non-test code, the compiler says so; that's fine as long as the test still uses it.
+Expected: all pass.
 
 Run: `cargo clippy -p modernweather --all-targets -- -D warnings`
 Expected: clean.
@@ -601,7 +643,7 @@ Expected: clean.
 
 ```bash
 git add crates/modernweather/src/boot.rs crates/modernweather/src/admin.rs
-git commit -m "modernweather: serve /metrics on the management port only"
+git commit -m "modernweather: serve /metrics on the management port only; /healthz on the public one"
 ```
 
 ---
@@ -633,6 +675,10 @@ Replace the block that starts `// 4: it serves /metrics.` and ends after the `mw
         public.starts_with("HTTP/1.1 404"),
         "the public site must not expose /metrics: {public}"
     );
+    // What the pod's health checks ask, on an unconfigured node.
+    let health = get(port, "/healthz").await;
+    assert!(health.starts_with("HTTP/1.1 200 OK"), "{health}");
+    assert!(health.ends_with("ok\n"), "{health}");
 ```
 
 In the file's header quote, change "serves `/metrics`" to "serves `/metrics` on the management port".
@@ -650,12 +696,12 @@ Expected: all pass.
 
 ```bash
 git add crates/modernweather/tests/boot.rs
-git commit -m "tests: /metrics answers on the management port and 404s on the public one"
+git commit -m "tests: /metrics on the management port, 404 and /healthz on the public one"
 ```
 
 ---
 
-### Task 6: Helm — Prometheus pod annotations and probes that don't use `/metrics`
+### Task 6: Helm — Prometheus pod annotations, and probes on `/healthz`
 
 **Files:**
 - Modify: `packaging/helm/modernweather/values.yaml` (probes ~lines 175-194; new `metrics` block)
@@ -673,9 +719,9 @@ grep -q 'prometheus.io/scrape: "true"' <<<"$out"
 grep -q 'prometheus.io/port: "8081"' <<<"$out"
 grep -q 'prometheus.io/path: /metrics' <<<"$out"
 grep -q 'prometheus.io/scheme: http' <<<"$out"
-# The probes no longer use /metrics, which the public port does not serve.
+# All three probes ask /healthz; none asks /metrics, which the public port does not serve.
 ! grep -q 'path: /metrics' <<<"$out"
-test "$(grep -c 'tcpSocket:' <<<"$out")" -eq 3
+test "$(grep -c 'path: /healthz' <<<"$out")" -eq 3
 
 # Follows a moved management port and an https management socket.
 out="$(deployment --set containerPorts.management=9443 --set metrics.scheme=https)"
@@ -722,22 +768,27 @@ metrics:
 Replace the probe block and its comment (~lines 175-194) with:
 
 ```yaml
-# TCP checks on the public port. `/metrics` is not served there, and the management port
-# listens only on loopback until the instance is claimed, so neither can be an HTTP probe
-# on a fresh install. The old probe showed only that the process accepts connections, and
-# so does this one.
+# `/healthz` on the public port: it answers `ok` from the moment the daemon serves HTTP,
+# whether or not anything has been set up. It checks nothing else, because a down
+# database is something to wait for, not a reason to restart. Not `/metrics`, which only
+# the management port serves, and that port listens only on loopback until the instance
+# is claimed. Not a bare TCP check either: the kernel accepts connections on the
+# daemon's behalf, so a stuck daemon would still pass.
 startupProbe:
-  tcpSocket:
+  httpGet:
+    path: /healthz
     port: http
   periodSeconds: 5
   failureThreshold: 24
 readinessProbe:
-  tcpSocket:
+  httpGet:
+    path: /healthz
     port: http
   periodSeconds: 10
   failureThreshold: 3
 livenessProbe:
-  tcpSocket:
+  httpGet:
+    path: /healthz
     port: http
   periodSeconds: 20
   failureThreshold: 3
@@ -790,7 +841,7 @@ Bump the patch version in `packaging/helm/modernweather/Chart.yaml` (`version:`)
 
 ```bash
 git add packaging/helm/modernweather ci/helm/render.sh
-git commit -m "helm: Prometheus pod annotations for /metrics on the management port; TCP probes"
+git commit -m "helm: Prometheus pod annotations for /metrics on the management port; probes on /healthz"
 ```
 
 ---
@@ -817,8 +868,8 @@ Add a short upgrade note directly under the table:
 ```markdown
 **Upgrading from a chart whose probes used `/metrics`:** the daemon no longer answers
 `/metrics` on the public port, so probes overridden to `httpGet: /metrics` on `http` will
-fail. Use the chart's default `tcpSocket` probes, or point an `httpGet` at a page the
-public site serves.
+fail. Use the chart's defaults, which ask `/healthz`, or change the override's path to
+`/healthz`.
 ```
 
 - [ ] **Step 2: Architecture doc, one line**
@@ -852,7 +903,7 @@ Expected: all green. If a test fails only on macOS, re-run it in the Linux Docke
 - [ ] **Step 2: Check that nothing else still expects `/metrics` on the public port**
 
 Run: `git grep -n '/metrics' -- crates packaging ci | grep -v 'docs/rewrite'`
-Expected: hits only in `mw-http/src/lib.rs` (`metrics_router`), `modernweather/src/scrape.rs`, the tests above, the chart's `prometheus.io/path` and README. Any other hit gets a look.
+Expected: hits only in `mw-http/src/lib.rs` (`metrics_router`), `modernweather/src/scrape.rs`, the tests above, the chart's `prometheus.io/path`, `ci/helm/render.sh`'s negative check and README. Any other hit gets a look.
 
 - [ ] **Step 3: Hand off for deployment (user runs these)**
 
@@ -862,6 +913,7 @@ After the PR merges and the release workflow publishes `sha-<short>`:
 helm upgrade modernweather packaging/helm/modernweather -n <ns> --reuse-values \
   --set image.tag=sha-<short>
 curl -s -o /dev/null -w '%{http_code}\n' https://<public-host>/metrics   # 404
+kubectl get pod -n <ns> -l app.kubernetes.io/name=modernweather          # READY 1/1, no new restarts
 curl -s http://10.50.0.225/metrics | head                                 # Prometheus text
 kubectl get pod -n <ns> -l app.kubernetes.io/name=modernweather \
   -o jsonpath='{.items[0].metadata.annotations}'                          # prometheus.io/*
@@ -873,7 +925,8 @@ Then check in Prometheus that the target is `UP` on `<pod-ip>:8081/metrics`.
 
 ## Self-review notes
 
-- **Public site returns 404 whatever the hostname or tunnel:** the route is gone from the public route tables, so every host falls through to the one 404. Covered by `the_public_listener_does_not_serve_metrics` (three hosts) and the real-binary test.
+- **Public site returns 404 whatever the hostname or tunnel:** the route is gone from the public route tables, so every host falls through to the one 404. Covered by `the_public_listener_serves_healthz_and_not_metrics` (three hosts) and the real-binary test.
+- **Pod health checks keep working, and still catch a frozen daemon:** `/healthz` is a listener-owned `Scope::Any` table, the shape the old `/metrics` probe used, and it answers on an unconfigured node. Covered by `healthz_is_the_listeners_own_table_and_answers_ok` (kubelet-style `Host`), the listener test, the real-binary test and `ci/helm/render.sh`.
 - **Available at `http://10.50.0.225/metrics` alongside the UI:** merged into the management router. Covered by the real-binary test and `scrape::tests`.
 - **Prometheus collects from the pod directly:** `prometheus.io/*` pod annotations, port taken from `containerPorts.management`. Covered by `ci/helm/render.sh`.
 - **Outside the login check, deliberately:** `with_metrics` merges after the guard and says so in its doc comment. `metrics_is_served_without_a_session_and_the_api_is_not` proves both halves.
