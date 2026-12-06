@@ -5,5 +5,6 @@
 //! `mqtt:fold` folds readings into [`Shared`], `mqtt:publish` sends from it on the interval,
 //! and `mqtt:retire` removes the devices from Home Assistant while the output is off.
 
+pub mod board;
 pub mod fields;
 pub mod ha;
