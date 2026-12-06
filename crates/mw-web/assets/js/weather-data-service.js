@@ -13,6 +13,7 @@ const WeatherDataService = (function() {
         latest: '/latest',
         snow: '/snow',
         stationinfo: '/stationinfo',
+        alerts: '/api/alerts',
         span: function(hours) { return '/span/' + hours + 'h'; },
         forecast: function(hours) { return '/forecast/' + hours; }
     };
@@ -41,6 +42,12 @@ const WeatherDataService = (function() {
     // Fetch forecast data
     const fetchForecast = async (hours, stationId) => {
         const url = stationId ? endpoints.forecast(hours) + '?station_id=' + stationId : endpoints.forecast(hours);
+        return WeatherUtils.fetchWithTimeout(url);
+    };
+
+    // Fetch current weather alerts (null on failure, like every fetch here)
+    const fetchAlerts = async (stationId) => {
+        const url = stationId ? endpoints.alerts + '?station_id=' + stationId : endpoints.alerts;
         return WeatherUtils.fetchWithTimeout(url);
     };
 
@@ -294,6 +301,7 @@ const WeatherDataService = (function() {
         fetchSnowData,
         fetchHistoricalData,
         fetchForecast,
+        fetchAlerts,
         fetchStationInfo,
 
         // Helper methods

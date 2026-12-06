@@ -70,6 +70,12 @@ const WeatherApp = (function() {
         
         // Load initial data
         loadInitialData();
+
+        // Weather alerts (only if Aeris Weather is enabled). The script is injected rather
+        // than listed in the page so the HTML stays identical to the Go recording.
+        if (config.aerisWeatherEnabled) {
+            loadAlerts();
+        }
         
         // Set up cleanup handlers
         setupCleanupHandlers();
@@ -88,6 +94,20 @@ const WeatherApp = (function() {
                 tab.addEventListener('click', handleForecastTabClick);
             });
         }
+    };
+
+    // Load weather-alerts.js and start its five-minute refresh
+    const loadAlerts = () => {
+        const script = document.createElement('script');
+        script.src = 'js/weather-alerts.js';
+        script.onload = () => {
+            WeatherAlerts.start({
+                stationId: config.stationID,
+                fetchAlerts: WeatherDataService.fetchAlerts
+            });
+        };
+        script.onerror = () => console.error('Failed to load js/weather-alerts.js');
+        document.head.appendChild(script);
     };
     
     // Handle chart tab clicks
