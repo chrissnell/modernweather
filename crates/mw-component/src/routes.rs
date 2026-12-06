@@ -112,7 +112,7 @@ impl fmt::Display for Methods {
 pub enum Scope {
     /// One configured website, selected by hostname.
     Site(WebsiteId),
-    /// Every host: the frozen REST surface, ingest endpoints, `/metrics`.
+    /// Every host: the frozen REST surface, ingest endpoints, `/healthz`.
     Any,
     /// The management API.
     Management,

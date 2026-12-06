@@ -1,6 +1,6 @@
 //! Metrics are not logs (§5.10).
 //!
-//! **Prometheus text exposition on an additive `/metrics` route on the one listener**, via
+//! **Prometheus text exposition on a `/metrics` route on the management socket**, via
 //! the `metrics` facade and `metrics-exporter-prometheus`. Why Prometheus rather than
 //! counters on a status endpoint: a status endpoint has to invent a format, and the
 //! operator already runs a homelab where a scraper is one more target. It costs nothing

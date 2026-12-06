@@ -217,7 +217,7 @@ pub struct Config {
     ///
     /// `None` is a node whose management API has not been built, which is every
     /// `crate::boot` test that plans without one. `http:listener` plans either way --
-    /// `/metrics` is on the one listener and every node has a `listener` row -- so the
+    /// every node serves `/healthz` and has a `listener` row -- so the
     /// absence is a configuration rather than a wiring error.
     pub(crate) mgmt: Option<mw_http::Management>,
 
