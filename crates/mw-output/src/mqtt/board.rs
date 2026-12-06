@@ -88,12 +88,13 @@ fn lower(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 
 impl StationBoard {
     /// Take in one reading. `received_at` decides staleness; the reading's own `time`
-    /// decides which day it belongs to.
+    /// decides which day it belongs to, unless that is later than `received_at`: a station
+    /// clock running fast must not start tomorrow early.
     pub fn fold(&mut self, reading: &Arc<Reading>, received_at: DateTime<Utc>, zone: Option<Zone>) {
         self.note_metrics(reading);
         let wind = reading.get(MetricKey::WindSpeed);
         self.gust = higher(self.gust, wind);
-        if let Some(day) = self.day_for(local_date(zone, reading.time)) {
+        if let Some(day) = self.day_for(local_date(zone, reading.time.min(received_at))) {
             let temp = reading.get(MetricKey::OutTemp);
             day.high = higher(day.high, temp);
             day.low = lower(day.low, temp);
@@ -279,6 +280,21 @@ mod tests {
             Some(70.0),
             "an older reading is not the latest"
         );
+    }
+
+    #[test]
+    fn a_reading_from_a_fast_station_clock_counts_for_today() {
+        let mut b = StationBoard::default();
+        let received = at(2026, 6, 1, 23, 50);
+        b.fold(&reading(received, Some(70.0), None), received, None);
+        // The station's clock is 40 minutes fast: it says tomorrow, but it is still today.
+        b.fold(
+            &reading(at(2026, 6, 2, 0, 30), Some(90.0), None),
+            received + chrono::Duration::seconds(10),
+            None,
+        );
+        let tick = b.take_tick(at(2026, 6, 1, 23, 55), None);
+        assert_eq!((tick.high, tick.low), (Some(90.0), Some(70.0)));
     }
 
     #[test]
