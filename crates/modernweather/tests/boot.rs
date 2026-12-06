@@ -26,8 +26,8 @@
 #![cfg(not(mw_sanitizer))]
 //!
 //! > `modernweather --config <path>` starts with an empty configuration, converges,
-//! > notifies readiness, serves `/metrics`, and exits cleanly on SIGTERM inside the
-//! > 10-second grace.
+//! > notifies readiness, serves `/metrics` on the management port, and exits cleanly on
+//! > SIGTERM inside the 10-second grace.
 //!
 //! Five claims, one process. It is a subprocess rather than a call into a library because
 //! three of the five are only true of a process: `$NOTIFY_SOCKET` is read from the
@@ -258,8 +258,9 @@ async fn an_empty_configuration_starts_converges_notifies_serves_and_stops() {
          nothing -- the one listener and the asset tree: {ready}"
     );
 
-    // 4: it serves /metrics.
-    let metrics = get(port, "/metrics").await;
+    // 4: it serves /metrics on the management port, without a session, and the public
+    // site does not serve it at all.
+    let metrics = get(management_port, "/metrics").await;
     assert!(metrics.starts_with("HTTP/1.1 200 OK"), "{metrics}");
     assert!(
         metrics.contains("content-type: text/plain; version=0.0.4"),
@@ -269,6 +270,15 @@ async fn an_empty_configuration_starts_converges_notifies_serves_and_stops() {
         metrics.contains("mw_build_info"),
         "the payload is not empty before anything has been counted: {metrics}"
     );
+    let public = get(port, "/metrics").await;
+    assert!(
+        public.starts_with("HTTP/1.1 404"),
+        "the public site must not expose /metrics: {public}"
+    );
+    // What the pod's health checks ask, on an unconfigured node.
+    let health = get(port, "/healthz").await;
+    assert!(health.starts_with("HTTP/1.1 200 OK"), "{health}");
+    assert!(health.ends_with("ok\n"), "{health}");
 
     // **And the five frozen paths fall through to `mw-http`'s 404 rather than a `503`.**
     //
