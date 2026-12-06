@@ -2904,19 +2904,18 @@ mod tests {
         pool.close().await;
     }
 
-    /// A station with coordinates and a callsign, which is what an APRS uploader needs.
+    /// A station with coordinates, which is what an APRS uploader needs from the station row;
+    /// the call sign is on the pairing.
     ///
-    /// `timezone` is set for the reason [`broadcast_station`] records, and the three APRS
-    /// columns are on the **station** row rather than the uploader because the callsign is
-    /// public identity and the position is where the station is (**D-66**).
+    /// `timezone` is set for the reason [`broadcast_station`] records.
     fn beaconing_station(key: &str) -> String {
         format!(
             "INSERT INTO stations (station_key, owning_node_id, name, type, identity_kind,
                                    transport_kind, transport_dev, transport_baud,
-                                   latitude, longitude, aprs_callsign, timezone)
+                                   latitude, longitude, timezone)
              VALUES ('{key}', x'07070707070707070707070707070707', '{key}',
                      'davis', 'fixed', 'serial', '/dev/ttyUSB0', 19200,
-                     45.1, -122.05, 'N0CALL', 'America/Denver')"
+                     45.1, -122.05, 'America/Denver')"
         )
     }
 

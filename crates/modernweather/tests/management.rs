@@ -729,14 +729,13 @@ async fn rotating_a_protocol_secret_restarts_nothing_and_still_takes_effect() {
     terminate(&mut child).await;
 }
 
-/// A station's APRS callsign survives a read-modify-write.
+/// A station's APRS call sign survives a read-modify-write of the station.
 ///
-/// It is the one non-credential column a form has to prefill: `StationView` used to omit it,
-/// so a client that GET-ed a station and PUT it back wrote `NULL` over the callsign — and
-/// `plan()` then refuses the whole configuration while APRS is paired, which makes the
-/// station uneditable.
+/// The call sign is on the station's APRS pairing, not the station row, so a station save
+/// must leave it alone: an APRS pairing with no call sign is a plan refusal, which stops
+/// every uploader on the node.
 #[tokio::test]
-async fn a_round_trip_keeps_the_aprs_callsign() {
+async fn a_station_edit_keeps_its_aprs_call_sign() {
     let scratch = Scratch::new("callsign");
     let config = scratch.path("config.db");
     let notify = scratch.path("notify.sock");
@@ -745,10 +744,17 @@ async fn a_round_trip_keeps_the_aprs_callsign() {
     let pool = mw_store::config_db::open_and_migrate(&config)
         .await
         .expect("the configuration opens");
-    sqlx::query("UPDATE stations SET aprs_callsign = 'W1AW' WHERE station_key = 'backyard'")
+    sqlx::query("INSERT INTO uploader (id, kind, name, enabled) VALUES (1, 'aprs', 'aprs', 0)")
         .execute(&pool)
         .await
-        .expect("the callsign is set");
+        .expect("the APRS account is insertable");
+    sqlx::query(
+        "INSERT INTO station_service (station_key, service, uploader_id, remote_station_id) \
+         VALUES ('backyard', 'aprs', 1, 'W1AW')",
+    )
+    .execute(&pool)
+    .await
+    .expect("the call sign is set");
     pool.close().await;
 
     let socket = notify_socket(&notify);
@@ -756,12 +762,10 @@ async fn a_round_trip_keeps_the_aprs_callsign() {
     wait_ready(&socket).await;
 
     let (_, station) = request(mgmt, "GET", "/api/v1/stations/backyard", None).await;
-    assert_eq!(station["aprs_callsign"], "W1AW");
 
     // What a form does: prefill from the view, change one field, send the result. The
     // credentials are *not* carried back — they are `{"is_set": …}` on the view and a new
-    // value on the input, which is the whole point — but the callsign is, and it has to be
-    // there to be carried.
+    // value on the input, which is the whole point.
     let (status, saved) = request(
         mgmt,
         "PUT",
@@ -774,7 +778,6 @@ async fn a_round_trip_keeps_the_aprs_callsign() {
             "latitude": station["latitude"],
             "longitude": station["longitude"],
             "timezone": station["timezone"],
-            "aprs_callsign": station["aprs_callsign"],
             "wind_dir_correction_degrees": station["wind_dir_correction_degrees"],
             "transport": {
                 "kind": station["transport"]["kind"],
@@ -787,8 +790,12 @@ async fn a_round_trip_keeps_the_aprs_callsign() {
     assert_eq!(status, 200, "{saved}");
 
     let (_, after) = request(mgmt, "GET", "/api/v1/stations/backyard", None).await;
-    assert_eq!(after["aprs_callsign"], "W1AW", "the callsign was erased");
     assert_eq!(after["name"], "Backyard II");
+    let (_, aprs) = request(mgmt, "GET", "/api/v1/services/aprs", None).await;
+    assert_eq!(
+        aprs["stations"][0]["remote_station_id"], "W1AW",
+        "the call sign was erased: {aprs}"
+    );
 
     // And a body whose *shape* is wrong lands on its field rather than on `axum`'s
     // plain-text 400 — §8.5's "an error the client did not predict looks identical to one

@@ -539,9 +539,10 @@ pub struct GoDevice {
 
     /// `aprs_enabled`.
     pub aprs_enabled: bool,
-    /// `aprs_callsign` -- public identity, so it lands on the station row.
+    /// `aprs_callsign` -- lands on the station's APRS pairing.
     pub aprs_callsign: Option<String>,
-    /// `aprs_passcode` -- the account credential, so it lands on the uploader row.
+    /// `aprs_passcode` -- read and not carried: the passcode is always computed from the
+    /// call sign.
     pub aprs_passcode: Option<String>,
     /// `aprs_symbol_table`.
     pub aprs_symbol_table: Option<String>,
@@ -2423,7 +2424,6 @@ pub fn translate(
             longitude: d.longitude,
             altitude_m: d.altitude,
             timezone: Some(timezone),
-            aprs_callsign: d.aprs_callsign.clone(),
             wind_dir_correction_degrees: d
                 .wind_dir_correction
                 .filter(|v| (-360..=360).contains(v))
@@ -2499,7 +2499,6 @@ pub fn translate(
             enabled: true,
             owning_node_id: Some(peer_id.to_vec()),
             identity_kind: "from_registration".to_string(),
-            aprs_callsign: rs.aprs_callsign.clone(),
             // No transport: this station is inventory on this node rather than a component,
             // and its hardware is configured on the node that owns it.
             transport_kind: None,
@@ -2525,6 +2524,12 @@ pub fn translate(
             if !on {
                 continue;
             }
+            // The call sign is public identity, not a credential, so it is quoted for the
+            // operator to type on the APRS page.
+            let callsign = match (service, rs.aprs_callsign.as_deref()) {
+                ("APRS", Some(c)) => format!(" Its call sign was `{c}`."),
+                _ => String::new(),
+            };
             report.push(
                 NoteKind::Action,
                 key.clone(),
@@ -2534,7 +2539,7 @@ pub fn translate(
                      read (A-W7-2). That credential is NOT migrated (D-67), and no pairing \
                      is written: a collector uploads on a satellite's behalf using its OWN \
                      account now, so turn {service} on for this station after entering your \
-                     own credentials."
+                     own credentials.{callsign}"
                 ),
             );
         }
@@ -3972,12 +3977,6 @@ mod tests {
         // The passcode is always computed from the call sign, so it is not carried over.
         assert_eq!(aprs.4, None);
 
-        let callsign: Option<String> =
-            sqlx::query_scalar("SELECT aprs_callsign FROM stations WHERE station_key = 'roof'")
-                .fetch_one(&pool)
-                .await
-                .expect("the callsign");
-        assert_eq!(callsign.as_deref(), Some("N0CALL-1"));
         let pairing: (String, Option<i64>, Option<String>) = sqlx::query_as(
             "SELECT station_key, uploader_id, remote_station_id FROM station_service \
              WHERE service = 'aprs'",

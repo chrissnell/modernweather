@@ -166,9 +166,6 @@ pub struct StationInput {
     /// An IANA time-zone name.
     #[serde(default)]
     pub timezone: Option<String>,
-    /// The APRS callsign — public identity, printed on every packet.
-    #[serde(default)]
-    pub aprs_callsign: Option<String>,
     /// The vane's offset from north, in degrees.
     #[serde(default)]
     pub wind_dir_correction_degrees: i64,

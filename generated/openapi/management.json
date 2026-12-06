@@ -3454,7 +3454,7 @@
               "string",
               "null"
             ],
-            "description": "This API's certificate.\n\nA **path**, not a credential, so it is returned — and it has to be, for\n[`StationView::aprs_callsign`]'s reason: a form that cannot prefill it writes `NULL`\nback, and an unrelated port change would silently turn off TLS on this API."
+            "description": "This API's certificate.\n\nA **path**, not a credential, so it is returned — and it has to be: a form that cannot\nprefill it writes `NULL` back, and an unrelated port change would silently turn off\nTLS on this API."
           },
           "management_tls_key_path": {
             "type": [
@@ -4506,13 +4506,6 @@
             "format": "double",
             "description": "Metres."
           },
-          "aprs_callsign": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The APRS callsign — public identity, printed on every packet."
-          },
           "collecting": {
             "type": "boolean",
             "description": "The \"Collecting readings\" toggle."
@@ -4639,13 +4632,6 @@
             ],
             "format": "double",
             "description": "Metres. The column's name carries its unit so the conversion cannot be done twice."
-          },
-          "aprs_callsign": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The APRS callsign — public identity, printed on every packet, which is why it is on\nthe station and not beside the passcode.\n\n**Returned**, unlike every credential on this type: a form that cannot prefill it\nwrites `NULL` back on the next save, and `plan()` then refuses the whole\nconfiguration while APRS is paired — a station that cannot be edited at all."
           },
           "collecting": {
             "type": "boolean",

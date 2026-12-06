@@ -179,7 +179,6 @@ pub fn station(meta: &pb::StationMeta) -> Option<PeerStation> {
         longitude: meta.longitude.filter(|v| v.is_finite()),
         altitude_m: meta.altitude_m.filter(|v| v.is_finite()),
         timezone: non_empty(&meta.timezone),
-        aprs_callsign: non_empty(&meta.aprs_callsign),
     })
 }
 
@@ -203,10 +202,6 @@ pub fn station_meta(
         longitude: projection.longitude,
         altitude_m: projection.altitude_m,
         timezone: projection.timezone.clone().unwrap_or_default(),
-        // Identity, not a credential (**D-39**). The projection does not carry it, so a
-        // satellite's callsign reaches its collector through the operator rather than
-        // through this field until `StationProjection` grows one; recorded in the PR.
-        aprs_callsign: String::new(),
     }
 }
 

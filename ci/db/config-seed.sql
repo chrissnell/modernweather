@@ -93,9 +93,9 @@ VALUES (x'0193f3c2ad407e9fc5b288ef13a60c42', 'satellite-b',
 
 -- A station received by registration: no local transport, owned by the satellite.
 INSERT INTO stations (id, station_key, owning_node_id, name, type, latitude, longitude,
-                      timezone, aprs_callsign, identity_kind)
+                      timezone, identity_kind)
 VALUES (5, 'satellite-a:backyard', x'0193f3c27a107b649c2e4f1b8a6d0e11', 'backyard', 'davis',
-        39.7392, -104.9903, 'America/Denver', 'W0ABC-13', 'from_registration');
+        39.7392, -104.9903, 'America/Denver', 'from_registration');
 
 -- A received station naming a driver this node has never heard of. A newer peer must be
 -- able to enrol against an older collector (W7 §5.2), so the type vocabulary is constrained

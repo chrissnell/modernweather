@@ -409,14 +409,17 @@ mod tests {
                 .await
                 .expect_err("a migration body applied twice without error");
             let message = err.to_string();
-            // Two phrasings, because SQLite has two for the same fact and the property
+            // Three phrasings, because SQLite has three for the same fact and the property
             // being asserted is "a second application is an error", not which sentence it
             // is. `CREATE TABLE x` says "table x already exists"; `ALTER TABLE x ADD
             // COLUMN y` says "duplicate column name: y" -- which is what
-            // `20261104120000_station_presented_key_and_weatherlink_options.sql` produces,
-            // and it is the same refusal.
+            // `20261104120000_station_presented_key_and_weatherlink_options.sql` produces;
+            // `ALTER TABLE x DROP COLUMN y` says "no such column" -- which is what
+            // `20261205120100_stations_lose_aprs_callsign.sql` produces. The same refusal.
             assert!(
-                message.contains("already exists") || message.contains("duplicate column name"),
+                message.contains("already exists")
+                    || message.contains("duplicate column name")
+                    || message.contains("no such column"),
                 "{}: expected a second application to be refused, got: {message}",
                 migration.description
             );
@@ -1608,13 +1611,6 @@ pub struct StationRow {
     pub wind_dir_correction_degrees: i64,
     /// `presented_key` -- the identifier a non-`fixed` station presents.
     pub presented_key: Option<String>,
-    /// `aprs_callsign` -- public identity, printed on every packet, which is why it is on
-    /// the station row rather than beside the passcode (W7 §6.2).
-    ///
-    /// Read here as well as by [`uploaders`]' join because the **management API** returns it
-    /// (M7-1): a station form that could not prefill it would write `NULL` back on the next
-    /// save, and `mw_output::plan` then refuses the whole configuration while APRS is paired.
-    pub aprs_callsign: Option<String>,
     /// `ingest_secret_hash` -- the protocol secret's hash, where the protocol has one.
     pub ingest_secret_hash: Option<String>,
     /// `transport_kind`. `None` for a station received from a peer.
@@ -1675,7 +1671,7 @@ where
 {
     let rows = sqlx::query(
         "SELECT id, station_key, owning_node_id, name, type, enabled, identity_kind, \
-                presented_key, aprs_callsign, \
+                presented_key, \
                 ingest_secret_hash, latitude, longitude, altitude_m, timezone, \
                 snow_base_distance_mm, snow_season_adjustment_mm, \
                 snow_season_adjustment_set_at, wind_dir_correction_degrees, \
@@ -1703,7 +1699,6 @@ where
                 enabled: flag(&r, "enabled")?,
                 identity_kind: r.get("identity_kind"),
                 presented_key: r.get("presented_key"),
-                aprs_callsign: r.get("aprs_callsign"),
                 ingest_secret_hash: r.get("ingest_secret_hash"),
                 latitude: r.get("latitude"),
                 longitude: r.get("longitude"),

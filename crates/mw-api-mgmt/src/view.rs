@@ -150,14 +150,6 @@ pub struct StationView {
     /// An IANA time-zone name. `None` is a station whose day boundaries happen in UTC.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
-    /// The APRS callsign — public identity, printed on every packet, which is why it is on
-    /// the station and not beside the passcode.
-    ///
-    /// **Returned**, unlike every credential on this type: a form that cannot prefill it
-    /// writes `NULL` back on the next save, and `plan()` then refuses the whole
-    /// configuration while APRS is paired — a station that cannot be edited at all.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub aprs_callsign: Option<String>,
     /// The vane's offset from north, in degrees.
     pub wind_dir_correction_degrees: i64,
     /// The distance a snow gauge reads with no snow under it, in millimetres.
@@ -389,9 +381,9 @@ pub struct ListenerView {
     pub management_port: u16,
     /// This API's certificate.
     ///
-    /// A **path**, not a credential, so it is returned — and it has to be, for
-    /// [`StationView::aprs_callsign`]'s reason: a form that cannot prefill it writes `NULL`
-    /// back, and an unrelated port change would silently turn off TLS on this API.
+    /// A **path**, not a credential, so it is returned — and it has to be: a form that cannot
+    /// prefill it writes `NULL` back, and an unrelated port change would silently turn off
+    /// TLS on this API.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub management_tls_cert_path: Option<String>,
     /// This API's key.

@@ -112,7 +112,6 @@ fn station(key: &str) -> PeerStation {
         longitude: Some(-105.2),
         altitude_m: Some(1800.0),
         timezone: Some("America/Denver".to_string()),
-        aprs_callsign: None,
     }
 }
 

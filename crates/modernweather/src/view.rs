@@ -135,7 +135,6 @@ pub fn of(cfg: &Config, generation: u64) -> ConfigView {
                 longitude: r.longitude,
                 altitude_m: r.altitude_m,
                 timezone: r.timezone.clone(),
-                aprs_callsign: r.aprs_callsign.clone(),
                 wind_dir_correction_degrees: r.wind_dir_correction_degrees,
                 snow_base_distance_mm: r.snow_base_distance_mm,
                 snow_season_adjustment_in: r.snow_season_adjustment_mm.map(inches_of),
@@ -547,7 +546,6 @@ async fn station_write(
         longitude: station.longitude,
         altitude_m: station.altitude_m,
         timezone: blank_to_none(&station.timezone),
-        aprs_callsign: blank_to_none(&station.aprs_callsign),
         wind_dir_correction_degrees: station.wind_dir_correction_degrees,
         snow_base_distance_mm: station.snow_base_distance_mm,
         season_adjustment: season_adjustment_write(

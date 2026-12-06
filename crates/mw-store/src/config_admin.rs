@@ -140,8 +140,6 @@ pub struct StationWrite {
     pub altitude_m: Option<f64>,
     /// `timezone`.
     pub timezone: Option<String>,
-    /// `aprs_callsign` -- public identity, so on the station and not beside the passcode.
-    pub aprs_callsign: Option<String>,
     /// `wind_dir_correction_degrees`.
     pub wind_dir_correction_degrees: i64,
     /// `snow_base_distance_mm`.
@@ -722,7 +720,7 @@ async fn put_station(
             sqlx::query(
                 "UPDATE stations SET name = ?, type = ?, enabled = ?, identity_kind = ?, \
                  presented_key = ?, ingest_secret_hash = ?, latitude = ?, longitude = ?, \
-                 altitude_m = ?, timezone = ?, aprs_callsign = ?, \
+                 altitude_m = ?, timezone = ?, \
                  wind_dir_correction_degrees = ?, snow_base_distance_mm = ?, \
                  snow_season_adjustment_mm = ?, snow_season_adjustment_set_at = ?, \
                  transport_kind = ?, transport_dev = ?, transport_baud = ?, \
@@ -744,7 +742,6 @@ async fn put_station(
             .bind(s.longitude)
             .bind(s.altitude_m)
             .bind(&s.timezone)
-            .bind(&s.aprs_callsign)
             .bind(s.wind_dir_correction_degrees)
             .bind(s.snow_base_distance_mm)
             .bind(adjustment.0)
@@ -793,7 +790,7 @@ async fn put_station(
             // surrogate id reaches the frozen contract.
             "INSERT INTO stations (id, station_key, owning_node_id, name, type, enabled, \
              identity_kind, presented_key, ingest_secret_hash, latitude, longitude, \
-             altitude_m, timezone, aprs_callsign, wind_dir_correction_degrees, \
+             altitude_m, timezone, wind_dir_correction_degrees, \
              snow_base_distance_mm, snow_season_adjustment_mm, \
              snow_season_adjustment_set_at, transport_kind, transport_dev, transport_baud, \
              transport_host, transport_port, transport_url, transport_method, \
@@ -801,7 +798,7 @@ async fn put_station(
              transport_topic, transport_tls_ca_path, transport_tls_cert_path, \
              transport_tls_key_path, wll_sensor_mapping, wll_poll_interval_seconds) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(s.id)
         .bind(&s.station_key)
@@ -816,7 +813,6 @@ async fn put_station(
         .bind(s.longitude)
         .bind(s.altitude_m)
         .bind(&s.timezone)
-        .bind(&s.aprs_callsign)
         .bind(s.wind_dir_correction_degrees)
         .bind(s.snow_base_distance_mm)
         .bind(adjustment.0)
@@ -1187,7 +1183,7 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
     let rows = sqlx::query(
         "SELECT id, station_key, owning_node_id, name, type, enabled, identity_kind, \
                 presented_key, ingest_secret_hash, latitude, longitude, altitude_m, \
-                timezone, aprs_callsign, wind_dir_correction_degrees, \
+                timezone, wind_dir_correction_degrees, \
                 snow_base_distance_mm, snow_season_adjustment_mm, \
                 snow_season_adjustment_set_at, transport_kind, transport_dev, \
                 transport_baud, \
@@ -1215,7 +1211,6 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
             longitude: r.get("longitude"),
             altitude_m: r.get("altitude_m"),
             timezone: r.get("timezone"),
-            aprs_callsign: r.get("aprs_callsign"),
             wind_dir_correction_degrees: r.get("wind_dir_correction_degrees"),
             snow_base_distance_mm: r.get("snow_base_distance_mm"),
             // A row read back for a backup carries the stored pair verbatim, so that

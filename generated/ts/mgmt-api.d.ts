@@ -862,9 +862,9 @@ export interface components {
       /**
        * This API's certificate.
        *
-       * A **path**, not a credential, so it is returned — and it has to be, for
-       * [`StationView::aprs_callsign`]'s reason: a form that cannot prefill it writes `NULL`
-       * back, and an unrelated port change would silently turn off TLS on this API.
+       * A **path**, not a credential, so it is returned — and it has to be: a form that cannot
+       * prefill it writes `NULL` back, and an unrelated port change would silently turn off
+       * TLS on this API.
        */
       management_tls_cert_path?: (string | null);
       /**
@@ -1624,10 +1624,6 @@ export interface components {
        */
       altitude_m?: (number | null);
       /**
-       * The APRS callsign — public identity, printed on every packet.
-       */
-      aprs_callsign?: (string | null);
-      /**
        * The "Collecting readings" toggle.
        */
       collecting?: boolean;
@@ -1723,15 +1719,6 @@ export interface components {
        * Metres. The column's name carries its unit so the conversion cannot be done twice.
        */
       altitude_m?: (number | null);
-      /**
-       * The APRS callsign — public identity, printed on every packet, which is why it is on
-       * the station and not beside the passcode.
-       *
-       * **Returned**, unlike every credential on this type: a form that cannot prefill it
-       * writes `NULL` back on the next save, and `plan()` then refuses the whole
-       * configuration while APRS is paired — a station that cannot be edited at all.
-       */
-      aprs_callsign?: (string | null);
       /**
        * The "Collecting readings" toggle.
        */
