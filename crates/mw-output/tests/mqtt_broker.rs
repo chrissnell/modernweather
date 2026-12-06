@@ -81,6 +81,7 @@ fn watcher_options(name: &str) -> MqttOptions {
     let (host, port) = broker();
     let mut o = MqttOptions::new(name.replace('/', "-"), host, port);
     o.set_credentials(USER, PASSWORD);
+    o.set_max_packet_size(1024 * 1024, 1024 * 1024);
     o
 }
 
@@ -259,4 +260,41 @@ async fn test_connection_says_what_went_wrong() {
     let mut tls_to_plain = settings(PASSWORD, "tls");
     tls_to_plain.tls = true;
     assert_eq!(test_connection(&tls_to_plain).await, Err(Trouble::Tls));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mosquitto broker; run ci/mqtt/run-tests.sh"]
+async fn a_discovery_message_over_ten_kib_goes_through() {
+    // A Davis station's discovery message is about 12 KB; rumqttc's default limit is 10 KiB.
+    let s = settings(PASSWORD, "large");
+    let topic = s.topics.discovery(3);
+    let payload = format!("{{\"pad\":\"{}\"}}", "x".repeat(16 * 1024));
+    let size = payload.len();
+    let sending = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (client, mut events) = AsyncClient::new(client_options(&s, "publisher", false), 4);
+        let sent = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events.poll().await {
+                    Ok(Event::Incoming(Packet::ConnAck(_))) => {
+                        client
+                            .try_publish(topic.clone(), QoS::AtLeastOnce, true, payload.clone())
+                            .expect("queued");
+                    }
+                    Ok(Event::Incoming(Packet::PubAck(_))) => return Ok(()),
+                    Ok(_) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        })
+        .await
+        .expect("acknowledged in time");
+        sent.expect("the broker took the message");
+    };
+    let (got, ()) = tokio::join!(watch(topic.clone(), Duration::from_secs(3)), sending);
+    assert!(
+        got.iter().any(|p| p.payload.len() == size),
+        "the {size}-byte message arrived: {:?}",
+        got.iter().map(|p| p.payload.len()).collect::<Vec<_>>()
+    );
 }

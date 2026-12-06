@@ -16,6 +16,9 @@ use super::settings::{MqttSettings, Topics};
 pub const CREDENTIALS_RETRY: Duration = Duration::from_secs(300);
 const BACKOFF_CAP: Duration = Duration::from_secs(60);
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
+/// The largest MQTT packet sent or accepted. rumqttc's 10 KiB default is smaller than a
+/// Davis station's discovery message.
+pub const MAX_PACKET: usize = 1024 * 1024;
 
 /// Why the broker could not be used, in terms the owner can act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -35,6 +38,12 @@ pub enum Trouble {
     /// Any other refusal.
     #[error("the MQTT broker refused the connection")]
     Refused,
+    /// A message was over the packet size limit, ours or the broker's.
+    #[error("a message was too large for the MQTT broker")]
+    TooLarge,
+    /// The connection was up and then broke, or the broker answered out of turn.
+    #[error("the connection to the MQTT broker dropped")]
+    Dropped,
 }
 
 impl Trouble {
@@ -56,6 +65,10 @@ impl Trouble {
                  secure connection."
             ),
             Trouble::Refused => format!("{host} refused the connection."),
+            Trouble::TooLarge => format!("A message was too large for the broker at {host}."),
+            Trouble::Dropped => format!(
+                "The connection to {host} dropped. Check that this is the MQTT broker's port."
+            ),
         }
     }
 
@@ -68,6 +81,10 @@ impl Trouble {
             }
             Trouble::Tls => format!("The secure connection to {host} failed, retrying."),
             Trouble::Refused => format!("{host} refused the connection, retrying."),
+            Trouble::TooLarge => {
+                format!("A message was too large for the broker at {host}, retrying.")
+            }
+            Trouble::Dropped => format!("The connection to {host} dropped, retrying."),
         }
     }
 }
@@ -75,8 +92,13 @@ impl Trouble {
 /// What a `rumqttc` failure means. `tls` is whether TLS was asked for: a plain broker
 /// answers a TLS hello by hanging up, which arrives as an end-of-file.
 pub fn classify(error: &ConnectionError, tls: bool) -> Trouble {
+    use rumqttc::{Error as Codec, StateError};
     use std::io::ErrorKind;
     match error {
+        ConnectionError::MqttState(StateError::Deserialization(
+            Codec::OutgoingPacketTooLarge { .. } | Codec::PayloadSizeLimitExceeded(_),
+        )) => Trouble::TooLarge,
+        ConnectionError::MqttState(_) => Trouble::Dropped,
         ConnectionError::ConnectionRefused(ConnectReturnCode::BadUserNamePassword) => {
             Trouble::Rejected
         }
@@ -115,6 +137,7 @@ pub fn options(settings: &MqttSettings, role: &str, will: bool) -> MqttOptions {
     let id = format!("{}-{role}", settings.topics.prefix.replace('/', "-"));
     let mut o = MqttOptions::new(id, settings.host.clone(), settings.port);
     o.set_keep_alive(KEEP_ALIVE);
+    o.set_max_packet_size(MAX_PACKET, MAX_PACKET);
     o.set_clean_session(true);
     if let Some(user) = &settings.username {
         let password = settings
@@ -190,6 +213,59 @@ mod tests {
             "a plain broker hangs up on a TLS hello"
         );
         assert_eq!(classify(&eof, false), Trouble::Unreachable);
+    }
+
+    #[test]
+    fn packets_up_to_the_limit_go_both_ways() {
+        let settings =
+            super::super::settings::MqttSettings::from_raw(super::super::settings::RawSettings {
+                host: "broker".into(),
+                ..Default::default()
+            });
+        let o = options(&settings, "test", false);
+        // rumqttc reads back only the incoming limit; both are set in one call.
+        assert_eq!(o.max_packet_size(), MAX_PACKET);
+    }
+
+    #[test]
+    fn a_message_too_large_is_not_an_unreachable_broker() {
+        let big = ConnectionError::MqttState(rumqttc::StateError::Deserialization(
+            rumqttc::Error::OutgoingPacketTooLarge {
+                pkt_size: 12_000,
+                max: 10_240,
+            },
+        ));
+        assert_eq!(classify(&big, false), Trouble::TooLarge);
+        let incoming = ConnectionError::MqttState(rumqttc::StateError::Deserialization(
+            rumqttc::Error::PayloadSizeLimitExceeded(20_000),
+        ));
+        assert_eq!(classify(&incoming, false), Trouble::TooLarge);
+        assert_eq!(
+            Trouble::TooLarge.status_sentence("ha.local"),
+            "A message was too large for the broker at ha.local, retrying."
+        );
+    }
+
+    #[test]
+    fn a_dropped_connection_is_not_an_unreachable_broker() {
+        for e in [
+            rumqttc::StateError::ConnectionAborted,
+            rumqttc::StateError::AwaitPingResp,
+            rumqttc::StateError::WrongPacket,
+        ] {
+            assert_eq!(
+                classify(&ConnectionError::MqttState(e), false),
+                Trouble::Dropped
+            );
+        }
+        let io = ConnectionError::MqttState(rumqttc::StateError::Io(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset,
+        )));
+        assert_eq!(classify(&io, false), Trouble::Dropped);
+        assert_eq!(
+            Trouble::Dropped.status_sentence("ha.local"),
+            "The connection to ha.local dropped, retrying."
+        );
     }
 
     #[test]
