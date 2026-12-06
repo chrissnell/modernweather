@@ -34,7 +34,8 @@ impl LiveMetrics {
 /// binds loopback until an administrator exists, and `listener.management_listen_addr`
 /// after that (W5 §3.4). The merge must come after `mw_api_mgmt::router` has applied its
 /// guard layer: an axum layer covers only the routes that existed when it was applied.
-/// Do not move this route behind the guard. That would break every scraper.
+/// Do not move this route behind the guard. That would break every scraper. It also skips
+/// the guard's Host/Origin checks, which is acceptable only because it is read-only.
 pub(crate) fn with_metrics(mgmt: axum::Router, live: Arc<LiveMetrics>) -> axum::Router {
     mgmt.merge(mw_http::metrics_router(mw_http::MetricsRoute::new(
         Arc::new(move || live.render()),

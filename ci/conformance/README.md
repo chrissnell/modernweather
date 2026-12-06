@@ -108,7 +108,7 @@ second is the expensive direction for this gate to be wrong in.
    and remove the spool the earlier starts allocated under the node identity the seed replaces;
 6. start the daemon and wait for **`snapshot:warm`** to have run. That wait is not tidiness:
    `snapshot:warm` is `OnStartup` with a hard `ReadingStore`, so it runs after `db:postgres` has
-   connected — which is after the daemon answers on `/metrics`. A replay that started first would
+   connected — which is after the daemon answers on `/healthz`. A replay that started first would
    read a 404 from `/latest` for every station and report it as a contract break;
 7. replay all 70 fixtures with `--deviation DEV-10`, and judge by class;
 8. if accepted, replay through `mangle_proxy.py` and require it to have broken at least twenty of
