@@ -89,7 +89,6 @@
       wind_dir_correction_degrees: s.wind_dir_correction_degrees,
       snow_base_distance_mm: s.snow_base_distance_mm,
       poll_interval_seconds: s.poll_interval_seconds,
-      aprs_callsign: s.aprs_callsign,
       sensor_mapping: s.sensor_mapping,
       presented_key: s.presented_key,
       transport: {

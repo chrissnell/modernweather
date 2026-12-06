@@ -216,10 +216,6 @@ export const stations = {
       hint: 'Inches to add to this season’s total.',
       more: 'For snow that fell before the sensor was measuring. It is added to the season total only, not to today or the current depth. Seasons end on 1 October; type it again to carry it into a new season.'
     }),
-    aprsCallsign: field({
-      label: 'Callsign',
-      hint: 'Your amateur-radio callsign, if this station reports under one.'
-    }),
     sensorMapping: field({
       label: 'Which sensor is which',
       hint: 'Which transmitter on the WeatherLink Live carries which sensors.'

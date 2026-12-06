@@ -8,6 +8,7 @@ import {
   spins,
   stationKinds,
   receivedFromPeer,
+  share,
   stations,
   storage,
   system
@@ -258,5 +259,18 @@ describe('the values the server actually admits', () => {
       // that left it undefined would be a type that can never be saved.
       expect(typeof shape.streams, kind.kind).toBe('boolean');
     }
+  });
+});
+
+describe('per-station sharing', () => {
+  it('explains the call sign without mentioning a passcode box', () => {
+    expect(share.aprs.callsignHint).toBe(
+      'Your call sign with an SSID, e.g. NW5W-13. The passcode is worked out for you.'
+    );
+    expect(Object.keys(share.fields)).not.toContain('passcode');
+  });
+
+  it('explains the per-station key', () => {
+    expect(share.upload.stationKeyHint).toBe('The key this service gave you for this station.');
   });
 });
