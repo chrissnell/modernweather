@@ -904,7 +904,7 @@ peers        node_id (PK, 16 bytes) · name · auth_kind · auth_material · rel
                                    · last_seen · revoked_at
 peer_origins node_id · origin_node_id            which origins this peer may deliver
 stations     station_key (PK) · owning_node_id · name · lat · lon · altitude · timezone
-                               · aprs_callsign · …   (the existing station metadata)
+                               · …   (the existing station metadata)
 ```
 
 `PeerRegistry` is not a new capability. It is the peer-facing accessor set on
@@ -930,7 +930,7 @@ message StationMeta {
   double longitude     = 5;
   double altitude_m    = 6;
   string timezone      = 7;   // IANA name; W2a Decision 11
-  string aprs_callsign = 8;   // identity, not a credential — see §6.2
+  reserved 8;                 // was aprs_callsign; set on the collector now — see §6.2
 }
 
 message HelloAck {
@@ -1075,9 +1075,10 @@ station_id = "KCOXXXX"                  # the collector's own account for that s
 api_key    = "…"                        # the collector's own credential, a SecretString (D-33)
 ```
 
-**`for` is a station selector and its arity is the uploader's, not the selector's.** `wu:*`, `pws:*`
-and `aprs:*` are one component per remote account (W2a Decision 55) and therefore take exactly
-*one* station; more than one is a plan error naming the kind. The list form exists for kinds whose
+**`for` is a station selector, and each selected station is its own component.** `wu:*`, `pws:*`
+and `aprs:*` are one component per account **and station**, `<kind>:<account>:<station>`, each with
+that station's own Station ID and key (or call sign). One exception: an APRS account that sends over
+a radio takes one station, because two components cannot share one TNC. The list form exists for kinds whose
 remote identity is the fleet rather than the station — a future MQTT publisher, a future fleet-level
 exporter — and writing the field as a list from the start avoids a migration when one arrives.
 
@@ -1095,9 +1096,8 @@ Three properties follow, and they are what makes defect 3 unrepresentable rather
 
 ### 6.2 The two cases that look like exceptions and are not
 
-**APRS.** The satellite's `aprs_callsign` *is* carried in `StationMeta` — a callsign is public
-identity, printed on every packet, not a secret. The APRS-IS passcode is not carried: it is
-configured on the collector alongside the callsign it is authorised to beacon for, which makes
+**APRS.** Nothing APRS-related is carried in `StationMeta`. The call sign is typed on the
+collector's APRS page, per station, and the passcode is always worked out from it, which makes
 beaconing on someone's behalf an explicit operator action rather than an implication of registration.
 That is the correct trust shape for a licensed callsign.
 
