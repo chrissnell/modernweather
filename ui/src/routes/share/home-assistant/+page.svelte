@@ -12,6 +12,9 @@
   const d = destinations.find((x) => x.service === 'mqtt')!;
 
   let form = $state<MqttForm>(emptyForm());
+  // One-way value plus oninput keeps the form's numbers as text, as StationForm does:
+  // `bind:value` on a number box gives a number or null.
+  const text = (e: Event) => (e.currentTarget as HTMLInputElement).value;
   let loadedFor = $state<number | null>(null);
   let busy = $state(false);
   let failure = $state<ApiFailure | null>(null);
@@ -149,7 +152,8 @@
 
       <Field copy={copy.fields.port} error={err('port')}>
         {#snippet children({ id, describedBy, invalid })}
-          <input {id} class="w-xs" type="number" min="1" max="65535" bind:value={form.port}
+          <input {id} class="w-xs" type="number" inputmode="numeric" min="1" max="65535" value={form.port}
+            oninput={(e) => (form.port = text(e))}
             aria-describedby={describedBy} aria-invalid={invalid} />
         {/snippet}
       </Field>
@@ -182,7 +186,8 @@
 
       <Field copy={copy.fields.interval} error={err('interval_seconds') ?? intervalProblem(form.interval)}>
         {#snippet children({ id, describedBy, invalid })}
-          <input {id} class="w-xs" type="number" min="5" bind:value={form.interval}
+          <input {id} class="w-xs" type="number" inputmode="numeric" min="5" value={form.interval}
+            oninput={(e) => (form.interval = text(e))}
             aria-describedby={describedBy} aria-invalid={invalid} />
         {/snippet}
       </Field>
@@ -209,7 +214,8 @@
     <div class="fields">
       <Field copy={copy.fields.staleAfter} error={err('stale_after_seconds')}>
         {#snippet children({ id, describedBy, invalid })}
-          <input {id} class="w-xs" type="number" min="1" bind:value={form.staleAfter}
+          <input {id} class="w-xs" type="number" inputmode="numeric" min="1" value={form.staleAfter}
+            oninput={(e) => (form.staleAfter = text(e))}
             aria-describedby={describedBy} aria-invalid={invalid} />
         {/snippet}
       </Field>

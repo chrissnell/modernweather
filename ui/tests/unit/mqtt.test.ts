@@ -50,6 +50,23 @@ describe('the MQTT form', () => {
     expect(toInput(f).port).toBe(8884);
   });
 
+  it('takes numbers, as a number box can hand them over', () => {
+    const f = {
+      ...emptyForm(),
+      host: 'ha.local',
+      port: 1999 as unknown as string,
+      interval: 30 as unknown as string,
+      staleAfter: null as unknown as string
+    };
+    const input = toInput(f);
+    expect(input.port).toBe(1999);
+    expect(input.interval_seconds).toBeNull();
+    expect(input.stale_after_seconds).toBeNull();
+    expect(portAfterTlsChange(1883 as unknown as string, true)).toBe('8883');
+    expect(intervalProblem(4 as unknown as string)).toMatch(/5 seconds/);
+    expect(intervalProblem(null as unknown as string)).toBeUndefined();
+  });
+
   it('knows the shortest interval', () => {
     expect(intervalProblem('4')).toMatch(/5 seconds/);
     expect(intervalProblem('5')).toBeUndefined();

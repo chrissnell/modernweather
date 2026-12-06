@@ -57,16 +57,21 @@ export function fromView(view: Schemas['MqttView'] | undefined | null): MqttForm
   };
 }
 
+/** The box's text. A number box can hand over a number or null instead of a string. */
+function boxText(value: unknown): string {
+  return String(value ?? '').trim();
+}
+
 /** A number, or null when the box is empty or holds the default. */
 function numberOrNull(text: string, fallback: number): number | null {
-  const t = text.trim();
+  const t = boxText(text);
   if (t === '') return null;
   const n = Number(t);
   return n === fallback ? null : n;
 }
 
 function textOrNull(text: string): string | null {
-  const t = text.trim();
+  const t = boxText(text);
   return t === '' ? null : t;
 }
 
@@ -90,7 +95,7 @@ export function toInput(f: MqttForm): Schemas['MqttInput'] {
 
 /** The port to show after the secure-connection switch changes. */
 export function portAfterTlsChange(port: string, tls: boolean): string {
-  const t = port.trim();
+  const t = boxText(port);
   if (t === '' || t === String(DEFAULT_PORT) || t === String(DEFAULT_TLS_PORT)) {
     return String(tls ? DEFAULT_TLS_PORT : DEFAULT_PORT);
   }
@@ -98,7 +103,7 @@ export function portAfterTlsChange(port: string, tls: boolean): string {
 }
 
 export function intervalProblem(interval: string): string | undefined {
-  const t = interval.trim();
+  const t = boxText(interval);
   if (t === '') return undefined;
   const n = Number(t);
   return Number.isFinite(n) && n < MIN_INTERVAL ? copy.intervalTooShort(MIN_INTERVAL) : undefined;
