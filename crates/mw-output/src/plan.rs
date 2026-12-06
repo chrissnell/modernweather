@@ -510,13 +510,7 @@ fn aprs_spec(
             let configured = configured_interval(row, APRS_DEFAULT);
             let period = clamp_with_warning(&id, configured, APRS_DEFAULT, APRS_IS_FLOOR);
             let (host, port) = peer(row.aprs_server.as_deref(), FrameSink::DEFAULT_APRS_IS, row)?;
-            let passcode =
-                Passcode::resolve(&source, row.aprs_passcode.as_deref()).map_err(|source| {
-                    OutputPlanError::Passcode {
-                        name: row.name.clone(),
-                        source,
-                    }
-                })?;
+            let passcode = Passcode::for_station(&source);
             (
                 period,
                 FrameSink::AprsIs {
@@ -592,15 +586,14 @@ fn aprs_spec(
     };
 
     // One string rather than a tuple, because `Hash` is implemented for tuples up to
-    // twelve and an APRS row has seventeen values the builder closes over. Written out
+    // twelve and an APRS row has sixteen values the builder closes over. Written out
     // field by field so that adding a column to the row without adding it here is visible
     // as an omission rather than as a tuple that still compiles.
     let digest = ConfigDigest::of(&format!(
-        "aprs|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "aprs|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         row.name,
         station.as_str(),
         source,
-        secret_digest_str(row.aprs_passcode.as_deref()),
         sink.kind(),
         row.aprs_server.as_deref().unwrap_or_default(),
         row.aprs_kiss_serial_device.as_deref().unwrap_or_default(),
@@ -965,11 +958,6 @@ fn secret_digest(key: Option<&SecretString>) -> Option<u64> {
     key.map(|k| ConfigDigest::of(k.expose_secret()).get())
 }
 
-/// The same, for a passcode that is configured as text.
-fn secret_digest_str(value: Option<&str>) -> Option<u64> {
-    value.map(|v| ConfigDigest::of(v).get())
-}
-
 /// Why a set of uploader rows does not produce a plan.
 ///
 /// Every variant names `uploader.name`, because that is the column an operator edits and
@@ -1171,16 +1159,6 @@ pub enum OutputPlanError {
         /// Why.
         #[source]
         source: mw_aprs::CallsignError,
-    },
-
-    /// A passcode that is not one.
-    #[error("uploader `{name}` has an unusable APRS passcode")]
-    Passcode {
-        /// `uploader.name`.
-        name: String,
-        /// Why.
-        #[source]
-        source: mw_aprs::PasscodeError,
     },
 
     /// An APRS row whose station has no coordinates.
@@ -1881,6 +1859,22 @@ mod tests {
         assert!(text.contains("more than one station"), "{text}");
     }
 
+    /// The passcode is always computed, so a stored one -- even one that is not a number
+    /// -- neither refuses the plan nor reaches the login.
+    #[test]
+    fn a_stored_passcode_is_ignored() {
+        let row = UploaderRow {
+            aprs_passcode: Some("99999".to_string()),
+            ..aprs_row()
+        };
+        let specs = plan(vec![row]).expect("plans");
+        assert_eq!(specs.len(), 1);
+        assert_eq!(
+            specs[0].fingerprint(),
+            plan(vec![aprs_row()]).expect("plans")[0].fingerprint()
+        );
+    }
+
     /// **Every value the builder closes over changes the fingerprint.** The digest is the
     /// whole of the plan diff's accuracy (`ComponentSpec::fingerprint`), so a column that
     /// is read and not folded in is a configuration change that does not restart the
@@ -1893,13 +1887,6 @@ mod tests {
                 "interval_seconds",
                 UploaderRow {
                     interval_seconds: Some(1800),
-                    ..aprs_row()
-                },
-            ),
-            (
-                "aprs_passcode",
-                UploaderRow {
-                    aprs_passcode: Some("12345".to_string()),
                     ..aprs_row()
                 },
             ),

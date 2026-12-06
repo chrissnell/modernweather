@@ -101,9 +101,7 @@ impl Callsign {
     /// Belarus's amateur prefix and `CW` is Uruguay's, so `EW1ABC` is a real callsign whose
     /// operator has a real passcode; matching the prefix alone would send `-1` for it and
     /// the login would be refused. A six-character all-digit suffix under those prefixes is
-    /// still ambiguous in principle, which is why this is only a **default**:
-    /// [`crate::Passcode::resolve`] prefers a configured passcode over it, so an operator
-    /// in that position has somewhere to say so.
+    /// still ambiguous in principle; [`crate::Passcode::for_station`] treats it as CWOP.
     pub fn is_cwop(&self) -> bool {
         let b = self.base.as_bytes();
         matches!(b, [b'C' | b'D' | b'E', b'W', ..])

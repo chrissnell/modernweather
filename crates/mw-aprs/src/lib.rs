@@ -66,7 +66,7 @@ pub mod position;
 pub mod weather;
 
 pub use callsign::{Callsign, CallsignError};
-pub use passcode::{Passcode, PasscodeError};
+pub use passcode::Passcode;
 pub use position::{Position, PositionError};
 pub use weather::{
     parse_info, EncodeError, InformationField, ParseError, Parsed, Symbol, SymbolError,
