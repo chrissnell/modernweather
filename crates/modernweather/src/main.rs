@@ -32,6 +32,7 @@ mod hostinfo;
 mod live;
 mod logctl;
 mod migrate;
+mod mqtt_probe;
 mod notify;
 mod recover;
 mod signals;

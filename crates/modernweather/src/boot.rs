@@ -1934,6 +1934,8 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
     // Read before `slots` moves into the `ConfigAdmin`: the stamp below is the first plan's,
     // and every later one reads it back out of the admin's own copy.
     let epoch = slots.epoch();
+    // Likewise: the MQTT probe reads the publisher's status from the same `Shared`.
+    let mqtt_shared = slots.mqtt();
 
     // Step 5. Pure: every structural error in W2a Decision 2's list is caught here,
     // before anything is constructed.
@@ -2066,7 +2068,11 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
     // The live read of a snow gauge's own calibration. Always attached in the daemon --
     // the request path is `mw_station::http`'s and needs nothing a serving node lacks --
     // and absent only in the `oneshot` tests, where the route answers `501`.
-    .with_gauge_probe(Arc::new(crate::gauge::Gauges::new(pool.clone())));
+    .with_gauge_probe(Arc::new(crate::gauge::Gauges::new(pool.clone())))
+    .with_mqtt_probe(Arc::new(crate::mqtt_probe::MqttProbes::new(
+        pool.clone(),
+        mqtt_shared,
+    )));
     // A node with neither a spool nor peers has nothing to report, and the route says so
     // rather than answering an object whose every field is absent.
     if fanout.is_some() || peer_store.is_some() {

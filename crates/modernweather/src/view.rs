@@ -208,6 +208,7 @@ pub fn of(cfg: &Config, generation: u64) -> ConfigView {
         }),
         services,
         forecasts,
+        mqtt: mqtt(cfg),
     }
 }
 
@@ -266,6 +267,25 @@ fn forecasts(cfg: &Config) -> Option<ForecastsView> {
             .iter()
             .map(|s| s.key.as_str().to_string())
             .collect(),
+    })
+}
+
+/// The MQTT output, from the `mqtt_output` row and its stations.
+fn mqtt(cfg: &Config) -> Option<mw_api_mgmt::mqtt::MqttView> {
+    let row = cfg.mqtt_output.as_ref()?;
+    Some(mw_api_mgmt::mqtt::MqttView {
+        enabled: row.enabled,
+        host: row.host.clone(),
+        port: row.port,
+        tls: row.tls,
+        username: row.username.clone(),
+        password: Credential::of(row.password.as_ref()),
+        interval_seconds: row.interval_seconds,
+        stale_after_seconds: row.stale_after_seconds,
+        all_stations: row.all_stations,
+        stations: row.stations.clone(),
+        topic_prefix: row.topic_prefix.clone(),
+        discovery_prefix: row.discovery_prefix.clone(),
     })
 }
 
@@ -368,6 +388,22 @@ pub async fn into_store_change(
             stations: forecasts.stations.clone(),
         }),
         ApiChange::DeleteForecasts => mw_store::Change::DeleteAeris,
+        ApiChange::PutMqtt { mqtt } => mw_store::Change::PutMqtt(mw_store::MqttWrite {
+            enabled: mqtt.enabled,
+            host: mqtt.host.trim().to_string(),
+            port: mqtt.port,
+            tls: mqtt.tls,
+            username: blank_to_none(&mqtt.username),
+            // Secret: an empty box means "keep the stored one".
+            password: mqtt.password.clone().filter(|v| !v.is_empty()),
+            interval_seconds: mqtt.interval_seconds,
+            stale_after_seconds: mqtt.stale_after_seconds,
+            all_stations: mqtt.all_stations,
+            stations: mqtt.stations.clone(),
+            topic_prefix: blank_to_none(&mqtt.topic_prefix),
+            discovery_prefix: blank_to_none(&mqtt.discovery_prefix),
+        }),
+        ApiChange::DeleteMqtt => mw_store::Change::DeleteMqtt,
         ApiChange::PutListener { listener } => {
             mw_store::Change::PutListener(mw_store::ListenerWrite {
                 listen_addr: listener.listen_addr.clone(),
