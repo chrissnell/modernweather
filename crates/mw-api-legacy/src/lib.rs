@@ -26,6 +26,7 @@
 //! | `/forecast/{span}` | frozen | [`forecast`] |
 //! | `/almanac` | coupled | [`almanac`] |
 //! | `/api/stations` | coupled | [`stations`] |
+//! | `/api/alerts` | owned, **new** (not part of the frozen contract; `/alerts` stays retired) | [`alerts`] |
 //! | the HTML pages and the four asset trees | coupled | **`mw-web`, implementation-plan.md M4-3** |
 //! | `/alerts`, `/api/remote-stations`, `format=msgpack` | retired | **nowhere, by D-69** |
 //!
@@ -54,6 +55,10 @@
 //! [`mw_component::Deferred`], which is what makes "degrade per request" real rather than a
 //! handle that was `None` at build and stays that way.
 
+/// Stored Aeris alert text, read for the weather page: level, name, sections, office.
+pub mod alert_text;
+/// `/api/alerts` -- owned, not frozen: the weather page's alert pills.
+pub mod alerts;
 /// `/almanac` -- coupled class.
 pub mod almanac;
 /// The component: `api:legacy`'s spec, its `Serve` body and the state slot.

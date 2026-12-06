@@ -27,9 +27,9 @@ use axum::http::{header, Request, StatusCode};
 use mw_api_legacy::config::{Directory, Listener, StationView, WebsiteView};
 use mw_api_legacy::{Handlers, RouteState, SpanCache};
 use mw_component::{
-    BoxFuture, BuildCx, Capability, CapabilityAccess, CapabilityPublisher, CapabilitySlot,
-    ComponentId, Cx, ForecastStore, Generation, LatestSnapshot, Need, Snapshot, SnapshotKey,
-    SnapshotTable, SnowCache, Span, SpanBucket, SpanQuery, Store, StoreError,
+    AlertReader, BoxFuture, BuildCx, Capability, CapabilityAccess, CapabilityPublisher,
+    CapabilitySlot, ComponentId, Cx, ForecastStore, Generation, LatestSnapshot, Need, Snapshot,
+    SnapshotKey, SnapshotTable, SnowCache, Span, SpanBucket, SpanQuery, Store, StoreError,
 };
 use mw_types::{StationKey, WebsiteId};
 use tower::ServiceExt as _;
@@ -220,6 +220,7 @@ fn handlers(store: Arc<Recording>) -> Arc<Handlers> {
             Need::hard(Capability::LatestSnapshot),
             Need::soft(Capability::ReadingStore),
             Need::soft(Capability::ForecastStore),
+            Need::soft(Capability::AlertReader),
             Need::soft(Capability::SnowCache),
         ]),
         Arc::from(Vec::<Capability>::new()),
@@ -236,6 +237,7 @@ fn handlers(store: Arc<Recording>) -> Arc<Handlers> {
                 Some(published(Arc::new(store as Arc<dyn Store>))),
             ),
             slot(Capability::ForecastStore, None),
+            slot(Capability::AlertReader, None),
             slot(Capability::SnowCache, None),
         ],
         Arc::new(Nowhere) as Arc<dyn CapabilityPublisher>,
@@ -267,6 +269,9 @@ fn handlers(store: Arc<Recording>) -> Arc<Handlers> {
         store: build.deferred::<Arc<dyn Store>>().expect("declared soft"),
         forecasts: build
             .deferred::<Arc<dyn ForecastStore>>()
+            .expect("declared soft"),
+        alerts: build
+            .deferred::<Arc<dyn AlertReader>>()
             .expect("declared soft"),
         snow: build
             .deferred::<Arc<dyn SnowCache>>()

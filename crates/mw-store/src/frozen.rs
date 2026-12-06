@@ -40,16 +40,16 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use mw_component::{
-    Alert, AlertStore, AlmanacCache, AlmanacRecord, BoxFuture, DepthEstimate, EstimateWindow,
-    Forecast, ForecastQuery, ForecastStore, SnowCache, SnowEvent, SnowPatch, SnowTotals,
-    StoreError,
+    Alert, AlertReader, AlertStore, AlmanacCache, AlmanacRecord, BoxFuture, DepthEstimate,
+    EstimateWindow, Forecast, ForecastQuery, ForecastStore, SnowCache, SnowEvent, SnowPatch,
+    SnowTotals, StoreError,
 };
 use mw_types::StationKey;
 use sqlx::{PgPool, Row};
 
 use crate::reader::classify;
 
-/// The four handles [`FrozenReads::handles`] publishes, in the order `db:postgres`
+/// The five handles [`FrozenReads::handles`] publishes, in the order `db:postgres`
 /// publishes them.
 ///
 /// A named tuple rather than four return values, because it is the four-element shape that
@@ -59,11 +59,12 @@ use crate::reader::classify;
 pub type FrozenHandles = (
     Arc<dyn ForecastStore>,
     Arc<dyn AlertStore>,
+    Arc<dyn AlertReader>,
     Arc<dyn SnowCache>,
     Arc<dyn AlmanacCache>,
 );
 
-/// `ForecastStore`, `AlertStore`, `SnowCache` and `AlmanacCache` over one pool.
+/// `ForecastStore`, `AlertStore`, `AlertReader`, `SnowCache` and `AlmanacCache` over one pool.
 #[derive(Debug)]
 pub struct FrozenReads {
     pool: PgPool,
@@ -85,6 +86,7 @@ impl FrozenReads {
         (
             Arc::clone(&self) as Arc<dyn ForecastStore>,
             Arc::clone(&self) as Arc<dyn AlertStore>,
+            Arc::clone(&self) as Arc<dyn AlertReader>,
             Arc::clone(&self) as Arc<dyn SnowCache>,
             self as Arc<dyn AlmanacCache>,
         )
@@ -209,84 +211,97 @@ impl AlertStore for FrozenReads {
         alerts: &'a [Alert],
     ) -> BoxFuture<'a, Result<u64, StoreError>> {
         Box::pin(async move {
-            if alerts.is_empty() {
-                // The ordinary case, and deliberately not a `DELETE`: the trait's own
-                // documentation has why a fetch that lists nothing must not erase an
-                // active warning.
-                return Ok(0);
+            // One transaction for the upsert and the fetch stamp. `now()` is the
+            // transaction's start, so every row this fetch writes and `fetched_at` carry the
+            // same instant -- which is what `current_alerts`'s `updated_at >= fetched_at`
+            // relies on.
+            let mut tx = self.pool.begin().await.map_err(classify)?;
+            let mut affected = 0;
+            if !alerts.is_empty() {
+                // `UNNEST` of nine arrays rather than a statement per alert: one round
+                // trip, one plan, and an upsert that is atomic across the whole fetch.
+                let (
+                    mut ids,
+                    mut issued,
+                    mut begins,
+                    mut expires,
+                    mut names,
+                    mut colors,
+                    mut bodies,
+                    mut fulls,
+                    mut data,
+                ) = (
+                    Vec::with_capacity(alerts.len()),
+                    Vec::with_capacity(alerts.len()),
+                    Vec::with_capacity(alerts.len()),
+                    Vec::with_capacity(alerts.len()),
+                    Vec::with_capacity(alerts.len()),
+                    Vec::with_capacity(alerts.len()),
+                    Vec::with_capacity(alerts.len()),
+                    Vec::with_capacity(alerts.len()),
+                    Vec::with_capacity(alerts.len()),
+                );
+                for alert in alerts {
+                    ids.push(alert.alert_id.as_str());
+                    issued.push(alert.issued_at);
+                    begins.push(alert.begins_at);
+                    expires.push(alert.expires_at);
+                    names.push(alert.name.as_str());
+                    colors.push(alert.color.as_str());
+                    bodies.push(alert.body.as_str());
+                    fulls.push(alert.body_full.as_str());
+                    data.push(alert.data.as_str());
+                }
+                affected = sqlx::query(
+                    "INSERT INTO alerts (station_id, alert_id, issued_at, begins_at, expires_at, \
+                                         name, color, body, body_full, data, fetched_at, updated_at) \
+                     SELECT $1, a.alert_id, a.issued_at, a.begins_at, a.expires_at, \
+                            a.name, a.color, a.body, a.body_full, a.data::jsonb, now(), now() \
+                     FROM UNNEST($2::text[], $3::timestamptz[], $4::timestamptz[], \
+                                 $5::timestamptz[], $6::text[], $7::text[], $8::text[], \
+                                 $9::text[], $10::text[]) \
+                          AS a(alert_id, issued_at, begins_at, expires_at, \
+                               name, color, body, body_full, data) \
+                     ON CONFLICT (station_id, alert_id) DO UPDATE SET \
+                         issued_at = EXCLUDED.issued_at, \
+                         begins_at = EXCLUDED.begins_at, \
+                         expires_at = EXCLUDED.expires_at, \
+                         name = EXCLUDED.name, \
+                         color = EXCLUDED.color, \
+                         body = EXCLUDED.body, \
+                         body_full = EXCLUDED.body_full, \
+                         data = EXCLUDED.data, \
+                         updated_at = now()",
+                )
+                .bind(station.as_str())
+                .bind(&ids)
+                .bind(&issued)
+                .bind(&begins)
+                .bind(&expires)
+                .bind(&names)
+                .bind(&colors)
+                .bind(&bodies)
+                .bind(&fulls)
+                .bind(&data)
+                .execute(&mut *tx)
+                .await
+                .map_err(classify)?
+                .rows_affected();
             }
-            // `UNNEST` of nine arrays rather than a statement per alert. The same shape
-            // `crate::writer`'s batch insert takes, for the same reason: one round trip,
-            // one plan, and an upsert that is atomic across the whole fetch -- a
-            // per-alert loop that failed halfway would leave the station holding a
-            // mixture of two fetches.
-            let (
-                mut ids,
-                mut issued,
-                mut begins,
-                mut expires,
-                mut names,
-                mut colors,
-                mut bodies,
-                mut fulls,
-                mut data,
-            ) = (
-                Vec::with_capacity(alerts.len()),
-                Vec::with_capacity(alerts.len()),
-                Vec::with_capacity(alerts.len()),
-                Vec::with_capacity(alerts.len()),
-                Vec::with_capacity(alerts.len()),
-                Vec::with_capacity(alerts.len()),
-                Vec::with_capacity(alerts.len()),
-                Vec::with_capacity(alerts.len()),
-                Vec::with_capacity(alerts.len()),
-            );
-            for alert in alerts {
-                ids.push(alert.alert_id.as_str());
-                issued.push(alert.issued_at);
-                begins.push(alert.begins_at);
-                expires.push(alert.expires_at);
-                names.push(alert.name.as_str());
-                colors.push(alert.color.as_str());
-                bodies.push(alert.body.as_str());
-                fulls.push(alert.body_full.as_str());
-                data.push(alert.data.as_str());
-            }
-            let affected = sqlx::query(
-                "INSERT INTO alerts (station_id, alert_id, issued_at, begins_at, expires_at, \
-                                     name, color, body, body_full, data, fetched_at, updated_at) \
-                 SELECT $1, a.alert_id, a.issued_at, a.begins_at, a.expires_at, \
-                        a.name, a.color, a.body, a.body_full, a.data::jsonb, now(), now() \
-                 FROM UNNEST($2::text[], $3::timestamptz[], $4::timestamptz[], \
-                             $5::timestamptz[], $6::text[], $7::text[], $8::text[], \
-                             $9::text[], $10::text[]) \
-                      AS a(alert_id, issued_at, begins_at, expires_at, \
-                           name, color, body, body_full, data) \
-                 ON CONFLICT (station_id, alert_id) DO UPDATE SET \
-                     issued_at = EXCLUDED.issued_at, \
-                     begins_at = EXCLUDED.begins_at, \
-                     expires_at = EXCLUDED.expires_at, \
-                     name = EXCLUDED.name, \
-                     color = EXCLUDED.color, \
-                     body = EXCLUDED.body, \
-                     body_full = EXCLUDED.body_full, \
-                     data = EXCLUDED.data, \
-                     updated_at = now()",
+            // Stamped for an empty fetch too: an empty list is how a cancellation arrives.
+            // Still not a `DELETE` -- the trait's documentation has why. Selected from
+            // `stations` so that a station whose first reading has not landed yet records
+            // nothing rather than failing the foreign key and faulting the component.
+            sqlx::query(
+                "INSERT INTO alert_fetches (station_id, fetched_at) \
+                 SELECT station_id, now() FROM stations WHERE station_id = $1 \
+                 ON CONFLICT (station_id) DO UPDATE SET fetched_at = EXCLUDED.fetched_at",
             )
             .bind(station.as_str())
-            .bind(&ids)
-            .bind(&issued)
-            .bind(&begins)
-            .bind(&expires)
-            .bind(&names)
-            .bind(&colors)
-            .bind(&bodies)
-            .bind(&fulls)
-            .bind(&data)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
-            .map_err(classify)?
-            .rows_affected();
+            .map_err(classify)?;
+            tx.commit().await.map_err(classify)?;
             Ok(affected)
         })
     }
@@ -307,6 +322,49 @@ impl AlertStore for FrozenReads {
                 .map_err(classify)?
                 .rows_affected();
             Ok(gone)
+        })
+    }
+}
+
+impl AlertReader for FrozenReads {
+    fn current_alerts<'a>(
+        &'a self,
+        station: &'a StationKey,
+        now: DateTime<Utc>,
+    ) -> BoxFuture<'a, Result<Vec<Alert>, StoreError>> {
+        Box::pin(async move {
+            // The inner join is the "has ever been fetched" condition; `updated_at >=
+            // fetched_at` is "the latest fetch contained it".
+            let rows = sqlx::query(
+                "SELECT a.alert_id, a.issued_at, a.begins_at, a.expires_at, a.name, a.color, \
+                        a.body, a.body_full, a.data::text \
+                 FROM alerts a \
+                 JOIN alert_fetches f ON f.station_id = a.station_id \
+                 WHERE a.station_id = $1 \
+                   AND a.updated_at >= f.fetched_at \
+                   AND (a.expires_at IS NULL OR a.expires_at > $2) \
+                 ORDER BY a.begins_at ASC NULLS FIRST, a.expires_at ASC NULLS LAST, a.alert_id",
+            )
+            .bind(station.as_str())
+            .bind(now)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(classify)?;
+            rows.iter()
+                .map(|row| {
+                    Ok(Alert {
+                        alert_id: row.try_get(0).map_err(StoreError::rejected)?,
+                        issued_at: row.try_get(1).map_err(StoreError::rejected)?,
+                        begins_at: row.try_get(2).map_err(StoreError::rejected)?,
+                        expires_at: row.try_get(3).map_err(StoreError::rejected)?,
+                        name: row.try_get(4).map_err(StoreError::rejected)?,
+                        color: row.try_get(5).map_err(StoreError::rejected)?,
+                        body: row.try_get(6).map_err(StoreError::rejected)?,
+                        body_full: row.try_get(7).map_err(StoreError::rejected)?,
+                        data: row.try_get(8).map_err(StoreError::rejected)?,
+                    })
+                })
+                .collect()
         })
     }
 }

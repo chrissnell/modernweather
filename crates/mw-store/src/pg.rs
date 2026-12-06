@@ -35,8 +35,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mw_component::{
-    AlertStore, AlmanacCache, Builder, Capability, ComponentError, ComponentId, ComponentSpec, Cx,
-    ForecastStore, Provision, Publisher, Serve, SnowCache, StationRegistry, Store, Trigger,
+    AlertReader, AlertStore, AlmanacCache, Builder, Capability, ComponentError, ComponentId,
+    ComponentSpec, Cx, ForecastStore, Provision, Publisher, Serve, SnowCache, StationRegistry,
+    Store, Trigger,
 };
 use mw_types::{Class, Classify, DisplayChain};
 use secrecy::ExposeSecret as _;
@@ -126,6 +127,7 @@ pub fn spec(
                 let publisher = cx.publisher::<Arc<dyn Store>>()?;
                 let forecasts = cx.publisher::<Arc<dyn ForecastStore>>()?;
                 let alerts = cx.publisher::<Arc<dyn AlertStore>>()?;
+                let alert_reader = cx.publisher::<Arc<dyn AlertReader>>()?;
                 let snow = cx.publisher::<Arc<dyn SnowCache>>()?;
                 let almanac = cx.publisher::<Arc<dyn AlmanacCache>>()?;
                 Ok(Pool {
@@ -135,6 +137,7 @@ pub fn spec(
                     publisher,
                     forecasts,
                     alerts,
+                    alert_reader,
                     snow,
                     almanac,
                 })
@@ -143,7 +146,7 @@ pub fn spec(
     )
     // No needs at all: W2a §4.1's table gives `db:postgres` none, which is what makes it a
     // root of the ordering graph and therefore unable to participate in a cycle.
-    // Five capabilities, one pool. W2a §4.1's table gives `db:postgres` `ReadingStore`;
+    // Six capabilities, one pool. W2a §4.1's table gives `db:postgres` `ReadingStore`;
     // §2.1 gives `ForecastStore`, `AlertStore` and `SnowCache` the same provider, and
     // `AlmanacCache` -- the write half of the one precomputed cache W2a named and left
     // unowned (`docs/reconciliation.md` **A-M7-6-1**) -- belongs here for the same reason
@@ -152,7 +155,8 @@ pub fn spec(
     // and a capability with no consumer is a handle trait nobody has checked against a
     // query. M6-3 gives it one: `docs/reconciliation.md` **A-M6-3-1** keeps the endpoint
     // retired and builds the two components that WRITE alerts, so the trait now has the
-    // query set its two callers need and nothing else.
+    // query set its two callers need and nothing else. `AlertReader` is the weather page's
+    // read of the alerts the fourth one writes.
     //
     // Publishing them from one component rather than three is not a convenience: the
     // probe loop below is what decides whether the pool is usable, and a second component
@@ -162,6 +166,7 @@ pub fn spec(
         Provision::of(Capability::ReadingStore),
         Provision::of(Capability::ForecastStore),
         Provision::of(Capability::AlertStore),
+        Provision::of(Capability::AlertReader),
         Provision::of(Capability::SnowCache),
         Provision::of(Capability::AlmanacCache),
     ])
@@ -196,6 +201,7 @@ struct Pool {
     publisher: Publisher<Arc<dyn Store>>,
     forecasts: Publisher<Arc<dyn ForecastStore>>,
     alerts: Publisher<Arc<dyn AlertStore>>,
+    alert_reader: Publisher<Arc<dyn AlertReader>>,
     snow: Publisher<Arc<dyn SnowCache>>,
     almanac: Publisher<Arc<dyn AlmanacCache>>,
 }
@@ -247,9 +253,11 @@ impl Pool {
         // The four tables beside the aggregates, over the same pool and published in the
         // same breath: a consumer that resolved one and not the other would degrade an
         // endpoint for a reason that is not about the database.
-        let (forecasts, alerts, snow, almanac) = Arc::new(FrozenReads::new(pool.clone())).handles();
+        let (forecasts, alerts, alert_reader, snow, almanac) =
+            Arc::new(FrozenReads::new(pool.clone())).handles();
         self.forecasts.publish(forecasts);
         self.alerts.publish(alerts);
+        self.alert_reader.publish(alert_reader);
         self.snow.publish(snow);
         self.almanac.publish(almanac);
 
@@ -308,6 +316,7 @@ impl Pool {
                         self.publisher.revoke();
                         self.forecasts.revoke();
                         self.alerts.revoke();
+                        self.alert_reader.revoke();
                         self.snow.revoke();
                         self.almanac.revoke();
                         pool.close().await;
@@ -337,6 +346,7 @@ impl Pool {
         self.publisher.revoke();
         self.forecasts.revoke();
         self.alerts.revoke();
+        self.alert_reader.revoke();
         self.snow.revoke();
         self.almanac.revoke();
         pool.close().await;
@@ -590,6 +600,7 @@ mod tests {
                 Capability::ReadingStore,
                 Capability::ForecastStore,
                 Capability::AlertStore,
+                Capability::AlertReader,
                 Capability::SnowCache,
                 Capability::AlmanacCache,
             ]),
@@ -605,6 +616,9 @@ mod tests {
             .expect("the spec declares this provision");
         let alerts = build
             .publisher::<Arc<dyn AlertStore>>()
+            .expect("the spec declares this provision");
+        let alert_reader = build
+            .publisher::<Arc<dyn AlertReader>>()
             .expect("the spec declares this provision");
         let snow = build
             .publisher::<Arc<dyn SnowCache>>()
@@ -624,6 +638,7 @@ mod tests {
                 publisher,
                 forecasts,
                 alerts,
+                alert_reader,
                 snow,
                 almanac,
             }),
@@ -701,13 +716,15 @@ mod tests {
                 Provision::of(Capability::ReadingStore),
                 Provision::of(Capability::ForecastStore),
                 Provision::of(Capability::AlertStore),
+                Provision::of(Capability::AlertReader),
                 Provision::of(Capability::SnowCache),
                 Provision::of(Capability::AlmanacCache),
             ],
             "the four of W2a §4.1's plus AlmanacCache. AlertStore arrived with M6-3, whose \
              aeris:alerts:* components write it -- the endpoint stays retired (D-69, \
              A-M6-3-1). AlmanacCache arrived with almanac:records, the component W2a \
-             described the cache for and never declared (A-M7-6-1)"
+             described the cache for and never declared (A-M7-6-1). AlertReader arrived with the \
+             weather page's alert pills."
         );
         assert!(matches!(spec.trigger, Trigger::Service));
         assert!(
