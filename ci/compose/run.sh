@@ -12,7 +12,14 @@ file="$repo/packaging/docker/compose.yaml"
 project="mw-compose-test-$$"
 work="$(mktemp -d)"
 
-compose() { docker compose -p "$project" -f "$file" "$@"; }
+# The check talks to the containers, not to the host's ports, so it publishes none: a
+# ModernWeather already running on this machine must not make it fail.
+cat > "$work/no-ports.yaml" <<'YAML'
+services:
+  modernweather:
+    ports: !reset []
+YAML
+compose() { docker compose -p "$project" -f "$file" -f "$work/no-ports.yaml" "$@"; }
 cleanup() { compose down -v >/dev/null 2>&1 || true; rm -rf "$work"; }
 trap cleanup EXIT
 
@@ -25,7 +32,9 @@ export MODERNWEATHER_IMAGE=modernweather:compose-test
 
 logs_have() { # <service> <text> <seconds>
   for _ in $(seq "$3"); do
-    compose logs "$1" 2>&1 | grep -q "$2" && return 0
+    # Not `grep -q`: it stops reading at the first match, and under pipefail the writer's
+    # broken pipe then fails the whole pipeline.
+    compose logs "$1" 2>&1 | grep "$2" >/dev/null && return 0
     sleep 1
   done
   compose logs; return 1
@@ -34,8 +43,8 @@ logs_have() { # <service> <text> <seconds>
 echo "== first up"
 compose up -d
 logs_have modernweather 'the weather database schema is current' 300
-compose logs db-init | grep -q 'Saved in /var/lib/modernweather/config.db'
-compose logs modernweather | grep -q 'one-time setup code'
+compose logs db-init | grep 'Saved in /var/lib/modernweather/config.db' >/dev/null
+compose logs modernweather | grep 'one-time setup code' >/dev/null
 before="$(compose exec -T db sha256sum /secrets/pg_admin)"
 
 echo "== db check, as a user would run it"
@@ -47,5 +56,6 @@ compose up -d
 logs_have db-init 'nothing to do' 120
 logs_have secret 'left as it is' 30
 test "$(compose exec -T db sha256sum /secrets/pg_admin)" = "$before"
-logs_have modernweather 'the weather database schema is current' 120
+# The second start's own line: it found every migration already applied.
+logs_have modernweather '"applied":0,.*the weather database schema is current' 120
 echo "compose: OK"
