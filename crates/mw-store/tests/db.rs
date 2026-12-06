@@ -3550,3 +3550,326 @@ async fn snow_totals_for_a_station_with_no_reading_yet_are_skipped() {
     )
     .await;
 }
+
+/// One alert for the alert-reader tests. `data` carries a realistic type code; the store
+/// does not read it.
+fn alert(
+    id: &str,
+    begins: Option<DateTime<Utc>>,
+    expires: Option<DateTime<Utc>>,
+) -> mw_component::Alert {
+    mw_component::Alert {
+        alert_id: id.into(),
+        issued_at: None,
+        begins_at: begins,
+        expires_at: expires,
+        name: id.to_uppercase(),
+        color: String::new(),
+        body: String::new(),
+        body_full: String::new(),
+        data: format!(r#"{{"id":"{id}","details":{{"type":"WS.W"}}}}"#),
+    }
+}
+
+/// The projection row `alerts` and `alert_fetches` reference, created the way production
+/// creates it: by the first stored reading.
+async fn with_station(pool: &PgPool, station: &str) {
+    writer(pool, station)
+        .store(&[envelope(
+            station,
+            Utc::now(),
+            1,
+            Reading {
+                out_temp: Some(50.0),
+                ..Reading::default()
+            },
+        )])
+        .await
+        .expect("the reading is stored, which creates the projection row");
+}
+
+async fn current_ids(
+    store: &mw_store::FrozenReads,
+    key: &StationKey,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    use mw_component::AlertReader;
+    store
+        .current_alerts(key, now)
+        .await
+        .expect("the current alerts are read")
+        .into_iter()
+        .map(|a| a.alert_id)
+        .collect()
+}
+
+/// An alert the upstream stopped listing is hidden at once: a cancellation.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn alerts_absent_from_the_latest_fetch_are_hidden() {
+    use mw_component::AlertStore;
+    let station = "db-tests:alerts-dropped";
+    let pool = prepare(&[station]).await;
+    with_station(&pool, station).await;
+    let store = mw_store::FrozenReads::new(pool.clone());
+    let key = StationKey::new(station);
+    let later = Utc::now() + chrono::TimeDelta::hours(6);
+
+    store
+        .store_alerts(
+            &key,
+            &[alert("a", None, Some(later)), alert("b", None, Some(later))],
+        )
+        .await
+        .expect("the first fetch is stored");
+    store
+        .store_alerts(&key, &[alert("b", None, Some(later))])
+        .await
+        .expect("the second fetch is stored");
+
+    assert_eq!(current_ids(&store, &key, Utc::now()).await, vec!["b"]);
+    touched(&pool, "alerts_absent_from_the_latest_fetch_are_hidden").await;
+}
+
+/// An empty fetch is how the last cancellation arrives.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn an_empty_fetch_hides_every_alert() {
+    use mw_component::AlertStore;
+    let station = "db-tests:alerts-emptied";
+    let pool = prepare(&[station]).await;
+    with_station(&pool, station).await;
+    let store = mw_store::FrozenReads::new(pool.clone());
+    let key = StationKey::new(station);
+    let later = Utc::now() + chrono::TimeDelta::hours(6);
+
+    store
+        .store_alerts(
+            &key,
+            &[alert("a", None, Some(later)), alert("b", None, Some(later))],
+        )
+        .await
+        .expect("the first fetch is stored");
+    let written = store
+        .store_alerts(&key, &[])
+        .await
+        .expect("an empty fetch is a success");
+
+    assert_eq!(written, 0);
+    assert!(current_ids(&store, &key, Utc::now()).await.is_empty());
+    touched(&pool, "an_empty_fetch_hides_every_alert").await;
+}
+
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn expired_alerts_are_hidden_and_upcoming_ones_are_shown() {
+    use mw_component::AlertStore;
+    let station = "db-tests:alerts-expiry";
+    let pool = prepare(&[station]).await;
+    with_station(&pool, station).await;
+    let store = mw_store::FrozenReads::new(pool.clone());
+    let key = StationKey::new(station);
+    let now = Utc::now();
+
+    store
+        .store_alerts(
+            &key,
+            &[
+                alert(
+                    "old",
+                    Some(now - chrono::TimeDelta::hours(3)),
+                    Some(now - chrono::TimeDelta::hours(1)),
+                ),
+                alert(
+                    "soon",
+                    Some(now + chrono::TimeDelta::hours(2)),
+                    Some(now + chrono::TimeDelta::hours(8)),
+                ),
+            ],
+        )
+        .await
+        .expect("the fetch is stored");
+
+    assert_eq!(current_ids(&store, &key, now).await, vec!["soon"]);
+    touched(
+        &pool,
+        "expired_alerts_are_hidden_and_upcoming_ones_are_shown",
+    )
+    .await;
+}
+
+/// A failed fetch never reaches the store, so the last known set stays up until each
+/// alert's own expiry -- safer than going blank in a storm.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn without_a_newer_fetch_alerts_stay_until_their_own_expiry() {
+    use mw_component::AlertStore;
+    let station = "db-tests:alerts-stale";
+    let pool = prepare(&[station]).await;
+    with_station(&pool, station).await;
+    let store = mw_store::FrozenReads::new(pool.clone());
+    let key = StationKey::new(station);
+    let now = Utc::now();
+
+    store
+        .store_alerts(
+            &key,
+            &[alert("a", None, Some(now + chrono::TimeDelta::hours(1)))],
+        )
+        .await
+        .expect("the fetch is stored");
+
+    assert_eq!(current_ids(&store, &key, now).await, vec!["a"]);
+    assert!(
+        current_ids(&store, &key, now + chrono::TimeDelta::hours(2))
+            .await
+            .is_empty(),
+        "gone once its own expiry has passed"
+    );
+    touched(
+        &pool,
+        "without_a_newer_fetch_alerts_stay_until_their_own_expiry",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn current_alerts_are_ordered_by_start_then_end() {
+    use mw_component::AlertStore;
+    let station = "db-tests:alerts-order";
+    let pool = prepare(&[station]).await;
+    with_station(&pool, station).await;
+    let store = mw_store::FrozenReads::new(pool.clone());
+    let key = StationKey::new(station);
+    let now = Utc::now();
+    let past = now - chrono::TimeDelta::hours(1);
+
+    store
+        .store_alerts(
+            &key,
+            &[
+                alert(
+                    "late-start",
+                    Some(now + chrono::TimeDelta::hours(3)),
+                    Some(now + chrono::TimeDelta::hours(10)),
+                ),
+                alert("no-end", Some(past), None),
+                alert(
+                    "early-end",
+                    Some(past),
+                    Some(now + chrono::TimeDelta::hours(2)),
+                ),
+                alert("no-start", None, Some(now + chrono::TimeDelta::hours(5))),
+            ],
+        )
+        .await
+        .expect("the fetch is stored");
+
+    assert_eq!(
+        current_ids(&store, &key, now).await,
+        vec!["no-start", "early-end", "no-end", "late-start"]
+    );
+    touched(&pool, "current_alerts_are_ordered_by_start_then_end").await;
+}
+
+/// `now()` is the transaction's start, so one transaction means the fetch stamp and every
+/// row the fetch wrote carry the same instant.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn the_fetch_is_recorded_in_the_same_transaction_as_the_upsert() {
+    use mw_component::AlertStore;
+    let station = "db-tests:alerts-same-tx";
+    let pool = prepare(&[station]).await;
+    with_station(&pool, station).await;
+    let store = mw_store::FrozenReads::new(pool.clone());
+    let key = StationKey::new(station);
+
+    store
+        .store_alerts(&key, &[alert("a", None, None), alert("b", None, None)])
+        .await
+        .expect("the fetch is stored");
+
+    let same: bool = sqlx::query_scalar(
+        "SELECT (SELECT fetched_at FROM alert_fetches WHERE station_id = $1) \
+              = ALL (SELECT updated_at FROM alerts WHERE station_id = $1)",
+    )
+    .bind(station)
+    .fetch_one(&pool)
+    .await
+    .expect("compared");
+    assert!(
+        same,
+        "the fetch stamp and the rows share one transaction's now()"
+    );
+    touched(
+        &pool,
+        "the_fetch_is_recorded_in_the_same_transaction_as_the_upsert",
+    )
+    .await;
+}
+
+/// The reader's filter needs every alert in a fetch to carry that fetch's time, including
+/// one whose content did not change.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn an_unchanged_alert_rewritten_by_a_later_fetch_moves_its_updated_at() {
+    use mw_component::AlertStore;
+    let station = "db-tests:alerts-rewrite";
+    let pool = prepare(&[station]).await;
+    with_station(&pool, station).await;
+    let store = mw_store::FrozenReads::new(pool.clone());
+    let key = StationKey::new(station);
+    let same = [alert("a", None, None)];
+
+    let read = || async {
+        sqlx::query_scalar::<_, DateTime<Utc>>(
+            "SELECT updated_at FROM alerts WHERE station_id = $1 AND alert_id = 'a'",
+        )
+        .bind(station)
+        .fetch_one(&pool)
+        .await
+        .expect("the row exists")
+    };
+    store.store_alerts(&key, &same).await.expect("first fetch");
+    let first = read().await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    store.store_alerts(&key, &same).await.expect("second fetch");
+    let second = read().await;
+
+    assert!(second > first, "{second} should be later than {first}");
+    touched(
+        &pool,
+        "an_unchanged_alert_rewritten_by_a_later_fetch_moves_its_updated_at",
+    )
+    .await;
+}
+
+/// A station added a minute ago is fetched before its first reading creates the projection
+/// row. Recording that fetch must not fail the foreign key and fault the component.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn an_empty_fetch_for_a_station_with_no_reading_yet_is_not_an_error() {
+    use mw_component::AlertStore;
+    let station = "db-tests:alerts-new-station";
+    let pool = prepare(&[station]).await;
+    let store = mw_store::FrozenReads::new(pool.clone());
+
+    store
+        .store_alerts(&StationKey::new(station), &[])
+        .await
+        .expect("no projection row yet is not an error");
+
+    let stamped: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM alert_fetches WHERE station_id = $1")
+            .bind(station)
+            .fetch_one(&pool)
+            .await
+            .expect("counted");
+    assert_eq!(stamped, 0, "nothing to attach the stamp to yet");
+    touched(
+        &pool,
+        "an_empty_fetch_for_a_station_with_no_reading_yet_is_not_an_error",
+    )
+    .await;
+}

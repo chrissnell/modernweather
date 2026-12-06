@@ -120,6 +120,17 @@ const DECLARED: &[&str] = &[
     // A just-added snow gauge's totals before its first reading: skipped, not a foreign-key
     // failure that faults `snow:season` until its next daily occurrence.
     "snow_totals_for_a_station_with_no_reading_yet_are_skipped",
+    // The weather page's alerts: `alert_fetches` and `AlertReader::current_alerts`. A fake
+    // store cannot establish the transaction's shared `now()`, the foreign key, or the
+    // `updated_at >= fetched_at` filter that hides a cancelled warning.
+    "alerts_absent_from_the_latest_fetch_are_hidden",
+    "an_empty_fetch_hides_every_alert",
+    "expired_alerts_are_hidden_and_upcoming_ones_are_shown",
+    "without_a_newer_fetch_alerts_stay_until_their_own_expiry",
+    "current_alerts_are_ordered_by_start_then_end",
+    "the_fetch_is_recorded_in_the_same_transaction_as_the_upsert",
+    "an_unchanged_alert_rewritten_by_a_later_fetch_moves_its_updated_at",
+    "an_empty_fetch_for_a_station_with_no_reading_yet_is_not_an_error",
     // docs/database-provisioning.md §3.3: `db:postgres` migrates the weather schema itself.
     // Each runs in its own scratch database, because the shared one is already migrated.
     "the_weather_migrator_sets_up_an_empty_database",
