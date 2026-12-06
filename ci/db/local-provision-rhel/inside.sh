@@ -22,7 +22,11 @@ if dnf -qy install timescaledb-toolkit-postgresql-17 >/dev/null 2>&1; then
 else
   echo "toolkit: NOT AVAILABLE for this release (record this in docs/install-rhel.md)"
 fi
-/usr/pgsql-17/bin/postgresql-17-setup initdb
+# The guide runs `sudo /usr/pgsql-17/bin/postgresql-17-setup initdb`. That script reads PGDATA
+# from systemd, which a container does not have, so this runs the initdb it would: the same
+# data directory and the same options (postgresql-17-setup's perform_initdb).
+runuser -u postgres -- /usr/pgsql-17/bin/initdb --pgdata=/var/lib/pgsql/17/data \
+  -A scram-sha-256 --auth-local=peer >/dev/null
 timescaledb-tune --quiet --yes --pg-config=/usr/pgsql-17/bin/pg_config >/dev/null
 
 echo "== start PostgreSQL (systemd and systemd-tmpfiles do this on a real machine)"
