@@ -43,15 +43,50 @@ spec:
       priorityClassName: {{ . }}
       {{- end }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- if .Values.timescaledb.enabled }}
       {{- /*
-      NO init container, and this is the one thing in the chart that is a correction
-      rather than a translation. The hand-applied Deployment ran `apk add sqlite` in an
-      Alpine init container to write a configuration row into config.db; the namespace
-      enforces `restricted` Pod Security, so `apk` ran as non-root against a read-only
-      package store and the pod crash-looped 392 times. Nothing here installs anything at
-      pod start: the daemon creates config.db itself and applies its own migrations, and
-      the rows a human would have seeded are entered through the management UI.
+      `db init --if-unconfigured`, run by the binary already in the image. On the first start
+      it creates the daemon's own login and database on the chart's TimescaleDB and saves the
+      connection in config.db; on every later start it sees the saved connection and exits at
+      once. It has the daemon's own securityContext and installs nothing, so it passes the
+      namespace's `restricted` Pod Security. The Alpine init container of the hand-applied
+      Deployment did not: it ran `apk add` as non-root and crash-looped 392 times.
+
+      --wait covers the database pod still starting. If it is slower than that, this container
+      fails and the kubelet runs it again.
       */}}
+      initContainers:
+        - name: db-init
+          image: {{ include "modernweather.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - db
+            - init
+            - --if-unconfigured
+            - --config
+            - {{ .Values.configPath | quote }}
+            - --admin-url
+            - {{ printf "postgres://%s@%s:%v/postgres" .Values.timescaledb.auth.username (include "modernweather.dbHost" .) .Values.timescaledb.service.port | quote }}
+            - --database
+            - {{ .Values.timescaledb.auth.database | quote }}
+            - --wait
+            - 5m
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.timescaledb.auth.existingSecret | quote }}
+                  key: {{ .Values.timescaledb.auth.secretKey | quote }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ dir .Values.configPath }}
+            - name: tmp
+              mountPath: /tmp
+      {{- end }}
       containers:
         - name: modernweather
           image: {{ include "modernweather.image" . }}

@@ -11,7 +11,7 @@ description: Weather station data collection and distribution, with its Timescal
 type: application
 
 # The chart's own version. Bumped when the templates change, independently of the daemon.
-version: 0.2.1
+version: 0.3.0
 
 # The daemon. Overridden per install by `image.tag`; prefer the immutable `sha-<short>`
 # tag the release workflow publishes for every build over either this or `latest`.

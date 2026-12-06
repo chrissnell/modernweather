@@ -203,8 +203,9 @@ priorityClassName: ""
 
 # -- The database -----------------------------------------------------------------------
 
-# Everything under here belongs to charts/timescaledb. `enabled: false` points the daemon
-# at a database somewhere else; the URL is still configured through the management UI,
-# because the chart cannot write the daemon's configuration database.
+# Everything under here belongs to charts/timescaledb. With `enabled: true`, an init
+# container sets up ModernWeather's own database and login on it before the daemon starts:
+# there is no database step. With `enabled: false`, point the daemon at your own database,
+# either in the management UI or with `modernweather db init --admin-url` (docs/install-helm.md).
 timescaledb:
   enabled: true
