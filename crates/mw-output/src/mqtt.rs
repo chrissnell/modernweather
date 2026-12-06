@@ -11,11 +11,13 @@ pub mod discovery;
 pub mod fields;
 pub mod fold;
 pub mod ha;
+pub mod publisher;
 pub mod settings;
 pub mod state;
 pub mod status;
 
 pub use client::{options as client_options, Trouble};
+pub use publisher::{MqttStation, Publisher, PublisherParts};
 pub use settings::{MqttSettings, RawSettings, Topics};
 pub use status::{Light, Status, StatusView};
 
