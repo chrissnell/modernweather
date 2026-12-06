@@ -9,5 +9,6 @@ pub mod board;
 pub mod fields;
 pub mod ha;
 pub mod settings;
+pub mod state;
 
 pub use settings::{MqttSettings, RawSettings, Topics};
