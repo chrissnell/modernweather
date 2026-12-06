@@ -2334,6 +2334,12 @@ shares neither the identity path nor the authentication path with any other driv
 broadcast and `lagged_total`. Nothing in `Ingress`, the spool or the supervisor is aware that a new
 sink exists.
 
+**As built** (docs/reconciliation.md A-MQTT-1): the MQTT publisher is `mw_output::mqtt`, as
+three components (`mqtt:fold`, the `OnReading { All, Lossy, 5s }` arm above; `mqtt:publish`,
+a `Service` owning the connection; `mqtt:retire`, while switched off). It is there because only
+`mw-output` may hold a TLS trust store, and because an `OnReading` body cannot keep a
+connection or a timer.
+
 ### 9.3 Add a new periodic component — another upload service
 
 **This is the case the owner cares about most, and the one the Go version handles worst**: pwsweather
