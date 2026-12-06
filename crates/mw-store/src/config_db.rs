@@ -1032,6 +1032,64 @@ mod tests {
         pool.close().await;
     }
 
+    /// 20261205120000: the WU/PWS key and the APRS call sign move onto the pairing, and the
+    /// account's own key and passcode are cleared. Applied over rows in the old shape.
+    #[tokio::test]
+    async fn per_station_sharing_moves_key_and_callsign_onto_the_pairing() {
+        const TARGET: i64 = 20261205120000;
+        let scratch = Scratch::new("per-station");
+        let pool = open(&scratch.db()).await.expect("open");
+        for m in MIGRATOR.iter().filter(|m| m.version < TARGET) {
+            sqlx::raw_sql(&m.sql).execute(&pool).await.expect("earlier migration");
+        }
+        for sql in [
+            "INSERT INTO stations (station_key, owning_node_id, name, type, identity_kind,
+                                   transport_kind, transport_dev, transport_baud,
+                                   latitude, longitude, aprs_callsign)
+             VALUES ('backyard', x'0193f3c28b207c71ae3f10cc92d4b7aa', 'backyard',
+                     'davis', 'fixed', 'serial', '/dev/ttyUSB0', 19200,
+                     45.1, -122.05, 'NW5W-12')",
+            "INSERT INTO uploader (id, kind, name, enabled, api_key)
+             VALUES (1, 'wunderground', 'wu', 1, 'k1')",
+            "INSERT INTO station_service (station_key, service, uploader_id, remote_station_id)
+             VALUES ('backyard', 'wunderground', 1, 'KWA1')",
+            "INSERT INTO uploader (id, kind, name, enabled, aprs_passcode)
+             VALUES (2, 'aprs', 'aprs', 1, '12345')",
+            "INSERT INTO station_service (station_key, service, uploader_id)
+             VALUES ('backyard', 'aprs', 2)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.expect(sql);
+        }
+        let target = MIGRATOR
+            .iter()
+            .find(|m| m.version == TARGET)
+            .expect("the migration exists");
+        sqlx::raw_sql(&target.sql).execute(&pool).await.expect("applies");
+
+        let key: Option<String> = sqlx::query_scalar(
+            "SELECT remote_station_key FROM station_service WHERE service = 'wunderground'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reads");
+        assert_eq!(key.as_deref(), Some("k1"));
+        let call: Option<String> = sqlx::query_scalar(
+            "SELECT remote_station_id FROM station_service WHERE service = 'aprs'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reads");
+        assert_eq!(call.as_deref(), Some("NW5W-12"));
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM uploader WHERE api_key IS NOT NULL OR aprs_passcode IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reads");
+        assert_eq!(left, 0);
+        pool.close().await;
+    }
+
     /// The three columns M3-1 added, and the round trip the station registrar depends on.
     #[tokio::test]
     async fn a_weatherlink_live_row_round_trips_through_the_station_reader() {

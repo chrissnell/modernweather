@@ -119,23 +119,26 @@ INSERT INTO ingest (listen, peer_auth)
 VALUES ('rest', 'mtls-ca');
 
 -- Egress on the collector's own credentials, for the satellite's station (W7 §6.1).
+-- The key is written to `uploader.api_key`, where releases before per-station sharing kept
+-- it: this file is also applied to the previous release's schema (migrate-twice.sh path B),
+-- and 20261205120000 moves it to `station_service.remote_station_key` from there.
 INSERT INTO uploader (kind, name, enabled, interval_seconds, api_key)
 VALUES ('wunderground', 'wu-backyard', 1, 300, 'wu-collector-key');
 INSERT INTO station_service (station_key, service, uploader_id, remote_station_id)
 VALUES ('satellite-a:backyard', 'wunderground',
         (SELECT id FROM uploader WHERE name = 'wu-backyard'), 'KCOXXXX');
 
--- APRS over a KISS TNC: the callsign is on the station, the passcode is ours.
-INSERT INTO uploader (kind, name, enabled, interval_seconds, aprs_passcode,
+-- APRS over a KISS TNC: the call sign is on the pairing, and the passcode is computed from it.
+INSERT INTO uploader (kind, name, enabled, interval_seconds,
                       aprs_symbol_table, aprs_symbol_code, aprs_comment, aprs_server,
                       aprs_transport, aprs_kiss_tcp_address, aprs_kiss_path,
                       aprs_kiss_destination)
-VALUES ('aprs', 'aprs-backyard', 1, 600, '12345', '/', '_', 'ModernWeather',
+VALUES ('aprs', 'aprs-backyard', 1, 600, '/', '_', 'ModernWeather',
         'noam.aprs2.net:14580', 'kiss-tcp', '127.0.0.1:8001',
         'WIDE1-1,WIDE2-1', 'APRS');
-INSERT INTO station_service (station_key, service, uploader_id)
+INSERT INTO station_service (station_key, service, uploader_id, remote_station_id)
 VALUES ('satellite-a:backyard', 'aprs',
-        (SELECT id FROM uploader WHERE name = 'aprs-backyard'));
+        (SELECT id FROM uploader WHERE name = 'aprs-backyard'), 'W0ABC-13');
 
 -- An Aeris pairing, which has no account row here: the credential is M6-3's and this is
 -- only "fetch forecasts and alerts for this station". It is what W3 §7's
