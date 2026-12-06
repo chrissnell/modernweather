@@ -6,6 +6,7 @@
 //! and `mqtt:retire` removes the devices from Home Assistant while the output is off.
 
 pub mod board;
+pub mod discovery;
 pub mod fields;
 pub mod ha;
 pub mod settings;
