@@ -7,7 +7,8 @@
 # `cargo xtask dist` and arranged by .github/workflows/release.yml.
 
 FROM alpine:3.22 AS certs
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata \
+ && mkdir -p /out/var/lib/modernweather
 
 FROM scratch
 
@@ -34,6 +35,10 @@ COPY rootfs/etc/passwd /etc/passwd
 COPY rootfs/etc/group /etc/group
 
 COPY --chown=65532:65532 ${TARGETPLATFORM}/modernweather /usr/local/bin/modernweather
+
+# A named volume starts as a copy of this directory, owner included. Without it the volume
+# is root's and the daemon cannot create config.db (docker compose, docs/install-docker-compose.md).
+COPY --from=certs --chown=65532:65532 /out/var/lib/modernweather /var/lib/modernweather
 
 USER 65532:65532
 VOLUME ["/var/lib/modernweather"]

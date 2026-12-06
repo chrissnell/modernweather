@@ -105,13 +105,20 @@ SQLite from a template, which is what the arrangement this replaces did: an Alpi
 container that ran `apk add sqlite` under a namespace enforcing `restricted` Pod Security,
 and crash-looped 392 times.
 
+The one exception is the weather database connection. With the subchart enabled, the
+`db-init` init container runs the daemon's own `modernweather db init --if-unconfigured`: on
+the first start it creates ModernWeather's login and database on the subchart's TimescaleDB
+and saves the connection in `config.db`; on every later start it finds the connection saved
+and exits without touching anything. It is the binary already in the image, under the
+daemon's own `securityContext`, so it installs nothing and passes `restricted` Pod Security.
+
 So the chart owns the deployment and the management UI owns the configuration. `config.db`
 is on a retained PersistentVolumeClaim because it holds station calibration, certificates
 and website configuration — `docs/reconciliation.md` §7.5 lists it among the things a human
 cannot re-derive.
 
-The one place this is felt is first install, which takes three steps instead of zero. The
-chart's `NOTES.txt` prints them.
+The one place this is felt is first install, which takes two steps instead of zero: read
+the setup code and claim the instance. The chart's `NOTES.txt` prints them.
 
 ### 4. `setupListen` is required for a first install, and stops mattering afterwards
 

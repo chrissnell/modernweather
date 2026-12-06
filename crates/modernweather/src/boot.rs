@@ -2156,7 +2156,10 @@ where
         // `writer:timescale` (**D-44**, W7 §8.2). That is the satellite of W7 §8.2 and it
         // is also what makes `--config` against an empty configuration a legitimate
         // start: there is no server, so D-62 has nothing to compare.
-        info!("no weather database is configured; there is no server version to assert");
+        info!(
+            "no weather database is configured, so readings are not stored on this machine. \
+             To set one up, see https://github.com/chrissnell/modernweather/blob/main/INSTALL.md"
+        );
         return Ok(None);
     };
     let observed = probe(db.url.expose_secret().to_string()).await?;

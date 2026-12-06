@@ -559,13 +559,14 @@ entry. The derivation of every one is in `docs/reconciliation.md`.
 **Nothing here was decided by W6 except where an entry says so.** W6's own additions are *decisions*
 (D-47 – D-67), not amendments: they fill holes between documents rather than contradicting anything.
 
-**Entries after 2026-10-30 are implementation items', and there is one.** The paragraph above counts
+**Entries after 2026-10-30 are implementation items', and there are three.** The paragraph above counts
 W6's pass and nothing later. An implementation item that finds a gap files its amendment in
 `docs/reconciliation.md`'s *Proposed amendments* and carries on under the existing decision; it
 appends here only when it is the item that **owns** the ledger entry and has applied it, which is
 what "applied" means in this file — the entry, plus the `Status` cell in the ledger pointing at it.
-Twenty-one such amendments stand *proposed* in `reconciliation.md`; **A-M6-1-1** (below) is the one
-that has been applied, by GRA-788 on 2026-11-14.
+Twenty-one such amendments stand *proposed* in `reconciliation.md`; **A-M6-1-1** (below) has been
+applied, by GRA-788 on 2026-11-14, and **A-DB-1** and **A-DB-2** (below), by the work items of
+`docs/database-provisioning.md`, on 2026-12-05.
 The two exceptions are A-W6-1 and A-W6-2, both of which extend a decision's scope rather than
 changing its content.
 
@@ -1045,6 +1046,31 @@ rewrite that applied D-8 to the weather schema and reinvented startup DDL for th
 reproduce the original defect in the only place it ever happened. See `docs/reconciliation.md` G-2 and
 work items N-4 and N-5.
 
+### A-DB-1 — 2026-12-05 — D-40's provisioner clause is superseded: the provisioner is ported. *Source: docs/database-provisioning.md, applied by its work items B1–C4.*
+
+**What was found.** D-40 kept the TimescaleDB provisioner in Go "and updated". It was never
+updated: it writes the Go daemon's `config.db` layout and tells the user the daemon creates its
+tables, which ModernWeather's did not until A-DB-2. Every install path also needed Go, `psql` or
+`sqlx-cli` on the user's machine.
+
+**What replaces it.** The provisioner is `modernweather db init` and `db check`, in the daemon's
+own binary, with the shared steps in `mw_store::provision` so the management UI can use them
+(docs/database-setup-ui.md). The Go provisioner is to be retired from the Go repository's
+release, which is a separate change in that repository. The rest of D-40 stands: the emulators
+stay in Go, for the reason D-40 gives.
+
+### A-DB-2 — 2026-12-05 — D-8 names who applies the weather migrations. *Source: docs/database-provisioning.md, applied by A1.*
+
+**What was found.** D-8 says schema changes happen only through migrations and assumed the
+daemon applied them. It did not: only the configuration migrations were embedded, and the
+weather migrations ran only in CI, tests and by hand. A fresh database stayed empty.
+
+**What replaces it.** Nothing in D-8 changes; it gains its mechanism. The daemon embeds the
+weather migrations (`mw_store::schema::WEATHER_MIGRATOR`) and applies them in `db:postgres`,
+after the version assertion (D-62) and before the pool is handed out. A database ahead of the
+binary, one whose applied migrations differ from the binary's, or one with tables but no
+migration record is refused rather than migrated.
+
 ---
 
 # Decisions — the ledger
@@ -1070,7 +1096,7 @@ Read the `Status` column. A decision is **never edited in place** (see `## Amend
 | **D-5** | The versioned-aggregate and union-view scheme is rejected as unnecessary once retention is removed. | W0 §3 | |
 | **D-6** | Backup and restore is `pg_dump` of the raw hypertable plus an aggregate refresh; no bespoke tool is built. | W0 §2 | **extended** → A-W9-1, A-W9-2. **The mechanism had no owner and no schedule** — now N-19, and load-bearing once the database is a single-replica local-PV StatefulSet (W6 §7.5) |
 | **D-7** | Compression is configured when the hypertable is created, not retrofitted later. | W0 §2 | |
-| **D-8** | Schema changes happen solely through migrations; there is no DDL at startup and no `IF NOT EXISTS` idiom. | W0 §2 | **extended** → A-W6-2 (it governs the configuration store too) |
+| **D-8** | Schema changes happen solely through migrations; there is no DDL at startup and no `IF NOT EXISTS` idiom. | W0 §2 | **extended** → A-W6-2 (it governs the configuration store too); **extended** → A-DB-2 (the daemon applies the weather migrations) |
 | **D-9** | Adding a metric is a nullable `ADD COLUMN` — 11.6 ms against ~1 GB of compressed chunks — and the migration takes a short lock timeout and retries. | W0 §2 | **extended** → A-1; **corrected** → A-W2-2 |
 | **D-10** | The 10–12× compression figure is an estimate pending one hold-rate measurement on production; no capacity decision depends on it. | W0 §2 | |
 | **D-11** | Aggregates are hierarchical: 1-minute from raw, 1-hour from 1-minute, 1-day from 1-hour. | W0 §3 | **superseded** → A-W4-1 (**four** levels) |
@@ -1104,7 +1130,7 @@ Read the `Status` column. A decision is **never edited in place** (see `## Amend
 | **D-37** | The legacy external contract is frozen and new endpoints are additive only; W1 captures the surface. | W0 §8 | **superseded in scope** → **D-68** (five iOS endpoints are frozen; the rest is coupled). **extended** → A-2 (named artefacts), and see `docs/reconciliation.md` §3 for the recorded deviations |
 | **D-38** | The public weather website is carried forward as-is, except that template-generated JavaScript becomes static JavaScript plus a JSON config endpoint. | W0 §8 | **extended** → A-3 (the nine values), A-W3-3 (how the payload is delivered) |
 | **D-39** | A new v2 API is out of scope for this design program; W6 records it as a named future work item. | W0 §8 | discharged — `docs/reconciliation.md` §4, **N-1** |
-| **D-40** | The ancillary Go tools are not ported — the provisioner stays in Go and is updated, the emulators stay in Go deliberately as independent test implementations, the rest retire. | W0 §9 | **extended** → A-W8-4 (**at a pinned commit**); the provisioner update is **N-2**. **Holds only for the drivers the reference tree has an emulator for**: it has none for WeatherLink Live, so implementation-plan.md M3-1's lives in this repository and is Go but not independently authored — `docs/reconciliation.md` **O-13** is the owner's decision |
+| **D-40** | The ancillary Go tools are not ported — the provisioner stays in Go and is updated, the emulators stay in Go deliberately as independent test implementations, the rest retire. | W0 §9 | **extended** → A-W8-4 (**at a pinned commit**); the provisioner update is **N-2**. **Holds only for the drivers the reference tree has an emulator for**: it has none for WeatherLink Live, so implementation-plan.md M3-1's lives in this repository and is Go but not independently authored — `docs/reconciliation.md` **O-13** is the owner's decision; **superseded in part** → A-DB-1 (the provisioner is ported) |
 | **D-41** | A PR gate running build, test, format, lint and concurrency-checked tests exists from the first commit. | W0 §9 | |
 | **D-42** | The required database version is asserted both in CI and at startup. | W0 §9 | **extended** → D-62 (the startup half had no owner) |
 | **D-43** | **Linux release artefacts are statically linked against musl, for every architecture.** A glibc ARMv6 cross build from Debian's toolchain produces an ARMv7-tagged binary that faults on a Raspberry Pi 1/Zero; one linkage for all four architectures also means one packaging rule and no runtime library skew. Consequence: musl's allocator and resolver differ from glibc's. | W8 (A-W8-2) | |
@@ -1135,10 +1161,12 @@ Read the `Status` column. A decision is **never edited in place** (see `## Amend
 | **D-69** | **`/alerts`, `/api/remote-stations` and `format=msgpack` are not carried forward.** None is called by either shipped client; `legacy-v1.json` records that no client sends `msgpack`, and `/api/remote-stations`' table is retired by D-45 anyway. This also disposes of W1-BUG-2 by deleting its subject. They become the v2 deprecation list's first closed entries rather than open candidates. | Owner, 2026-10-31 (W6 §6.3) | |
 | **D-70** | **Production's rollup-only history was already destroyed before the programme measured it**, so W9's legacy-archive apparatus has no input. **No endpoint could have served it anyway** — `/span` returns `400 time span exceeds maximum allowed duration of 1 year`, measured against the live server, which is why the loss had no symptom (W6 §8.1b). `observations_1d_legacy`, `observations_1h_legacy`, `w9.legacy_boundary`, `w9.assert_legacy_disjoint()` and `observations_1d_with_legacy` are **kept, not removed**: they are built, tested and harmless, and they are the only route by which that history could return if an older `pg_dump` of pitcairn surfaces. Measured 2026-10-31 — 301 days of empty chunk ranges on `_materialized_hypertable_5` (`2025-01-01` to `2025-10-29`), with `n_tup_del` of 121 and 50 on the two boundary chunks as direct deletion evidence. The number of those days that held readings is **not** recoverable from the surviving database; `almanac_cache` independently proves readings existed back to 2025-01-22. | W6 §8, measured | |
 | **D-71** | **Raw retention on the source is paused, not removed** (`alter_job(1004, scheduled => false)`), and `archive` must succeed before `pause-source-retention` will run. The two protect different things and the order is enforced by the script rather than documented. | Owner-authorised, executed 2026-10-31 (W6 §8) | |
+| **D-73** | **ModernWeather's database login owns its database and is not a superuser.** `modernweather db init` is the only step that uses a superuser, and it creates that login with a random password it never shows. | docs/database-provisioning.md §11 | |
 | **D-67** | **The four plaintext third-party credentials are not migrated.** `remote_stations`' `aprs_password`, `wu_api_key`, `aeris_client_secret` and `pws_password` crossed the wire in cleartext and sat in a second database where nothing read them. **N-5** drops the columns; the owner re-enters the rotated secrets once. Everything else in the configuration is migrated, not re-typed. | W6 (G-2, after A-W7-2) | |
 
-**Seventy-one decisions, plus D-30a/D-30b replacing D-30.** D-68 and D-69 are the owner's, taken
-2026-10-31 and recorded in `docs/reconciliation.md` §6. Twenty-one are this work item's, and every
+**Seventy-two decisions, plus D-30a/D-30b replacing D-30.** D-68 and D-69 are the owner's, taken
+2026-10-31 and recorded in `docs/reconciliation.md` §6. D-73 comes from
+`docs/database-provisioning.md` §11. Twenty-one are this work item's, and every
 one of those is a *resolution* of something two documents left between them rather than new design —
 see `docs/reconciliation.md` §1 and §2 for each one's derivation. One further decision (**D-72**,
 retiring `remoteweather:docs/rewrite/`) is **proposed and not applied**, because applying it means

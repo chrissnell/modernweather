@@ -76,3 +76,16 @@ This is the one place that does that, so the naming rule is not restated.
 {{- define "modernweather.dbFullname" -}}
 {{- include "timescaledb.fullname" (dict "Release" .Release "Values" .Values.timescaledb) -}}
 {{- end -}}
+
+{{/*
+The database's address inside the cluster: the `-rw` Service when there is one, since a
+connection pool resolves its host once and the headless Service answers with pod IPs.
+*/}}
+{{- define "modernweather.dbHost" -}}
+{{- $name := include "modernweather.dbFullname" . -}}
+{{- if .Values.timescaledb.service.readWriteAlias -}}
+{{- printf "%s-rw.%s.svc.cluster.local" $name .Release.Namespace -}}
+{{- else -}}
+{{- printf "%s.%s.svc.cluster.local" $name .Release.Namespace -}}
+{{- end -}}
+{{- end -}}

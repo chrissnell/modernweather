@@ -7,6 +7,7 @@
 mod check;
 mod init;
 mod local;
+mod secret;
 mod store;
 
 use mw_store::provision::{Report, Step};
@@ -26,6 +27,7 @@ pub async fn run(command: &DbCommand) -> anyhow::Result<bool> {
         } => local::child(database, user, *port).await,
         DbCommand::ConfigRead { config } => store::read_child(config).await,
         DbCommand::ConfigSave { config } => store::save_child(config).await,
+        DbCommand::MakeSecret { file, owner } => secret::run(file, *owner),
     }
 }
 
