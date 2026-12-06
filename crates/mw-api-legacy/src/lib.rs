@@ -54,6 +54,8 @@
 //! [`mw_component::Deferred`], which is what makes "degrade per request" real rather than a
 //! handle that was `None` at build and stays that way.
 
+/// Stored Aeris alert text, read for the weather page: level, name, sections, office.
+pub mod alert_text;
 /// `/almanac` -- coupled class.
 pub mod almanac;
 /// The component: `api:legacy`'s spec, its `Serve` body and the state slot.
