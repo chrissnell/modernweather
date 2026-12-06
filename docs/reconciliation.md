@@ -4339,3 +4339,35 @@ transducer) would count each swing.
 Rolling this out needs the gauge's `snow_depth_estimates` cleared. Otherwise the season's first
 estimate stays the first snowy bucket instead of the zero before it, and `snowseason` stays
 short until the next season.
+
+### A-MQTT-1 — The MQTT output lives in `mw-output`, and D-32 gains `rumqttc`
+
+*Proposed by docs/superpowers/plans/2026-12-05-mqtt-home-assistant.md, 2026-12-05.*
+
+*What was found.* docs/service-architecture.md §9.2 places an MQTT publisher in
+`mw-pipeline` as one `OnReading` arm. Three things stop that. `ci/layers.toml` lets only
+`mw-output` name `webpki-roots`, and a broker on 8883 needs a trust store. An `OnReading`
+body runs only when a reading arrives, so it cannot send on a timer, notice a silent station
+or keep a connection alive. And D-32's crate table has no MQTT client.
+
+*What was chosen.* `mw_output::mqtt`, as three components: `mqtt:fold`
+(`OnReading { All, Lossy, 5s }`, no I/O), `mqtt:publish` (`Service`, owns the connection)
+and `mqtt:retire` (`OnStartup`, while the output is off). The client is `rumqttc` 0.25 with
+`default-features = false, features = ["use-rustls-no-provider"]`, handed
+`mw_output::https::tls_config()`, so there is still one TLS client configuration and one
+trust store in the process.
+
+*What that leaves.* `rumqttc` compiles `rustls-native-certs` in, and nothing calls it. A
+broker whose certificate does not chain to a public root cannot be used over TLS in this
+version.
+
+### A-MQTT-2 — D-32 gains `mdns-sd`
+
+*Proposed by the same plan, 2026-12-05.*
+
+*What was found.* The MQTT page pre-fills the broker address by browsing for
+`_home-assistant._tcp.local.`, and D-32 names no mDNS crate.
+
+*What was chosen.* `mdns-sd` 0.22, `default-features = false, features = ["async"]`, used
+only by `mw_output::mqtt::probe::find_home_assistant`. It runs its own thread and socket for
+the three seconds of a lookup and is shut down afterwards.

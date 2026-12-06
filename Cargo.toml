@@ -115,6 +115,17 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"
 # `ci/layers.toml`'s `webpki-roots-only-for-the-uploaders` rule is what keeps this to the one
 # crate that needs it.
 webpki-roots = "1"
+# MQTT to Home Assistant (docs/reconciliation.md A-MQTT-1). `default-features = false` is
+# load-bearing: the default `use-rustls` turns on `tokio-rustls/default`, which is `aws-lc-rs`,
+# and A-W8-3 chose `ring`. `use-rustls-no-provider` keeps the TLS transport and takes the
+# one `rustls::ClientConfig` this process builds (`mw_output::https::tls_config`). It still
+# compiles `rustls-native-certs` in; that code is never called, because the configuration
+# is always injected.
+rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
+# Finding Home Assistant on the local network, for the MQTT page (A-MQTT-2). Its own thread
+# and socket live inside the crate; nothing here spawns. `default-features = false` drops
+# `logging`, which would pull `log` in as a direct dependency of this crate's users.
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 
 # Both databases (D-32). One driver, two backends; `tls-rustls-ring` so there is one TLS
 # stack in the binary rather than two.

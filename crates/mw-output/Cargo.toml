@@ -65,6 +65,11 @@ webpki-roots.workspace = true
 # docs/reconciliation.md A-M6-3-2.
 serde.workspace = true
 serde_json.workspace = true
+# The MQTT output (A-MQTT-1): the broker client, and the mDNS lookup the management page's
+# "Find Home Assistant" uses. Both are here for the reason the HTTPS uploaders are: this is
+# the one crate that may hold a TLS trust store.
+rumqttc.workspace = true
+mdns-sd.workspace = true
 
 [dev-dependencies]
 # `macros` for `#[tokio::test]`, and `test-util` for `start_paused`: the rate limiter's
