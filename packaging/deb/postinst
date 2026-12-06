@@ -37,6 +37,11 @@ case "$1" in
                 deb-systemd-invoke try-restart modernweather.service || true
             fi
         fi
+        # First install only: an upgrade already has its database.
+        if [ -z "$2" ]; then
+            echo "ModernWeather is installed. Next: set up its database —"
+            echo "  https://github.com/chrissnell/modernweather/blob/main/INSTALL.md"
+        fi
         ;;
     abort-upgrade|abort-remove|abort-deconfigure)
         ;;

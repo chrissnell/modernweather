@@ -3,6 +3,8 @@
 Next generation weather server — a Rust rewrite of
 [remoteweather](https://github.com/chrissnell/remoteweather).
 
+**Installing:** see [INSTALL.md](INSTALL.md).
+
 ## Status
 
 Design phase, with three exceptions that are real code: the metric registry and its code

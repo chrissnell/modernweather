@@ -13,4 +13,9 @@ if [ -d /run/systemd/system ]; then
     systemctl enable modernweather.service >/dev/null 2>&1 || true
     systemctl try-restart modernweather.service >/dev/null 2>&1 || true
 fi
+# First install only ($1 is 1 on install, 2 or more on upgrade).
+if [ "$1" -eq 1 ]; then
+    echo "ModernWeather is installed. Next: set up its database —"
+    echo "  https://github.com/chrissnell/modernweather/blob/main/INSTALL.md"
+fi
 exit 0
