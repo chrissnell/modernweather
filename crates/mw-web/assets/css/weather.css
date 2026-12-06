@@ -2268,6 +2268,12 @@ html[data-theme="light"] .theme-toggle::before {
   font-weight: 400;
 }
 
+/* Muted beside the red name, as in the mockups; the warning pill keeps full white. */
+.alert-pill--watch .alert-pill__time,
+.alert-pill--advisory .alert-pill__time {
+  color: var(--text-secondary);
+}
+
 .alert-pill--warning {
   background: var(--alert-warning-fill);
   border-color: var(--alert-warning-fill);
@@ -2311,6 +2317,8 @@ html[data-theme="light"] .theme-toggle::before {
   width: min(680px, calc(100vw - 32px));
   max-width: none;
   max-height: min(85vh, 900px);
+  /* The page's `* { margin: 0 }` would pin a modal dialog to the top-left corner. */
+  margin: auto;
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--alert-dialog-border);
@@ -2411,7 +2419,7 @@ html[data-theme="light"] .theme-toggle::before {
 
 .alert-dialog__timing {
   margin: 0 0 18px;
-  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .alert-dialog__sections {
@@ -2422,8 +2430,12 @@ html[data-theme="light"] .theme-toggle::before {
 }
 
 .alert-dialog__sections dt {
+  padding-top: 0.15em;
   color: var(--text-secondary);
+  font-size: 0.8rem;
   font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .alert-dialog__sections dd {
@@ -2443,6 +2455,11 @@ html[data-theme="light"] .theme-toggle::before {
 }
 
 .alert-dialog__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
   padding-top: 12px;
   border-top: 1px solid var(--border-primary);
   color: var(--text-secondary);
@@ -2450,20 +2467,21 @@ html[data-theme="light"] .theme-toggle::before {
 }
 
 .alert-dialog__source {
-  margin: 0 0 8px;
+  margin: 0;
 }
 
 .alert-dialog__toggle {
   padding: 0;
   border: none;
   background: none;
-  color: var(--alert-red);
+  color: var(--text-primary);
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
 }
 
 .alert-dialog__full {
+  flex-basis: 100%;
   max-width: 100%;
   margin: 10px 0 0;
   padding: 12px;
@@ -2541,6 +2559,10 @@ html[data-theme="light"] .theme-toggle::before {
 
   .alert-dialog__sections dd {
     margin-bottom: 12px;
+  }
+
+  .alert-dialog__source {
+    flex-basis: 100%;
   }
 
   .alert-dialog__close-wide {
