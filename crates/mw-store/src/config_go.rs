@@ -379,25 +379,51 @@ pub enum ConfigGoError {
         name: String,
     },
 
-    /// Two stations with the same service enabled.
+    /// Two devices share a service but disagree on a setting that belongs to the account.
     ///
-    /// One `uploader` row is one account and one component (W2a **D-55**), and `PutService`
-    /// -- the one write path the management UI also goes through -- is keyed by the service's
-    /// kind, so this schema holds one account per service. W7 **D-38** says the same thing
-    /// from the other end: the far end identifies a station by the credential it arrived
-    /// under, so two stations on one account is `PlanError::UploaderArity`.
+    /// One `uploader` row carries every station for its service, so its interval, endpoint
+    /// and (for APRS) server, symbol, comment and transport are one value. Picking one
+    /// device's silently would change what the other was sending.
     #[error(
-        "{service} is enabled for both `{first}` and `{second}`. There is one {service} \
-         account here and it sends one station's readings, so turn it off for one of them \
-         in the Go configuration and add the second account afterwards -- a silently \
-         dropped upload would be worse than this refusal."
+        "{kind}: devices `{first}` and `{second}` disagree on {field}. One account carries \
+         every station, so set the same {field} on both before importing."
     )]
-    TwoAccountsForOneService {
-        /// Which service, in the operator's words.
-        service: &'static str,
-        /// The station that claimed it.
+    SharedSettingsDisagree {
+        /// `uploader.kind`.
+        kind: &'static str,
+        /// Which setting, in the operator's words.
+        field: &'static str,
+        /// The device the account was built from.
         first: String,
-        /// The station that could not.
+        /// The device that disagrees.
+        second: String,
+    },
+
+    /// Two devices beacon APRS over a radio. A radio sends one station (D5).
+    #[error(
+        "APRS: devices `{first}` and `{second}` both send over a radio. A radio can send \
+         one station, so switch one of them to APRS-IS or turn its APRS off before \
+         importing."
+    )]
+    RadioSendsOneStation {
+        /// The first device.
+        first: String,
+        /// The second.
+        second: String,
+    },
+
+    /// Two devices log in to APRS with the same call sign and SSID (D6). APRS-IS drops the
+    /// older login when a duplicate arrives, so one of them would never be heard.
+    #[error(
+        "APRS: devices `{first}` and `{second}` both use call sign `{callsign}`. Give each \
+         its own SSID, e.g. -12 and -13, before importing."
+    )]
+    SameCallsignTwice {
+        /// The call sign, upper-cased.
+        callsign: String,
+        /// The first device.
+        first: String,
+        /// The second.
         second: String,
     },
 
@@ -2734,11 +2760,10 @@ pub fn translate(
     // that station's PWS Weather, Weather Underground and APRS settings while the global
     // endpoints live on `controller_configs` -- and **D-66** splits it by what the thing is a
     // property OF: the `uploader` row is the remote ACCOUNT and the component, and the
-    // `station_service` row is the PAIRING. One account per station, because W7 **D-38**
-    // makes the one-station arity a property of the kind: the far end identifies a station
-    // by the credential it arrived under, so two stations on one account is
-    // `PlanError::UploaderArity`.
-    let mut claimed: BTreeMap<&'static str, String> = BTreeMap::new();
+    // `station_service` row is the PAIRING. One account per service carries every device
+    // that has it on: each device's write is built below as before, then folded into its
+    // service's account, whose shared settings every device has to agree on.
+    let mut accounts: Vec<Account> = Vec::new();
     for (d, _, key) in &local {
         for (on, kind, service) in [
             (d.wu_enabled, "wunderground", "Weather Underground"),
@@ -2748,15 +2773,6 @@ pub fn translate(
             if !on {
                 continue;
             }
-            if let Some(first) = claimed.get(kind) {
-                return Err(ConfigGoError::TwoAccountsForOneService {
-                    service,
-                    first: first.clone(),
-                    second: key.clone(),
-                });
-            }
-            claimed.insert(kind, key.clone());
-
             // **`uploader.name` is UNIQUE across kinds**, so the station key alone is not
             // a name: a station with both Weather Underground and PWS Weather enabled
             // would make the second insert fail and abort the whole migration. The prefix
@@ -2926,29 +2942,34 @@ pub fn translate(
                     }
                 }
             }
-            if !ready {
-                let because = match kind {
-                    "wunderground" => "`wu_station_id` or `wu_password` is empty",
-                    "pwsweather" => "`pws_station_id` or `pws_password` is empty",
-                    _ => {
-                        "there is no callsign, or the station has no coordinates -- and an \
-                         APRS weather report IS a position report"
-                    }
-                };
-                report.push(
-                    NoteKind::Action,
-                    format!("{prefix}:{name}"),
-                    format!(
-                        "{service} is switched on for this station in the Go configuration \
-                         and {because}, so the Go daemon was NOT uploading: its own \
-                         readiness test skips a station like this. Migrated with sharing \
-                         OFF and the pairing kept, so filling in what is missing and \
-                         turning it on is two fields and no re-pairing."
-                    ),
-                );
+            let because = match kind {
+                "wunderground" => "`wu_station_id` or `wu_password` is empty",
+                "pwsweather" => "`pws_station_id` or `pws_password` is empty",
+                _ => {
+                    "there is no callsign, or the station has no coordinates -- and an \
+                     APRS weather report IS a position report"
+                }
+            };
+            let member = Member {
+                station: key.clone(),
+                subject: format!("{prefix}:{name}"),
+                ready,
+                because,
+            };
+            match accounts.iter_mut().find(|a| a.write.kind == kind) {
+                None => accounts.push(Account {
+                    kind,
+                    service,
+                    prefix,
+                    write: s,
+                    members: vec![member],
+                }),
+                Some(account) => account.join(s, member)?,
             }
-            changes.push(Change::PutService(s));
         }
+    }
+    for account in accounts {
+        changes.push(Change::PutService(account.finish(&mut report)));
     }
 
     // ---- the forecast account ----
@@ -3108,6 +3129,134 @@ pub fn translate(
         migrated.disable_station(&key, &because);
     }
     Ok(migrated)
+}
+
+/// One service's account while the devices that have it on are folded into it.
+struct Account {
+    kind: &'static str,
+    service: &'static str,
+    prefix: &'static str,
+    /// Built from the first device; its single pairing is the first member's.
+    write: ServiceWrite,
+    members: Vec<Member>,
+}
+
+/// One device's place on an account.
+struct Member {
+    station: String,
+    /// The report subject the device's other notes use.
+    subject: String,
+    /// Whether the Go daemon was actually uploading for it.
+    ready: bool,
+    /// Why not, when it was not.
+    because: &'static str,
+}
+
+impl Account {
+    /// Add a later device, refusing a disagreement on anything the account holds once.
+    fn join(&mut self, s: ServiceWrite, member: Member) -> Result<(), ConfigGoError> {
+        let first = self.members[0].station.clone();
+        let disagree = |field: &'static str| ConfigGoError::SharedSettingsDisagree {
+            kind: self.kind,
+            field,
+            first: first.clone(),
+            second: member.station.clone(),
+        };
+        let a = &self.write;
+        if a.interval_seconds != s.interval_seconds {
+            return Err(disagree("interval"));
+        }
+        if a.api_endpoint != s.api_endpoint {
+            return Err(disagree("endpoint"));
+        }
+        if self.kind == "aprs" {
+            if a.aprs_transport != s.aprs_transport {
+                return Err(disagree("transport"));
+            }
+            if a.aprs_transport.as_deref() != Some("aprs-is") {
+                return Err(ConfigGoError::RadioSendsOneStation {
+                    first,
+                    second: member.station,
+                });
+            }
+            if a.aprs_server != s.aprs_server {
+                return Err(disagree("server"));
+            }
+            if (&a.aprs_symbol_table, &a.aprs_symbol_code)
+                != (&s.aprs_symbol_table, &s.aprs_symbol_code)
+            {
+                return Err(disagree("symbol"));
+            }
+            if a.aprs_comment != s.aprs_comment {
+                return Err(disagree("comment"));
+            }
+            let call = |p: &Pairing| {
+                p.remote_station_id
+                    .as_deref()
+                    .map(|c| c.trim().to_ascii_uppercase())
+            };
+            if let Some(mine) = s.pairings.first().and_then(call) {
+                for (other, m) in self.write.pairings.iter().zip(&self.members) {
+                    if call(other).as_deref() == Some(mine.as_str()) {
+                        return Err(ConfigGoError::SameCallsignTwice {
+                            callsign: mine,
+                            first: m.station.clone(),
+                            second: member.station,
+                        });
+                    }
+                }
+            }
+        }
+        self.write.pairings.extend(s.pairings);
+        self.members.push(member);
+        Ok(())
+    }
+
+    /// The account as written, and a note for each device the Go daemon was not uploading
+    /// for.
+    ///
+    /// **`enabled` is whether Go was uploading for any of them.** When it was, the devices
+    /// it was skipping are left unpaired: an enabled account with a pairing that has no key
+    /// or call sign is a plan refusal, and that stops every uploader on the node. When it
+    /// was uploading for none, the account is off and every pairing is kept, so turning it
+    /// on is one toggle.
+    fn finish(mut self, report: &mut Report) -> ServiceWrite {
+        let any_ready = self.members.iter().any(|m| m.ready);
+        self.write.enabled = any_ready;
+        let mut kept = Vec::new();
+        for (pairing, m) in self.write.pairings.drain(..).zip(&self.members) {
+            if m.ready || !any_ready {
+                kept.push(pairing);
+            }
+            if m.ready {
+                continue;
+            }
+            let outcome = if any_ready {
+                "Migrated without this station on the account, so the others keep \
+                 uploading; fill in what is missing and add it on the sharing page."
+            } else {
+                "Migrated with sharing OFF and the pairing kept, so filling in what is \
+                 missing and turning it on is two fields and no re-pairing."
+            };
+            report.push(
+                NoteKind::Action,
+                m.subject.clone(),
+                format!(
+                    "{service} is switched on for this station in the Go configuration and \
+                     {because}, so the Go daemon was NOT uploading: its own readiness test \
+                     skips a station like this. {outcome}",
+                    service = self.service,
+                    because = m.because,
+                ),
+            );
+        }
+        self.write.pairings = kept;
+        // Named after the first station on it, as a one-station account always was.
+        if let Some(first) = self.write.pairings.first() {
+            self.write.name = format!("{}-{}", self.prefix, first.station_key);
+        }
+        self.write
+    }
 }
 
 /// One character, for the two `CHAR(1)` columns the Go schema does not enforce.
@@ -4262,29 +4411,6 @@ mod tests {
             "{e}"
         );
 
-        // Two stations sharing one upload service, which is `PlanError::UploaderArity` from
-        // the other end.
-        let scratch = Scratch::new("arity");
-        let e = translated(
-            &scratch,
-            &[
-                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
-                                      timezone, wu_enabled, wu_station_id, wu_password)
-                 VALUES (1, 1, 'roof', 'davis', 1, '/dev/ttyUSB0', 19200, 'America/Denver',
-                         1, 'KONE', 'k1');",
-                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
-                                      timezone, wu_enabled, wu_station_id, wu_password)
-                 VALUES (2, 1, 'ridge', 'davis', 1, '/dev/ttyUSB1', 19200, 'America/Denver',
-                         1, 'KTWO', 'k2');",
-            ],
-        )
-        .await
-        .expect_err("two accounts for one service");
-        assert!(
-            matches!(e, ConfigGoError::TwoAccountsForOneService { .. }),
-            "{e}"
-        );
-
         // KISS with no connection kind.
         let scratch = Scratch::new("kissconn");
         let e = translated(
@@ -4900,6 +5026,112 @@ mod tests {
             note.message
         );
         pool.close().await;
+    }
+
+    /// Two devices on Weather Underground become one account with one pairing each, every
+    /// pairing carrying that device's own Station ID and key.
+    #[tokio::test]
+    async fn two_devices_on_wu_become_one_account_with_two_pairings() {
+        let scratch = Scratch::new("wu-two");
+        let (pool, _m) = migrate(
+            &scratch,
+            &[
+                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
+                                      timezone, wu_enabled, wu_station_id, wu_password)
+                 VALUES (1, 1, 'backyard', 'davis', 1, '/dev/ttyUSB0', 19200, 'America/Denver',
+                         1, 'KWA1', 'p1');",
+                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
+                                      timezone, wu_enabled, wu_station_id, wu_password)
+                 VALUES (2, 1, 'garden', 'davis', 1, '/dev/ttyUSB1', 19200, 'America/Denver',
+                         1, 'KWA2', 'p2');",
+            ],
+        )
+        .await;
+        let accounts: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM uploader WHERE kind = 'wunderground'")
+                .fetch_one(&pool)
+                .await
+                .expect("reads");
+        assert_eq!(accounts, 1);
+        let pairings: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT station_key, remote_station_id, remote_station_key FROM station_service \
+             WHERE service = 'wunderground' ORDER BY station_key",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("reads");
+        assert_eq!(
+            pairings,
+            vec![
+                ("backyard".into(), Some("KWA1".into()), Some("p1".into())),
+                ("garden".into(), Some("KWA2".into()), Some("p2".into())),
+            ]
+        );
+        pool.close().await;
+    }
+
+    /// One account carries every station, so settings that belong to the account have to
+    /// agree, and a disagreement is refused by name rather than resolved by a guess.
+    #[tokio::test]
+    async fn two_devices_with_different_wu_intervals_are_refused_by_name() {
+        let scratch = Scratch::new("wu-disagree");
+        let e = translated(
+            &scratch,
+            &[
+                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
+                                      timezone, wu_enabled, wu_station_id, wu_password,
+                                      wu_upload_interval)
+                 VALUES (1, 1, 'backyard', 'davis', 1, '/dev/ttyUSB0', 19200, 'America/Denver',
+                         1, 'KWA1', 'p1', 60);",
+                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
+                                      timezone, wu_enabled, wu_station_id, wu_password,
+                                      wu_upload_interval)
+                 VALUES (2, 1, 'garden', 'davis', 1, '/dev/ttyUSB1', 19200, 'America/Denver',
+                         1, 'KWA2', 'p2', 300);",
+            ],
+        )
+        .await
+        .expect_err("refused");
+        assert!(
+            matches!(
+                &e,
+                ConfigGoError::SharedSettingsDisagree {
+                    kind: "wunderground",
+                    field: "interval",
+                    ..
+                }
+            ),
+            "{e}"
+        );
+    }
+
+    /// D5: a radio sends one station, so two KISS devices cannot share the account.
+    #[tokio::test]
+    async fn two_radio_devices_are_refused() {
+        let scratch = Scratch::new("kiss-two");
+        let e = translated(
+            &scratch,
+            &[
+                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
+                                      timezone, latitude, longitude, aprs_enabled,
+                                      aprs_callsign, aprs_transport, aprs_kiss_connection,
+                                      aprs_kiss_tcp_address, aprs_upload_interval)
+                 VALUES (1, 1, 'backyard', 'davis', 1, '/dev/ttyUSB0', 19200, 'America/Denver',
+                         45.1, -122.0, 1, 'NW5W-12', 'kiss', 'tcp', 'tnc:8001', 900);",
+                "INSERT INTO devices (id, config_id, name, type, enabled, serial_device, baud,
+                                      timezone, latitude, longitude, aprs_enabled,
+                                      aprs_callsign, aprs_transport, aprs_kiss_connection,
+                                      aprs_kiss_tcp_address, aprs_upload_interval)
+                 VALUES (2, 1, 'garden', 'davis', 1, '/dev/ttyUSB1', 19200, 'America/Denver',
+                         45.2, -122.1, 1, 'NW5W-13', 'kiss', 'tcp', 'tnc:8001', 900);",
+            ],
+        )
+        .await
+        .expect_err("refused");
+        assert!(
+            matches!(&e, ConfigGoError::RadioSendsOneStation { .. }),
+            "{e}"
+        );
     }
 
     /// **One station with three services.** `uploader.name` is UNIQUE across kinds, so the
