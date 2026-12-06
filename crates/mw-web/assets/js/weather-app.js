@@ -34,6 +34,7 @@ const WeatherApp = (function() {
         liveDataTimer: null,
         updateTimerInterval: null,
         chartRefreshTimer: null,
+        alertsTimer: null,
         snowDeviceId: null,
         airQualityDeviceId: null
     };
@@ -101,7 +102,7 @@ const WeatherApp = (function() {
         const script = document.createElement('script');
         script.src = 'js/weather-alerts.js';
         script.onload = () => {
-            WeatherAlerts.start({
+            state.alertsTimer = WeatherAlerts.start({
                 stationId: config.stationID,
                 fetchAlerts: WeatherDataService.fetchAlerts
             });
@@ -483,6 +484,9 @@ const WeatherApp = (function() {
         }
         if (state.chartRefreshTimer) {
             clearInterval(state.chartRefreshTimer);
+        }
+        if (state.alertsTimer) {
+            clearInterval(state.alertsTimer);
         }
 
         WeatherCharts.destroyAllCharts();

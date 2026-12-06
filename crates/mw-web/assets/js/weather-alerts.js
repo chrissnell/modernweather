@@ -129,6 +129,12 @@ const WeatherAlerts = (function () {
     return line;
   }
 
+  // What the row shows, so a refresh re-renders when a pill's wording changes ("from 9 PM"
+  // becoming "until …", a day name at midnight) even if the server's list has not.
+  function renderSignature(alerts, now) {
+    return JSON.stringify(alerts.map((a) => [a, pillTime(a, now)]));
+  }
+
   function levelIcon(level) {
     return level === 'warning' || level === 'watch' ? 'triangle' : 'info';
   }
@@ -218,12 +224,12 @@ const WeatherAlerts = (function () {
   // Replaces the row in place. If the visitor is scrolled past it, the scroll position
   // moves by the change in height so the page does not jump under them.
   function render(alerts) {
-    const signature = JSON.stringify(alerts);
+    const main = document.querySelector('.weather-main');
+    if (!main) return;
+    const signature = renderSignature(alerts, new Date());
     if (signature === view.signature) return;
     view.signature = signature;
     view.alerts = alerts;
-    const main = document.querySelector('.weather-main');
-    if (!main) return;
     const before = view.row ? view.row.offsetHeight : 0;
     const anchor = view.row || main;
     const scrolledPast = window.scrollY > anchor.offsetTop;
@@ -415,7 +421,9 @@ const WeatherAlerts = (function () {
   }
 
   // Fetches now and every five minutes. A failed fetch keeps the pills already shown.
+  // Returns the interval id, or null when the page has no station to ask about.
   function start(options) {
+    if (!options.stationId) return null;
     const tick = async () => {
       let data = null;
       try {
@@ -438,6 +446,7 @@ const WeatherAlerts = (function () {
     REFRESH_MS,
     pickVisible,
     pillTime,
+    renderSignature,
     timingLine,
     officeTown,
     sourceLine,

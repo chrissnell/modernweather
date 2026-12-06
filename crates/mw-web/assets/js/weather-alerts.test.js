@@ -98,3 +98,16 @@ test('warnings and watches get the triangle, the rest the circled i', () => {
   assert.strictEqual(alerts.levelIcon('advisory'), 'info');
   assert.strictEqual(alerts.levelIcon('statement'), 'info');
 });
+
+test('the render signature changes when a pill\'s wording does, with the same list', () => {
+  const upcoming = [{ id: 'a', level: 'watch', name: 'Flood Watch', begins_at: iso(at(2026, 12, 5, 21)), expires_at: null }];
+  const before = alerts.renderSignature(upcoming, at(2026, 12, 5, 20));
+  assert.strictEqual(alerts.renderSignature(upcoming, at(2026, 12, 5, 20, 30)), before, 'still "from 9 PM"');
+  assert.notStrictEqual(alerts.renderSignature(upcoming, at(2026, 12, 5, 21, 5)), before, 'now in effect');
+  const tomorrow = [{ id: 'b', level: 'warning', name: 'W', begins_at: null, expires_at: iso(at(2026, 12, 6, 6)) }];
+  assert.notStrictEqual(
+    alerts.renderSignature(tomorrow, at(2026, 12, 5, 23)),
+    alerts.renderSignature(tomorrow, at(2026, 12, 6, 0, 30)),
+    '"until 6 AM Sun" becomes "until 6 AM" after midnight'
+  );
+});

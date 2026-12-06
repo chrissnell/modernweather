@@ -238,6 +238,30 @@ pub fn summary(text: &str) -> String {
         .join("\n\n")
 }
 
+/// The VTEC action ("NEW", "CON", "EXP", ...) of the line in `body_full` for `code`.
+///
+/// A P-VTEC line is `/k.aaa.cccc.pp.s.####.start-end/`. It is matched on the alert's own
+/// `pp.s` because one segment can carry two: an upgrade lists the advisory it ends and the
+/// warning it starts. `None` for a product code (`SPS`) or a text with no matching line.
+pub fn vtec_action<'a>(body_full: &'a str, code: &str) -> Option<&'a str> {
+    let (phenomenon, significance) = code.split_once('.')?;
+    body_full.lines().find_map(|line| {
+        let inner = line.trim().strip_prefix('/')?.strip_suffix('/')?;
+        let mut parts = inner.split('.');
+        let _class = parts.next()?;
+        let action = parts.next()?;
+        let _office = parts.next()?;
+        (parts.next()? == phenomenon && parts.next()? == significance).then_some(action)
+    })
+}
+
+/// Whether a VTEC action means the alert is over: cancelled, expired, or replaced by an
+/// upgrade. Aeris lists these products under their own ids until the original expiry, and
+/// the page must not show them as in effect.
+pub fn ends_the_alert(action: &str) -> bool {
+    matches!(action, "CAN" | "EXP" | "UPG")
+}
+
 /// The issuing office's line from the full product, "National Weather Service Boulder CO".
 ///
 /// Searched for rather than taken from a fixed line, because a real product starts with
@@ -262,6 +286,10 @@ mod tests {
     const SLC: &str = include_str!("../tests/fixtures/nws/slc-winter-weather-advisory.txt");
     const SLC_EXPIRING: &str =
         include_str!("../tests/fixtures/nws/slc-winter-weather-advisory-expiring.txt");
+    const SLC_FULL: &str =
+        include_str!("../tests/fixtures/nws/slc-winter-weather-advisory-full.txt");
+    const SLC_EXPIRING_FULL: &str =
+        include_str!("../tests/fixtures/nws/slc-winter-weather-advisory-expiring-full.txt");
 
     #[test]
     fn the_type_code_is_read_from_details_type() {
@@ -477,5 +505,37 @@ mod tests {
             summary(SLC_EXPIRING),
             "Precipitation will continue to taper off tonight across the Wasatch Mountains, central Utah mountains, Wasatch Back, Bear River Valley, and southwest Wyoming. Very little or no additional accumulation is expected."
         );
+    }
+
+    #[test]
+    fn the_vtec_action_is_read_from_the_line_for_the_alerts_own_code() {
+        assert_eq!(vtec_action(SLC_FULL, "WW.Y"), Some("CON"));
+        assert_eq!(vtec_action(SLC_EXPIRING_FULL, "WW.Y"), Some("EXP"));
+        assert_eq!(vtec_action(SLC_FULL, "WS.W"), None, "no line for that code");
+        assert_eq!(
+            vtec_action(SLC_FULL, "SPS"),
+            None,
+            "no VTEC for a product code"
+        );
+        assert_eq!(vtec_action("", "WW.Y"), None);
+    }
+
+    /// An upgrade carries the ended advisory and the new warning in one segment.
+    #[test]
+    fn an_upgrade_names_each_alert_with_its_own_action() {
+        let full = "/O.UPG.KBOU.WW.Y.0005.261205T1800Z-261206T1200Z/\n\
+                    /O.NEW.KBOU.WS.W.0003.261205T1800Z-261206T1200Z/\n";
+        assert_eq!(vtec_action(full, "WW.Y"), Some("UPG"));
+        assert_eq!(vtec_action(full, "WS.W"), Some("NEW"));
+    }
+
+    #[test]
+    fn cancellations_expiries_and_upgrades_end_an_alert() {
+        for action in ["CAN", "EXP", "UPG"] {
+            assert!(ends_the_alert(action), "{action}");
+        }
+        for action in ["NEW", "CON", "EXT", "EXA", "EXB", "COR", "ROU"] {
+            assert!(!ends_the_alert(action), "{action}");
+        }
     }
 }

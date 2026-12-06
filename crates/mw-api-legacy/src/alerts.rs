@@ -128,6 +128,18 @@ fn dto(row: Alert) -> Option<AlertDto> {
         );
         return None;
     };
+    if let Some(action) = code
+        .as_deref()
+        .and_then(|c| alert_text::vtec_action(&row.body_full, c))
+        .filter(|a| alert_text::ends_the_alert(a))
+    {
+        tracing::debug!(
+            alert = %row.alert_id,
+            action,
+            "an alert whose product ends it is left off /api/alerts"
+        );
+        return None;
+    }
     // `body` is the product without its header; an upstream that sent none still has the
     // full text.
     let text = if row.body.trim().is_empty() {
@@ -231,6 +243,30 @@ mod tests {
             a["full_text"],
             "URGENT\nNational Weather Service Boulder CO\n"
         );
+    }
+
+    /// A cancellation, an expiry or an upgrade arrives as a listed product of its own.
+    #[test]
+    fn a_product_that_ends_its_alert_is_dropped() {
+        let ending = |id: &str, code: &str, action: &str| {
+            let mut r = row(id, Some(code));
+            r.body_full = format!(
+                "WWUS45 KBOU 051500\nNational Weather Service Boulder CO\n\
+                 /O.{action}.KBOU.{code}.0001.000000T0000Z-261206T1200Z/\n"
+            );
+            r
+        };
+        let ids: Vec<String> = to_dtos(vec![
+            ending("cancelled", "WS.W", "CAN"),
+            ending("expired", "WW.Y", "EXP"),
+            ending("upgraded", "WW.Y", "UPG"),
+            ending("continued", "WI.Y", "CON"),
+            ending("new", "FL.A", "NEW"),
+        ])
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+        assert_eq!(ids, ["new", "continued"]);
     }
 
     #[test]

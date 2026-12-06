@@ -934,9 +934,10 @@ impl Tick for AlertFetch {
                     return Err(ComponentError::tick("read the Aeris alerts response", e));
                 }
             };
-            // An empty fetch is a successful occurrence that writes nothing, and that is
-            // the ordinary case: most stations are under no warning most of the time. The
-            // store's own documentation has why it must not be a delete.
+            // An empty fetch is still stored, and that is the ordinary case: most stations
+            // are under no warning most of the time. It writes no alert rows but records the
+            // fetch, which is how a cancellation leaves the weather page. The store's own
+            // documentation has why it must not be a delete.
             let written = match self.store.store_alerts(&self.station, &rows).await {
                 Ok(written) => written,
                 Err(e) => {

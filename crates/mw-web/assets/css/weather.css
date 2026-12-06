@@ -2264,6 +2264,14 @@ html[data-theme="light"] .theme-toggle::before {
   white-space: nowrap;
 }
 
+/* A long name ("Small Craft Advisory for Hazardous Seas") shortens on a phone rather than
+   spilling out of its pill; the pop-up shows it whole. */
+.alert-pill__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .alert-pill__time {
   font-weight: 400;
 }
