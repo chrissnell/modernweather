@@ -103,6 +103,7 @@ const REGISTRARS: &[&dyn Registrar<Config>] = &[
     &Legacy,
     &Outputs,
     &Aeris,
+    &Mqtt,
     &Web,
     &Listener,
 ];
@@ -454,6 +455,24 @@ impl Registrar<Config> for Aeris {
         out: &mut Vec<mw_component::ComponentSpec>,
     ) -> Result<(), RegisterError> {
         mw_output::aeris::register(cfg, out)
+            .map_err(|e| RegisterError::new(mw_types::DisplayChain(&e).to_string()))
+    }
+}
+
+#[derive(Debug)]
+struct Mqtt;
+
+impl Registrar<Config> for Mqtt {
+    fn name(&self) -> &'static str {
+        "mw-output (the MQTT output)"
+    }
+
+    fn register(
+        &self,
+        cfg: &Config,
+        out: &mut Vec<mw_component::ComponentSpec>,
+    ) -> Result<(), RegisterError> {
+        mw_output::mqtt::register(cfg, out)
             .map_err(|e| RegisterError::new(mw_types::DisplayChain(&e).to_string()))
     }
 }
@@ -893,6 +912,9 @@ pub(crate) struct Slots {
     shared: Option<SharedState>,
     /// Bumped whenever [`Slots::shared`] is rebuilt. Folded into every digest by [`stamp`].
     epoch: u64,
+    /// The MQTT output's shared state. Never rebuilt, so a saved change keeps today's high,
+    /// low and gust and the publisher's status.
+    mqtt: Arc<mw_output::mqtt::Shared>,
 }
 
 /// The shared root state, and what it was built from.
@@ -915,7 +937,13 @@ impl Slots {
             registry: None,
             shared: None,
             epoch: 0,
+            mqtt: mw_output::mqtt::Shared::new(),
         }
+    }
+
+    /// The MQTT output's shared state.
+    pub(crate) fn mqtt(&self) -> Arc<mw_output::mqtt::Shared> {
+        Arc::clone(&self.mqtt)
     }
 
     /// The epoch every spec's digest is stamped with.
@@ -1473,6 +1501,7 @@ pub(crate) fn assemble(
     fanout: Option<&spool::Fanout>,
     slots: &mut Slots,
 ) -> anyhow::Result<Mounted> {
+    cfg.set_mqtt(slots.mqtt());
     let registry = attach_registry(cfg, slots).context("publishing the station registry")?;
     if let Some(fanout) = fanout {
         attach_ingress(cfg, fanout).context("assembling the reading pipeline")?;
@@ -2200,6 +2229,8 @@ mod tests {
             declared_uploaders: Vec::new(),
             services: Vec::new(),
             aeris_account: None,
+            mqtt_output: None,
+            mqtt_shared: None,
             declared_aeris: Vec::new(),
             stations: Vec::new(),
             declared_stations: Vec::new(),

@@ -312,6 +312,11 @@ pub struct Config {
     /// absence is the ordinary case** -- most deployments have no Aeris account.
     pub aeris_account: Option<config_db::AerisAccountRow>,
 
+    /// The MQTT output row, for the management view and `MqttConfig`.
+    pub mqtt_output: Option<mw_store::config_db::MqttOutputRow>,
+    /// The state `mqtt:fold` and `mqtt:publish` share. Set by `set_mqtt`, from `boot::Slots`.
+    pub(crate) mqtt_shared: Option<Arc<mw_output::mqtt::Shared>>,
+
     /// Every station paired with the Aeris service, in the shape `mw-output` plans from.
     ///
     /// `pub(crate)` for [`Config::declared_stations`]' reason. The pairing itself is a
@@ -393,6 +398,8 @@ impl Config {
             declared_uploaders: uploaders.iter().map(declare_uploader).collect(),
             services: config_db::all_uploaders(&mut *conn).await?,
             aeris_account: config_db::aeris_account(&mut *conn).await?,
+            mqtt_output: config_db::mqtt_output(&mut *conn).await?,
+            mqtt_shared: None,
             declared_aeris: declare_aeris(&stations, &aeris_stations),
             web_sites: websites
                 .iter()
@@ -481,6 +488,11 @@ impl Config {
     /// Hand the configuration the published snapshot table.
     pub fn set_snapshot(&mut self, snapshot: Arc<mw_pipeline::SnapshotState>) {
         self.snapshot = Some(snapshot);
+    }
+
+    /// Hand the configuration the MQTT state that outlives a re-plan.
+    pub fn set_mqtt(&mut self, shared: Arc<mw_output::mqtt::Shared>) {
+        self.mqtt_shared = Some(shared);
     }
 
     /// Hand the configuration the frozen route table's state slot and the DTO's
@@ -1046,6 +1058,69 @@ impl mw_output::OutputConfig for Config {
     }
 }
 
+impl mw_output::mqtt::MqttConfig for Config {
+    fn mqtt_output(&self) -> Option<mw_output::mqtt::MqttOutput> {
+        let row = self.mqtt_output.as_ref()?;
+        Some(mw_output::mqtt::MqttOutput {
+            enabled: row.enabled,
+            settings: mw_output::mqtt::MqttSettings::from_raw(mw_output::mqtt::RawSettings {
+                host: row.host.clone(),
+                port: row.port,
+                tls: row.tls,
+                username: row.username.clone(),
+                password: row.password.clone(),
+                interval_seconds: row.interval_seconds,
+                stale_after_seconds: row.stale_after_seconds,
+                topic_prefix: row.topic_prefix.clone(),
+                discovery_prefix: row.discovery_prefix.clone(),
+            }),
+        })
+    }
+
+    /// Every station, enabled or not, when all are sent: a switched-off station goes
+    /// unavailable in Home Assistant rather than disappearing with its history.
+    fn mqtt_stations(&self) -> Vec<mw_output::mqtt::MqttStation> {
+        let Some(row) = self.mqtt_output.as_ref() else {
+            return Vec::new();
+        };
+        self.stations
+            .iter()
+            .filter(|s| row.all_stations || row.stations.contains(&s.station_key))
+            .map(|s| mw_output::mqtt::MqttStation {
+                key: StationKey::new(s.station_key.as_str()),
+                id: s.id,
+                name: s.name.clone(),
+                model: s.kind.clone(),
+                zone: s.timezone.as_deref().and_then(|z| Zone::new(z).ok()),
+                page: self
+                    .websites
+                    .iter()
+                    .find(|w| {
+                        w.primary_station_key.as_deref() == Some(s.station_key.as_str())
+                            || w.snow_station_key.as_deref() == Some(s.station_key.as_str())
+                    })
+                    .map(|w| format!("https://{}/", w.hostname)),
+            })
+            .collect()
+    }
+
+    fn mqtt_shared(&self) -> Option<&Arc<mw_output::mqtt::Shared>> {
+        self.mqtt_shared.as_ref()
+    }
+
+    fn mqtt_windows(&self) -> Option<&Arc<dyn mw_component::WindowedView>> {
+        <Self as mw_output::OutputConfig>::windowed_view(self)
+    }
+
+    fn has_reading_stream(&self) -> bool {
+        self.ingress.is_some()
+    }
+
+    fn software_version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+}
+
 impl mw_pipeline::SnapshotConfig for Config {
     fn has_weather_database(&self) -> bool {
         self.weather_database.is_some()
@@ -1548,6 +1623,8 @@ mod tests {
             declared_uploaders: Vec::new(),
             services: Vec::new(),
             aeris_account: None,
+            mqtt_output: None,
+            mqtt_shared: None,
             declared_aeris: Vec::new(),
             stations: Vec::new(),
             declared_stations: Vec::new(),
