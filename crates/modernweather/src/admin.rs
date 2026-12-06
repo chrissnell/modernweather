@@ -541,7 +541,7 @@ impl SqliteConfigAdmin {
         mounted: boot::Mounted,
         mgmt_certs: Option<mw_http::CertStore>,
     ) {
-        let (tables, hosts, certs, registry) = mounted.into_parts();
+        let (tables, hosts, certs, registry, metrics) = mounted.into_parts();
         // The registry first: it is what resolves a frame to a station, and a route that
         // starts answering before the station directory agrees with it would reject the
         // first uploads from a station the operator just added.
@@ -564,6 +564,9 @@ impl SqliteConfigAdmin {
                  are still being served"
             ),
         }
+        // The scrape closure captures this plan's snapshot and collector slots, so it moves
+        // with the tables.
+        w.slots.publish_metrics(metrics);
         // The management API's own certificate, which `http:listener`'s digest covers only
         // as "configured or not". A path that changed without the flag changing would
         // otherwise keep serving the previous certificate for the life of the process.

@@ -16,7 +16,7 @@
 //! ```
 //!
 //! **Step 6a is gone, and step 4e replaced it.** M2-4 bound one socket directly here,
-//! because `/metrics` had to be served before any component existed, and recorded two
+//! because `/healthz` and the public 404 had to be served before any component existed, and recorded two
 //! consequences: `main` owned a fourth root resource, and the listener's teardown ran
 //! concurrently with the supervisor's reverse-topological component stops rather than being
 //! ranked by them -- so §3.6's "a consumer must never observe a revoked capability" did not
@@ -893,6 +893,9 @@ pub(crate) struct Slots {
     shared: Option<SharedState>,
     /// Bumped whenever [`Slots::shared`] is rebuilt. Folded into every digest by [`stamp`].
     epoch: u64,
+    /// `/metrics`' renderer on the management socket. Never rebuilt: the management router
+    /// holds this `Arc`, and each committed plan publishes into it.
+    metrics: Arc<crate::scrape::LiveMetrics>,
 }
 
 /// The shared root state, and what it was built from.
@@ -915,7 +918,18 @@ impl Slots {
             registry: None,
             shared: None,
             epoch: 0,
+            metrics: Arc::new(crate::scrape::LiveMetrics::new()),
         }
+    }
+
+    /// The live `/metrics` renderer, for the management router.
+    pub(crate) fn metrics(&self) -> Arc<crate::scrape::LiveMetrics> {
+        Arc::clone(&self.metrics)
+    }
+
+    /// Publish a plan's scrape renderer. **After a commit only**, like the registry.
+    pub(crate) fn publish_metrics(&self, render: mw_http::Render) {
+        self.metrics.publish(render);
     }
 
     /// The epoch every spec's digest is stamped with.
@@ -970,7 +984,7 @@ pub(crate) fn assert_mounted_tables_match(
         })
         .map(|spec| spec.id.as_str().to_string())
         .collect();
-    // `http:listener` owns `/metrics` and provides nothing (§5.10), so it is mounted and
+    // `http:listener` owns `/healthz` and provides nothing, so it is mounted and
     // not planned by design.
     let owners: BTreeSet<String> = mounted
         .owners()
@@ -1203,12 +1217,15 @@ fn attach_ingress(cfg: &mut Config, fanout: &spool::Fanout) -> anyhow::Result<()
 ///
 /// | Table | Condition |
 /// |---|---|
-/// | `/metrics` | none -- §5.10 puts it on the one listener, so every node has it |
+/// | `/healthz` | none -- the pod's health checks ask it, so every node has it |
 /// | the frozen REST surface | the same predicate `mw_api_legacy::register` plans on |
 /// | the Ambient ingest endpoint | the same predicate `mw_station::register` plans on |
 /// | the reading receiver's two methods | a `config.ingest` row with `listen = 'grpc'` |
 /// | the asset tree, `/privacy`, `/support` | none |
 /// | one per website | the same predicate `mw_web::register` plans on |
+///
+/// `/metrics` is not a table here. Its renderer is built here and carried out in [`Mounted`]
+/// for the management socket (`crate::scrape`).
 ///
 /// The two conditional ones ask the **registrar's own** predicate rather than a second
 /// reading of the configuration, and [`assert_route_tables_match_the_plan`] checks after
@@ -1244,6 +1261,8 @@ pub(crate) struct Mounted {
     /// SNI resolver this function has only just built, and the resolver belongs to the
     /// caller's step. `None` is every satellite (W7 **D-44**).
     collector: Option<Arc<mw_collector::ServiceState>>,
+    /// This plan's `/metrics` renderer, published to the management socket with the tables.
+    metrics: mw_http::Render,
 }
 
 /// Build the route tables, the host table and the certificate store.
@@ -1299,27 +1318,26 @@ fn build_route_tables(
     // The collector's own sweep, for the same reason and on the same path: see
     // `mw_collector::service::Handlers::sweep_last_seen`.
     let ingest = cfg.ingest_service.clone();
-    let mut tables = vec![mw_http::metrics_table(mw_http::MetricsRoute::new(
-        Arc::new(move || {
-            // **M4-1's constraint 2, on the scrape path.** `mw_snapshot_age_seconds` and
-            // `mw_snapshot_degraded` are written only when a snapshot is folded, so a
-            // station that stops reporting freezes its gauge instead of crossing 600 --
-            // the one transition worth alerting on. The sweep's natural home is the scrape
-            // path, and this is it: every key's age is recomputed from the published table
-            // immediately before the payload is rendered.
-            if let Some(state) = &snapshot {
-                mw_pipeline::metrics::sweep_snapshot_ages(state, chrono::Utc::now());
-            }
-            // §7's `peer_last_seen_seconds`: written to zero when a peer arrives, and aged
-            // here. `handlers()` is `None` while the component is not running, which is
-            // when there is nothing to age.
-            if let Some(handlers) = ingest.as_ref().and_then(|state| state.handlers()) {
-                handlers.sweep_last_seen();
-            }
-            render()
-        }),
-        mw_obs::CONTENT_TYPE,
-    ))];
+    // The scrape closure, served on the management socket (`crate::scrape`), not here.
+    let metrics: mw_http::Render = Arc::new(move || {
+        // **M4-1's constraint 2, on the scrape path.** `mw_snapshot_age_seconds` and
+        // `mw_snapshot_degraded` are written only when a snapshot is folded, so a
+        // station that stops reporting freezes its gauge instead of crossing 600 --
+        // the one transition worth alerting on. The sweep's natural home is the scrape
+        // path, and this is it: every key's age is recomputed from the published table
+        // immediately before the payload is rendered.
+        if let Some(state) = &snapshot {
+            mw_pipeline::metrics::sweep_snapshot_ages(state, chrono::Utc::now());
+        }
+        // §7's `peer_last_seen_seconds`: written to zero when a peer arrives, and aged
+        // here. `handlers()` is `None` while the component is not running, which is
+        // when there is nothing to age.
+        if let Some(handlers) = ingest.as_ref().and_then(|state| state.handlers()) {
+            handlers.sweep_last_seen();
+        }
+        render()
+    });
+    let mut tables = vec![mw_http::health_table()];
     if cfg.has_latest_snapshot() {
         if let Some(state) = cfg.legacy_routes.as_ref().map(Arc::clone) {
             tables.push(mw_api_legacy::route_table(state)?);
@@ -1433,11 +1451,12 @@ fn build_route_tables(
         hostnames,
         registry,
         collector: collector_state,
+        metrics,
     })
 }
 
 impl Mounted {
-    /// The three pieces, for the caller that is about to publish them.
+    /// The pieces, for the caller that is about to publish them.
     pub(crate) fn into_parts(
         self,
     ) -> (
@@ -1445,8 +1464,15 @@ impl Mounted {
         mw_http::HostTable,
         Option<mw_http::CertStore>,
         Option<mw_store::RegistrySnapshot>,
+        mw_http::Render,
     ) {
-        (self.tables, self.hosts, self.certs, self.registry)
+        (
+            self.tables,
+            self.hosts,
+            self.certs,
+            self.registry,
+            self.metrics,
+        )
     }
 
     /// Which components own a mounted table, for the pairing assertion.
@@ -1517,6 +1543,7 @@ fn attach_listener(
         .map_err(|e| anyhow::anyhow!("{e}"))
         .context("`listener.listen_addr` is not an address to listen on")?;
     let built = build_route_tables(cfg, render, slots, registry)?;
+    slots.publish_metrics(Arc::clone(&built.metrics));
     let hostnames = built.hostnames;
     let sni = built.certs.map(|store| {
         info!(
@@ -1642,7 +1669,7 @@ fn assert_route_tables_match_the_plan(
         })
         .map(|spec| spec.id.as_str().to_string())
         .collect();
-    // `http:listener` owns `/metrics` and provides nothing: §5.10 makes that route the
+    // `http:listener` owns `/healthz` and provides nothing: that route is the
     // listener's own rather than a component's, so it is mounted and not planned, by
     // design. Every other owner must be in both sets.
     let mounted: BTreeSet<String> = cfg
@@ -1902,6 +1929,7 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
     let render: mw_http::Render = Arc::new(move || metrics.render());
     attach_listener(&mut cfg, Arc::clone(&render), &mut slots, registry)
         .context("mounting the route tables")?;
+    let live_metrics = slots.metrics();
     // Read before `slots` moves into the `ConfigAdmin`: the stamp below is the first plan's,
     // and every later one reads it back out of the admin's own copy.
     let epoch = slots.epoch();
@@ -2043,7 +2071,11 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
     if fanout.is_some() || peer_store.is_some() {
         mgmt = mgmt.with_fleet(Arc::clone(&fleet) as Arc<dyn mw_api_mgmt::Fleet>);
     }
-    let mgmt_router = mw_api_mgmt::router(Arc::new(mgmt), guard, mw_api_mgmt::Assets::embedded());
+    // `/metrics` merged outside the login guard; `crate::scrape::with_metrics` says why.
+    let mgmt_router = crate::scrape::with_metrics(
+        mw_api_mgmt::router(Arc::new(mgmt), guard, mw_api_mgmt::Assets::embedded()),
+        live_metrics,
+    );
     // Awaited beside `supervisor.run` below, not spawned: §3.2 puts every task in
     // `mw_supervisor::task`'s table, and this daemon already runs its process-level loops
     // as futures in one `join!` for exactly that reason.
@@ -2533,8 +2565,9 @@ mod tests {
                 // no `website` row serves the contract's `503` from the handlers and not
                 // a `404` from a route that is not there (`mw_api_legacy::register`).
                 "api:legacy",
-                // The one listener, planned unconditionally: §5.10 puts `/metrics` on it
-                // and the schema seeds a `listener` row, so every node has one.
+                // The one listener, planned unconditionally: every node serves `/healthz`
+                // and the management socket, and the schema seeds a `listener` row, so
+                // every node has one.
                 "http:listener",
                 // And the snapshot it reads, which needs a reading stream and not a
                 // database -- this node has a spool and no `weather_database` row, so
@@ -3110,7 +3143,7 @@ mod tests {
         // every `web:site:<id>`, which declares the same hard need (§2.6).
         //
         // What **is** planned is the one listener and the asset tree, neither of which
-        // needs anything: a node in this shape still serves `/metrics`, `/privacy` and
+        // needs anything: a node in this shape still serves `/healthz`, `/privacy` and
         // `/support`, which is §6.3's own asymmetry.
         assert_eq!(
             ids,
@@ -3190,10 +3223,10 @@ mod tests {
         assert!(text.contains("b:two"), "{text}");
         assert!(text.contains("planned-not-mounted"), "{text}");
 
-        // And the listener itself is mounted and never planned, by design (§5.10).
+        // And the listener itself is mounted and never planned, by design (`/healthz`).
         cfg.mount = Some(mount(&["a:one", "b:two", mw_http::ID]));
         assert_route_tables_match_the_plan(&cfg, &agreeing)
-            .expect("`http:listener` owns `/metrics` and provides nothing");
+            .expect("`http:listener` owns `/healthz` and provides nothing");
     }
 
     /// A `Serve` body that does nothing, for the specs above. They are never built.
