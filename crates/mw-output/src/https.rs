@@ -884,7 +884,7 @@ async fn connect(endpoint: &Endpoint, target: &Target) -> Result<Box<dyn ByteStr
 /// once a period: building it per attempt would parse the compiled-in anchors every time.
 /// `ring` explicitly rather than by default, which is **A-W8-3**'s choice and the same call
 /// `mw_http::socket` makes — `aws-lc-rs` needs `cmake` and is not on the ARMv6 allowlist.
-fn tls_config() -> Arc<rustls::ClientConfig> {
+pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     Arc::clone(CONFIG.get_or_init(|| {
         let roots = rustls::RootCertStore {
