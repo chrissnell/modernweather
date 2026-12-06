@@ -8,3 +8,6 @@
 pub mod board;
 pub mod fields;
 pub mod ha;
+pub mod settings;
+
+pub use settings::{MqttSettings, RawSettings, Topics};
