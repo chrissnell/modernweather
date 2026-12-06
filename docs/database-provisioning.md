@@ -2,7 +2,7 @@
 
 **Status:** approved design, 2026-12-04. **Changes:** D-40 (the provisioner is ported to Rust),
 D-8 (clarified: the daemon applies its own migrations). **Next spec:** the management UI setup
-step, `docs/database-setup-ui.md` (§9).
+step, `docs/database-setup-ui.md` (§9). **Implemented:** A1 (#93), B1–B3 (#95), C1–C4 (this change).
 
 ## 1. Problem
 
