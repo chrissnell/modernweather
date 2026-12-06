@@ -901,7 +901,7 @@ mod tests {
     /// Four properties, each of which a wrong literal would break silently: a disabled
     /// uploader is absent, an enabled one with no pairing still arrives (so the registrar
     /// can refuse it by name rather than the row being invisible), one uploader with two
-    /// pairings produces two rows (which is what makes the arity refusal reachable), and
+    /// pairings produces two rows (one component each), and
     /// the station columns the two `OutputConfig` predicates read come back.
     ///
     /// The join's `ss.service = u.kind` condition is **not** asserted and cannot be from
@@ -949,9 +949,8 @@ mod tests {
              VALUES ('backyard', 'aprs', 4, 'N0CALL')",
             // A SECOND station paired with the **same** Weather Underground account, which
             // `station_service`'s primary key `(station_key, service)` permits. It is what
-            // makes this query one row per PAIRING rather than per uploader, and it is the
-            // input `mw_output::plan` refuses as W7 D-38's arity -- so it has to be
-            // representable here or that refusal is unreachable.
+            // makes this query one row per PAIRING rather than per uploader, which is what
+            // lets `mw_output::plan` declare one component per pairing.
             "INSERT INTO stations (station_key, owning_node_id, name, type, identity_kind,
                                    transport_kind, transport_dev, transport_baud)
              VALUES ('roof', x'0193f3c28b207c71ae3f10cc92d4b7aa', 'roof',
@@ -978,9 +977,8 @@ mod tests {
             ],
             "ordered by kind then name then station, and the disabled row is absent"
         );
-        // **One row per pairing**, which is the documented shape of this query and the
-        // input `mw_output::plan`'s arity refusal reads. Ordered by station key, so the
-        // refusal's `first`/`second` are deterministic.
+        // **One row per pairing**, which is the documented shape of this query. Ordered by
+        // station key, so the planner's refusals name `first`/`second` deterministically.
         let paired: Vec<Option<&str>> = rows
             .iter()
             .filter(|r| r.name == "wu-backyard")
@@ -2103,9 +2101,8 @@ fn optional_port(
 // place that join is written.
 //
 // One row per **pairing**, not per uploader. An uploader with two pairings produces two
-// rows with the same `name`, which `mw_output::plan` refuses as W7 D-38's arity rather than
-// silently planning for one of them -- the behaviour the `station_service` table's own
-// comment predicts as `PlanError::UploaderArity`. A `LEFT JOIN`, so an enabled uploader with
+// rows with the same `name`, and `mw_output::plan` declares one component for each. A
+// `LEFT JOIN`, so an enabled uploader with
 // no pairing still arrives: an uploader configured to share nothing is a configuration
 // error that names itself, where an `INNER JOIN` would make it invisible.
 

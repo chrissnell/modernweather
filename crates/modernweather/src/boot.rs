@@ -3002,10 +3002,10 @@ mod tests {
             .collect();
         // The provider, and the two consumers of it this item adds.
         assert!(ids.contains(&"window:rollup"), "got {ids:?}");
-        assert!(ids.contains(&"wu:backyard"), "got {ids:?}");
-        assert!(ids.contains(&"aprs:backyard-rf"), "got {ids:?}");
+        assert!(ids.contains(&"wu:backyard:backyard"), "got {ids:?}");
+        assert!(ids.contains(&"aprs:backyard-rf:backyard"), "got {ids:?}");
         assert!(
-            !ids.contains(&"pws:backyard-pws"),
+            !ids.contains(&"pws:backyard-pws:backyard"),
             "a disabled uploader is not in the plan: got {ids:?}"
         );
         pool.close().await;
@@ -3067,7 +3067,7 @@ mod tests {
             .map(mw_component::ComponentId::as_str)
             .collect();
         assert!(!ids.contains(&"window:rollup"), "got {ids:?}");
-        assert!(!ids.contains(&"wu:backyard"), "got {ids:?}");
+        assert!(!ids.contains(&"wu:backyard:backyard"), "got {ids:?}");
     }
 
     /// The satellite shape (W7 §8.2): a weather database and **no** spool.
@@ -3651,9 +3651,9 @@ mod tests {
         // across kinds, so the station key alone as a name would have made the second
         // insert fail and aborted the whole migration before anything got here.
         assert!(
-            ids.contains(&"wu:wu-roof-davis")
-                && ids.contains(&"pws:pws-roof-davis")
-                && ids.contains(&"aprs:aprs-roof-davis"),
+            ids.contains(&"wu:wu-roof-davis:roof-davis")
+                && ids.contains(&"pws:pws-roof-davis:roof-davis")
+                && ids.contains(&"aprs:aprs-roof-davis:roof-davis"),
             "three uploaders on one station: {ids:?}"
         );
         // The Davis plans and the two stations the migration could not complete do not,
