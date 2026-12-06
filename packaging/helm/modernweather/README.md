@@ -303,7 +303,7 @@ done
 
 **5. Install**, then verify by request rather than by pod status — `/latest`,
 `/almanac?station=<name>`, `/span/1h?station=<name>` and the management UI on `:8081` all
-answer, and `mw_spool_cursor_skipped_envelopes_total` on `/metrics` is `0`, which is what
+answer, and `mw_spool_cursor_skipped_envelopes_total` on the management port's `/metrics` is `0`, which is what
 says the transplanted writer cursor was read rather than re-read.
 
 Then delete the `modernweather-config-seed-*` ConfigMap and the hash-suffixed
@@ -333,10 +333,17 @@ the right way round for the only copy of a decade of observations.
 | `service.grpc.enabled` | `false` | The collector uplink and peer enrolment. A Service port in front of an unbound socket hangs rather than refusing, so it is off until there is a peer |
 | `ingress.extraHosts` | `[]` | More hostnames on the same Ingress, such as the `www.` form of `ingress.host`. The daemon needs no change: a host it has no website row for falls back to the default website |
 | `containerPorts.*` | 8080 / 8081 / 50051 | Must match the `listener` row in the configuration database. The chart cannot write that row, so changing a port here means changing it in the management UI too |
+| `metrics.podAnnotations` | `true` | Adds `prometheus.io/scrape`, `/port`, `/path`, `/scheme` to the pod. `/metrics` is on the management port, with no login, and only reachable once that port listens beyond loopback (`listener.management_listen_addr = 0.0.0.0`) |
+| `metrics.scheme` | `http` | `https` if the management API has its own certificate |
 | `timescaledb.enabled` | `true` | `false` points the daemon at a database elsewhere — still configured through the management UI |
 | `timescaledb.auth.existingSecret` | — | **Required.** The chart does not generate a superuser password: a generated one would rotate on every `helm upgrade` unless the chart read back its own Secret, and this database holds a decade of observations |
 | `timescaledb.persistence.local.node` | — | **Required.** The one machine the database can run on |
 | `timescaledb.persistence.local.path` | — | **Required.** The directory on that machine. A Talos user volume under `/var/mnt` |
+
+**Upgrading from a chart whose probes used `/metrics`:** the daemon no longer answers
+`/metrics` on the public port, so probes overridden to `httpGet: /metrics` on `http` will
+fail. Use the chart's defaults, which ask `/healthz`, or change the override's path to
+`/healthz`.
 
 `replicas` is not a value on either workload, and both refusals are in the templates with
 their reasons: two daemons cannot share a SQLite database over a `ReadWriteOnce` volume,

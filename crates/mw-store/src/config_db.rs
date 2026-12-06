@@ -1980,7 +1980,7 @@ where
 /// **An empty table means "not yet started"**, which the migration says in the comment
 /// above the table and leaves to the boot sequence to handle. It is handled by being a
 /// legitimate state: nothing in the boot sequence needs a node identity to converge, so a
-/// first start with no configuration starts, serves `/metrics` and stops cleanly. What
+/// first start with no configuration starts, serves `/healthz` and stops cleanly. What
 /// *allocates* the identity is W7's enrolment (`node_id` is a UUIDv7 the node mints) and
 /// the row it writes also needs a `spool_path`, which has no default in the schema and no
 /// value in any design document -- so inventing one here would be this work item deciding

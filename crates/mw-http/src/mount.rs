@@ -110,7 +110,7 @@ pub enum MountError {
     ///
     /// **`plan()` catches this before any socket exists** (**D-51**) for every table that
     /// travels on a `Provision`. This check exists for the one that does not -- the
-    /// listener's own `/metrics` table (§5.10) -- and because the consequence of missing it
+    /// listener's own `/healthz` table -- and because the consequence of missing it
     /// is an `axum` panic inside `Router::merge` rather than an error anybody can read.
     #[error("`{a}` and `{b}` both claim `{pattern}` in scope `{scope}`")]
     RouteConflict {

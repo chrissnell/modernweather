@@ -112,8 +112,9 @@ impl Listen {
 /// **A separate socket and a separate router, which is not a retreat from §6.1's "the unit
 /// that is singular is the router and the route table".** That rule is about the surface a
 /// *visitor* reaches: three websites, the frozen REST contract, the gRPC peers and
-/// `/metrics` are one route table dispatched by host, which is why `Scope::Site` exists. The
-/// management API is a different surface by configuration -- the `listener` row has carried
+/// `/healthz` are one route table dispatched by host, which is why `Scope::Site` exists. The
+/// management API (and `/metrics`, merged into its router outside the login guard) is a
+/// different surface by configuration -- the `listener` row has carried
 /// `management_listen_addr` and `management_port` since the schema's first migration, and
 /// W5 **A-W5-3** makes its default bind `127.0.0.1` while the public one is `0.0.0.0`. One
 /// router on both sockets would put every configuration-mutating route on the public port,
@@ -244,7 +245,7 @@ const ALPN: [&[u8]; 2] = [b"h2", b"http/1.1"];
 /// **It has to be bounded, and that is not a precaution.** `with_graceful_shutdown` waits
 /// for every connection with an unfinished request and nothing else -- so one client that
 /// sent a request line and no blank line holds the drain open for as long as it likes, and
-/// `/metrics` is on the unauthenticated main port. Without a deadline, a stalled TCP peer
+/// every public route is on the unauthenticated main port. Without a deadline, a stalled TCP peer
 /// or a scraper that died mid-request is enough to keep the process alive until systemd
 /// reaches `TimeoutStopSec` and sends SIGKILL -- or, outside systemd, indefinitely.
 pub const DRAIN: Duration = Duration::from_secs(10);

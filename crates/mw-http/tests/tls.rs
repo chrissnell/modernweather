@@ -88,14 +88,13 @@ async fn handshake(
 }
 
 fn router() -> Router {
-    let (mount, _) = Mount::new(
-        vec![mw_http::metrics_table(mw_http::MetricsRoute::new(
-            Arc::new(|| "mw_up 1\n".to_string()),
-            "text/plain; version=0.0.4",
-        ))],
-        HostTable::default(),
-    )
-    .expect("the metrics table mounts");
+    use mw_component::{ComponentId, Methods, RouteEntry, RouteManifest, Scope};
+    let table = mw_http::RouteTable::new(
+        ComponentId::new("test:probe").expect("a legal id"),
+        RouteManifest::new(Scope::Any, vec![RouteEntry::exact("/probe", Methods::READ)]),
+        Router::new().route("/probe", axum::routing::get(|| async { "mw_up 1\n" })),
+    );
+    let (mount, _) = Mount::new(vec![table], HostTable::default()).expect("the probe table mounts");
     mount.router()
 }
 
@@ -218,7 +217,7 @@ async fn an_exact_name_handshakes_negotiates_h2_and_serves() {
             .await
             .expect("the handshake completes");
         stream
-            .write_all(b"GET /metrics HTTP/1.1\r\nHost: exact.test\r\nConnection: close\r\n\r\n")
+            .write_all(b"GET /probe HTTP/1.1\r\nHost: exact.test\r\nConnection: close\r\n\r\n")
             .await
             .expect("the request is written");
         let mut response = String::new();
@@ -341,9 +340,7 @@ async fn the_plaintext_port_redirects_to_the_tls_one() {
     with_server(bound, || async move {
         let mut socket = TcpStream::connect(plain).await.expect("the port accepts");
         socket
-            .write_all(
-                b"GET /metrics?x=1 HTTP/1.1\r\nHost: exact.test\r\nConnection: close\r\n\r\n",
-            )
+            .write_all(b"GET /probe?x=1 HTTP/1.1\r\nHost: exact.test\r\nConnection: close\r\n\r\n")
             .await
             .expect("the request is written");
         let mut response = String::new();
@@ -357,7 +354,7 @@ async fn the_plaintext_port_redirects_to_the_tls_one() {
         );
         assert!(
             response.contains(&format!(
-                "location: https://exact.test:{tls_port}/metrics?x=1"
+                "location: https://exact.test:{tls_port}/probe?x=1"
             )),
             "the path and query survive: {response}"
         );
