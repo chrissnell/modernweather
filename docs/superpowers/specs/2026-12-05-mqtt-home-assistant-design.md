@@ -229,7 +229,10 @@ card's red and amber messages.
 
 ## Decisions
 
-1. Send only; the only subscription is `homeassistant/status`.
+1. Send only; the only subscription is `homeassistant/status`. *Amended by the
+   implementation:* the publisher also subscribes to `<discovery prefix>/device/+/config`, to
+   find and remove its own stale devices (`<node>_<station id>`). It never acts on anything
+   else it receives.
 2. Built into Modernweather as the §9.2 stream sink, not a bridge program or a Home Assistant
    integration.
 3. Every measurement the station reports is a sensor, enabled; only `snow_distance` starts

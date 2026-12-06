@@ -63,8 +63,14 @@ only accepts certificates from a public authority.
 **A station shows "Unavailable".** ModernWeather has had no reading from it for five minutes.
 Check the station on ModernWeather's Stations page.
 
-**Two ModernWeather servers on one Home Assistant.** Give each one a different **Discovery
-prefix** and **Topic prefix** under **Advanced**, or each will remove the other's stations.
+**Two ModernWeather servers on one Home Assistant.** Give each one a different **Topic
+prefix** under **Advanced**, for example `modernweather` and `modernweather-barn`. Leave
+**Discovery prefix** the same on both: Home Assistant listens on only one. With the same topic
+prefix, each server would remove the other's stations.
+
+**Changing the topic prefix later** leaves the stations sent under the old prefix behind in
+Home Assistant. Delete them there (Settings → Devices & services → MQTT), or switch **On** off
+and save before you change the prefix, then switch it back on.
 
 ## Turning it off
 
