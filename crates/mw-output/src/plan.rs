@@ -166,22 +166,21 @@ pub struct UploaderRow {
     pub interval_seconds: Option<i64>,
     /// `uploader.api_endpoint`. `None` is the kind's default endpoint.
     pub api_endpoint: Option<String>,
-    /// `uploader.api_key` — Weather Underground's and PWS Weather's credential.
-    pub api_key: Option<SecretString>,
 
     /// The paired station's `stations.station_key`.
     ///
     /// `None` is a row with no `station_service` pairing, which is an uploader configured
     /// to share nothing.
     pub station_key: Option<String>,
-    /// `station_service.remote_station_id` — this station's identifier at the far end.
+    /// `station_service.remote_station_id` — the Station ID (WU/PWS) or call sign (APRS)
+    /// at the far end.
     pub remote_station_id: Option<String>,
+    /// `station_service.remote_station_key` — this station's WU/PWS key.
+    pub remote_station_key: Option<SecretString>,
     /// `stations.latitude`, degrees north. APRS only.
     pub latitude: Option<f64>,
     /// `stations.longitude`, degrees east. APRS only.
     pub longitude: Option<f64>,
-    /// `stations.aprs_callsign` — public identity, on the station row.
-    pub aprs_callsign: Option<String>,
     /// `stations.enabled`, for the paired station. `None` is no pairing.
     ///
     /// Read by the binary's `OutputConfig` rather than by this file, which asks the
@@ -192,8 +191,6 @@ pub struct UploaderRow {
     /// one a peer forwards readings for.
     pub station_transport_kind: Option<String>,
 
-    /// `uploader.aprs_passcode`.
-    pub aprs_passcode: Option<String>,
     /// `uploader.aprs_symbol_table`.
     pub aprs_symbol_table: Option<String>,
     /// `uploader.aprs_symbol_code`.
@@ -381,12 +378,12 @@ fn http_spec(
 ) -> Result<ComponentSpec, OutputPlanError> {
     let id = component_id(kind.prefix(), &row.name)?;
     // Blank-filtered like the four sibling credential columns, and for the same reason:
-    // `uploader.api_key = ''` is how a column gets cleared by hand, and it is not a
+    // `remote_station_key = ''` is how a column gets cleared by hand, and it is not a
     // credential. Accepting it planned a component whose every occurrence was a `401` --
     // which classifies `Fatal`, so the uploader stopped for good on the next tick instead
     // of being refused at plan time where an operator reads the reason.
     let api_key = row
-        .api_key
+        .remote_station_key
         .clone()
         .filter(|key| {
             use secrecy::ExposeSecret;
@@ -394,7 +391,8 @@ fn http_spec(
         })
         .ok_or_else(|| OutputPlanError::MissingCredential {
             name: row.name.clone(),
-            column: "api_key",
+            station: station.to_string(),
+            column: "remote_station_key",
         })?;
     let remote_id = row
         .remote_station_id
@@ -434,7 +432,7 @@ fn http_spec(
         &row.name,
         station.as_str(),
         account.station_id(),
-        secret_digest(row.api_key.as_ref()),
+        secret_digest(row.remote_station_key.as_ref()),
         row.api_endpoint.as_deref(),
         period.as_secs(),
     ));
@@ -471,7 +469,7 @@ fn aprs_spec(
 ) -> Result<ComponentSpec, OutputPlanError> {
     let id = component_id("aprs", &row.name)?;
     let callsign_text = row
-        .aprs_callsign
+        .remote_station_id
         .clone()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| OutputPlanError::MissingCallsign {
@@ -1100,14 +1098,17 @@ pub enum OutputPlanError {
         per_attempt_s: u64,
     },
 
-    /// A row with no credential.
+    /// A pairing with no credential.
     #[error(
-        "uploader `{name}` has no `{column}`, and the service will not accept an upload \
-         without one. The value is not quoted in this message on purpose."
+        "station `{station}` is paired with uploader `{name}` and has no `{column}`, and \
+         the service will not accept an upload without one. The value is not quoted in \
+         this message on purpose."
     )]
     MissingCredential {
         /// `uploader.name`.
         name: String,
+        /// The station.
+        station: String,
         /// Which column.
         column: &'static str,
     },
@@ -1138,11 +1139,10 @@ pub enum OutputPlanError {
         column: &'static str,
     },
 
-    /// An APRS row whose station has no callsign.
+    /// An APRS pairing with no call sign.
     #[error(
-        "station `{station}` is paired with APRS uploader `{name}` and has no \
-         `stations.aprs_callsign`. APRS transmits the callsign on every packet, so there \
-         is no default that would be correct."
+        "APRS uploader `{name}` has no call sign for station `{station}`. Enter a call \
+         sign for station `{station}` on the APRS page."
     )]
     MissingCallsign {
         /// `uploader.name`.
@@ -1313,15 +1313,13 @@ mod tests {
             name: name.to_string(),
             interval_seconds: None,
             api_endpoint: None,
-            api_key: None,
             station_key: Some("backyard".to_string()),
             remote_station_id: None,
+            remote_station_key: None,
             latitude: None,
             longitude: None,
-            aprs_callsign: None,
             station_enabled: Some(true),
             station_transport_kind: Some("serial".to_string()),
-            aprs_passcode: None,
             aprs_symbol_table: None,
             aprs_symbol_code: None,
             aprs_comment: None,
@@ -1337,7 +1335,7 @@ mod tests {
 
     fn wu_row() -> UploaderRow {
         UploaderRow {
-            api_key: Some(SecretString::from("hunter2")),
+            remote_station_key: Some(SecretString::from("hunter2")),
             remote_station_id: Some("KWABACKYARD".to_string()),
             ..row("wunderground", "backyard")
         }
@@ -1347,7 +1345,7 @@ mod tests {
         UploaderRow {
             latitude: Some(45.1),
             longitude: Some(-122.05),
-            aprs_callsign: Some("N0CALL".to_string()),
+            remote_station_id: Some("N0CALL".to_string()),
             ..row("aprs", "backyard")
         }
     }
@@ -1454,18 +1452,20 @@ mod tests {
     /// `401` — `Fatal`, so it stopped for good rather than being refused where an operator
     /// reads the reason.
     #[test]
-    fn a_blank_api_key_is_a_missing_credential() {
+    fn a_blank_station_key_is_a_missing_credential() {
         for blank in ["", "   ", "\t"] {
             let e = plan(vec![UploaderRow {
-                api_key: Some(SecretString::from(blank)),
+                remote_station_key: Some(SecretString::from(blank)),
                 ..wu_row()
             }])
             .expect_err("refused");
             assert!(
                 matches!(
                     &e,
-                    OutputPlanError::MissingCredential { name, column }
-                        if name == "backyard" && *column == "api_key"
+                    OutputPlanError::MissingCredential { name, station, column }
+                        if name == "backyard"
+                            && station == "backyard"
+                            && *column == "remote_station_key"
                 ),
                 "{blank:?}: {e:?}"
             );
@@ -1692,7 +1692,7 @@ mod tests {
             (
                 "no credential",
                 plan(vec![UploaderRow {
-                    api_key: None,
+                    remote_station_key: None,
                     ..wu_row()
                 }])
                 .expect_err("no credential"),
@@ -1716,7 +1716,7 @@ mod tests {
             (
                 "no callsign",
                 plan(vec![UploaderRow {
-                    aprs_callsign: None,
+                    remote_station_id: None,
                     ..aprs_row()
                 }])
                 .expect_err("no callsign"),
@@ -1859,22 +1859,6 @@ mod tests {
         assert!(text.contains("more than one station"), "{text}");
     }
 
-    /// The passcode is always computed, so a stored one -- even one that is not a number
-    /// -- neither refuses the plan nor reaches the login.
-    #[test]
-    fn a_stored_passcode_is_ignored() {
-        let row = UploaderRow {
-            aprs_passcode: Some("99999".to_string()),
-            ..aprs_row()
-        };
-        let specs = plan(vec![row]).expect("plans");
-        assert_eq!(specs.len(), 1);
-        assert_eq!(
-            specs[0].fingerprint(),
-            plan(vec![aprs_row()]).expect("plans")[0].fingerprint()
-        );
-    }
-
     /// **Every value the builder closes over changes the fingerprint.** The digest is the
     /// whole of the plan diff's accuracy (`ComponentSpec::fingerprint`), so a column that
     /// is read and not folded in is a configuration change that does not restart the
@@ -1935,9 +1919,9 @@ mod tests {
                 },
             ),
             (
-                "aprs_callsign",
+                "remote_station_id",
                 UploaderRow {
-                    aprs_callsign: Some("W1AW".to_string()),
+                    remote_station_id: Some("W1AW".to_string()),
                     ..aprs_row()
                 },
             ),
@@ -2058,7 +2042,7 @@ mod tests {
         // A changed password is a changed component, which an `APRS callsign change would
         // then compare equal` fingerprint would miss (`ComponentSpec`'s own note).
         let rotated = plan(vec![UploaderRow {
-            api_key: Some(SecretString::from("hunter3")),
+            remote_station_key: Some(SecretString::from("hunter3")),
             ..wu_row()
         }])
         .expect("plans")[0]
@@ -2088,7 +2072,7 @@ mod tests {
             .fingerprint();
         assert_ne!(aprs, moved, "a moved station is a changed beacon");
         let recalled = plan(vec![UploaderRow {
-            aprs_callsign: Some("W1AW".to_string()),
+            remote_station_id: Some("W1AW".to_string()),
             ..aprs_row()
         }])
         .expect("plans")[0]

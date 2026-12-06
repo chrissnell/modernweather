@@ -228,8 +228,8 @@ fn services(cfg: &Config) -> Vec<ServiceView> {
             enabled: row.enabled,
             interval_seconds: row.interval_seconds,
             api_endpoint: row.api_endpoint.clone(),
-            api_key: Credential::of(row.api_key.as_ref()),
-            passcode: Credential::of(row.aprs_passcode.as_ref()),
+            api_key: Credential::of(row.remote_station_key.as_ref()),
+            passcode: Credential { is_set: false },
             aprs_symbol_table: row.aprs_symbol_table.clone(),
             aprs_symbol_code: row.aprs_symbol_code.clone(),
             aprs_comment: row.aprs_comment.clone(),
@@ -605,8 +605,6 @@ fn service_write(service: &str, s: &ServiceInput) -> mw_store::ServiceWrite {
         enabled: s.enabled,
         interval_seconds: s.interval_seconds,
         api_endpoint: blank_to_none(&s.api_endpoint),
-        api_key: s.api_key.clone().filter(|v| !v.is_empty()),
-        aprs_passcode: s.passcode.clone().filter(|v| !v.is_empty()),
         aprs_symbol_table: blank_to_none(&s.aprs_symbol_table),
         aprs_symbol_code: blank_to_none(&s.aprs_symbol_code),
         aprs_comment: blank_to_none(&s.aprs_comment),
@@ -623,6 +621,7 @@ fn service_write(service: &str, s: &ServiceInput) -> mw_store::ServiceWrite {
             .map(|p| mw_store::Pairing {
                 station_key: p.station_key.clone(),
                 remote_station_id: blank_to_none(&p.remote_station_id),
+                remote_station_key: s.api_key.clone().filter(|v| !v.is_empty()),
             })
             .collect(),
     }

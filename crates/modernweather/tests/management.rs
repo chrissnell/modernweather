@@ -831,12 +831,20 @@ async fn a_switched_off_service_is_still_readable() {
         .await
         .expect("the configuration opens");
     sqlx::query(
-        "INSERT INTO uploader (kind, name, enabled, api_key) \
-         VALUES ('pwsweather', 'backyard', 0, 'k')",
+        "INSERT INTO uploader (kind, name, enabled) VALUES ('pwsweather', 'backyard', 0)",
     )
     .execute(&pool)
     .await
     .expect("the disabled uploader is insertable");
+    sqlx::query(
+        "INSERT INTO station_service (station_key, service, uploader_id, remote_station_id, \
+         remote_station_key) \
+         SELECT 'backyard', 'pwsweather', id, 'BACKYARD', 'k' FROM uploader \
+         WHERE kind = 'pwsweather'",
+    )
+    .execute(&pool)
+    .await
+    .expect("the pairing is insertable");
     pool.close().await;
 
     let socket = notify_socket(&notify);
@@ -1108,16 +1116,16 @@ async fn no_response_carries_a_credential() {
     .await
     .expect("the weather database row is insertable");
     sqlx::query(
-        "INSERT INTO uploader (kind, name, enabled, api_key) \
-         VALUES ('wunderground', 'backyard', 1, 'correct-horse-battery')",
+        "INSERT INTO uploader (kind, name, enabled) VALUES ('wunderground', 'backyard', 1)",
     )
     .execute(&pool)
     .await
     .expect("the uploader row is insertable");
     sqlx::query(
-        "INSERT INTO station_service (station_key, service, uploader_id, remote_station_id) \
-         SELECT 'backyard', 'wunderground', id, 'KCOTEST1' FROM uploader WHERE kind = \
-         'wunderground'",
+        "INSERT INTO station_service (station_key, service, uploader_id, remote_station_id, \
+         remote_station_key) \
+         SELECT 'backyard', 'wunderground', id, 'KCOTEST1', 'correct-horse-battery' \
+         FROM uploader WHERE kind = 'wunderground'",
     )
     .execute(&pool)
     .await

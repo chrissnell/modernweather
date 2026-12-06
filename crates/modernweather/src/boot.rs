@@ -2933,11 +2933,11 @@ mod tests {
         let scratch = Scratch::new("uploaders");
         let pool = configure(&scratch, &[beaconing_station("backyard")]).await;
         for sql in [
-            "INSERT INTO uploader (id, kind, name, enabled, api_key, interval_seconds)
-             VALUES (1, 'wunderground', 'backyard', 1, 'hunter2', 300)",
+            "INSERT INTO uploader (id, kind, name, enabled, interval_seconds)
+             VALUES (1, 'wunderground', 'backyard', 1, 300)",
             "INSERT INTO station_service (station_key, service, uploader_id,
-                                          remote_station_id)
-             VALUES ('backyard', 'wunderground', 1, 'KWABACKYARD')",
+                                          remote_station_id, remote_station_key)
+             VALUES ('backyard', 'wunderground', 1, 'KWABACKYARD', 'hunter2')",
             // A second uploader for the same station needs its own `uploader.name`: the
             // column is UNIQUE across kinds, because it is the component id's suffix and
             // `wu:backyard` has to survive a rename of anything else.
@@ -2947,15 +2947,16 @@ mod tests {
             "INSERT INTO uploader (id, kind, name, enabled, interval_seconds,
                                    aprs_transport, aprs_kiss_tcp_address)
              VALUES (2, 'aprs', 'backyard-rf', 1, 900, 'kiss-tcp', 'tnc.lan:8001')",
-            "INSERT INTO station_service (station_key, service, uploader_id)
-             VALUES ('backyard', 'aprs', 2)",
-            // Disabled, which is W5 §1.4's "Stop sharing with PWS Weather": the plan must
-            // not contain it.
-            "INSERT INTO uploader (id, kind, name, enabled, api_key)
-             VALUES (3, 'pwsweather', 'backyard-pws', 0, 'hunter3')",
             "INSERT INTO station_service (station_key, service, uploader_id,
                                           remote_station_id)
-             VALUES ('backyard', 'pwsweather', 3, 'BACKYARD')",
+             VALUES ('backyard', 'aprs', 2, 'N0CALL')",
+            // Disabled, which is W5 §1.4's "Stop sharing with PWS Weather": the plan must
+            // not contain it.
+            "INSERT INTO uploader (id, kind, name, enabled)
+             VALUES (3, 'pwsweather', 'backyard-pws', 0)",
+            "INSERT INTO station_service (station_key, service, uploader_id,
+                                          remote_station_id, remote_station_key)
+             VALUES ('backyard', 'pwsweather', 3, 'BACKYARD', 'hunter3')",
         ] {
             sqlx::query(sql)
                 .execute(&pool)
@@ -3031,15 +3032,13 @@ mod tests {
             name: "backyard".to_string(),
             interval_seconds: None,
             api_endpoint: None,
-            api_key: Some(secrecy::SecretString::from("hunter2")),
             station_key: Some("backyard".to_string()),
             remote_station_id: Some("KWABACKYARD".to_string()),
+            remote_station_key: Some(secrecy::SecretString::from("hunter2")),
             latitude: None,
             longitude: None,
-            aprs_callsign: None,
             station_enabled: Some(true),
             station_transport_kind: Some("serial".to_string()),
-            aprs_passcode: None,
             aprs_symbol_table: None,
             aprs_symbol_code: None,
             aprs_comment: None,

@@ -2799,6 +2799,7 @@ pub fn translate(
                 pairings: vec![Pairing {
                     station_key: key.clone(),
                     remote_station_id: None,
+                    remote_station_key: None,
                 }],
                 ..ServiceWrite::default()
             };
@@ -2809,7 +2810,7 @@ pub fn translate(
                         .wu_api_endpoint
                         .clone()
                         .or_else(|| go.controllers.wu_api_endpoint.clone());
-                    s.api_key = d.wu_password.clone();
+                    s.pairings[0].remote_station_key = d.wu_password.clone();
                     s.pairings[0].remote_station_id = d.wu_station_id.clone();
                 }
                 "pwsweather" => {
@@ -2818,14 +2819,13 @@ pub fn translate(
                         .pws_api_endpoint
                         .clone()
                         .or_else(|| go.controllers.pws_api_endpoint.clone());
-                    s.api_key = d.pws_password.clone();
+                    s.pairings[0].remote_station_key = d.pws_password.clone();
                     s.pairings[0].remote_station_id = d.pws_station_id.clone();
                 }
                 _ => {
-                    // The callsign is the station's (public identity, printed on every
-                    // packet) and the passcode is the account's (W7 §6.2), which is the one
-                    // place the Go row's two columns are split across two tables.
-                    s.aprs_passcode = d.aprs_passcode.clone();
+                    // The call sign is the pairing's; the passcode is always computed from
+                    // it, so the Go row's `aprs_passcode` is not carried over.
+                    s.pairings[0].remote_station_id = d.aprs_callsign.clone();
                     s.aprs_server = d
                         .aprs_server
                         .clone()
@@ -3820,24 +3820,25 @@ mod tests {
         assert_eq!(aprs.1.as_deref(), Some("10.0.0.9:8001"));
         assert_eq!(aprs.2, None);
         assert_eq!(aprs.3, None);
-        assert_eq!(aprs.4.as_deref(), Some("12345"));
+        // The passcode is always computed from the call sign, so it is not carried over.
+        assert_eq!(aprs.4, None);
 
-        // The callsign is the station's and the passcode is the account's (W7 §6.2), which
-        // is the one place the Go row's two adjacent columns land in two tables.
         let callsign: Option<String> =
             sqlx::query_scalar("SELECT aprs_callsign FROM stations WHERE station_key = 'roof'")
                 .fetch_one(&pool)
                 .await
                 .expect("the callsign");
         assert_eq!(callsign.as_deref(), Some("N0CALL-1"));
-        let pairing: (String, Option<i64>) = sqlx::query_as(
-            "SELECT station_key, uploader_id FROM station_service WHERE service = 'aprs'",
+        let pairing: (String, Option<i64>, Option<String>) = sqlx::query_as(
+            "SELECT station_key, uploader_id, remote_station_id FROM station_service \
+             WHERE service = 'aprs'",
         )
         .fetch_one(&pool)
         .await
         .expect("the pairing");
         assert_eq!(pairing.0, "roof");
         assert!(pairing.1.is_some(), "an upload pairing names its account");
+        assert_eq!(pairing.2.as_deref(), Some("N0CALL-1"), "the call sign is on the pairing");
         pool.close().await;
     }
 
