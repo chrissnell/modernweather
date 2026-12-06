@@ -163,15 +163,20 @@ pub fn options(settings: &MqttSettings, role: &str, will: bool) -> MqttOptions {
     o
 }
 
+/// The retained topics one station leaves on the broker.
+pub fn station_topics(topics: &Topics, station: i64) -> [String; 3] {
+    [
+        topics.discovery(station),
+        topics.state(station),
+        topics.availability(station),
+    ]
+}
+
 /// Remove one station from Home Assistant: an empty retained payload deletes the device, and
 /// the state and availability topics are cleared with it. Returns how many were queued.
 pub fn clear_station(client: &AsyncClient, topics: &Topics, station: i64) -> u64 {
     let mut queued = 0;
-    for topic in [
-        topics.discovery(station),
-        topics.state(station),
-        topics.availability(station),
-    ] {
+    for topic in station_topics(topics, station) {
         if client
             .try_publish(topic, QoS::AtLeastOnce, true, Vec::<u8>::new())
             .is_ok()

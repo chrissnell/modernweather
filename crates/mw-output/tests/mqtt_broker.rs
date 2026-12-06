@@ -325,3 +325,52 @@ async fn switching_off_leaves_another_servers_devices_alone() {
     // Leave the broker as it was.
     say(theirs.topics.discovery(3), "", true).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mosquitto broker; run ci/mqtt/run-tests.sh"]
+async fn switching_off_removes_more_stations_than_the_queue_holds() {
+    // 25 stations is 76 clears, more than the cleanup client's queue of 64.
+    let s = settings(PASSWORD, "many");
+    let stations: Vec<i64> = (1..=25).collect();
+    let (client, mut events) = AsyncClient::new(watcher_options("seed-many"), 64);
+    let seeding = async {
+        let mut acked = 0;
+        loop {
+            match events.poll().await.expect("connected") {
+                Event::Incoming(Packet::ConnAck(_)) => {
+                    for station in &stations {
+                        client
+                            .publish(s.topics.discovery(*station), QoS::AtLeastOnce, true, "{}")
+                            .await
+                            .expect("queued");
+                    }
+                }
+                Event::Incoming(Packet::PubAck(_)) => {
+                    acked += 1;
+                    if acked == stations.len() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), seeding)
+        .await
+        .expect("seeded");
+
+    let (cx, _token) = cx("mqtt:retire");
+    let mut retire = Retire::new(ComponentId::new("mqtt:retire").expect("valid"), s.clone());
+    retire.tick(&cx).await.expect("cleans up");
+
+    let left = watch(
+        format!("{}/device/+/config", s.topics.discovery),
+        Duration::from_secs(1),
+    )
+    .await;
+    assert!(
+        left.iter().all(|p| p.payload.is_empty()),
+        "{} device(s) left",
+        left.iter().filter(|p| !p.payload.is_empty()).count()
+    );
+}
