@@ -83,7 +83,7 @@ can only read once the thing it describes has already succeeded in starting.
 ```rust
 /// Phase 1 — pure. Derived from configuration, no I/O, no sockets, no database.
 pub struct ComponentSpec {
-    pub id:       ComponentId,          // stable, human-meaningful: "aprs:backyard"
+    pub id:       ComponentId,          // stable, human-meaningful: "aprs:aprs:backyard"
     pub trigger:  Trigger,
     pub requires: Vec<Need>,
     pub provides: Vec<Provision>,

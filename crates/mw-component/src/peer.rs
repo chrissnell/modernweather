@@ -213,8 +213,6 @@ pub struct PeerStation {
     pub altitude_m: Option<f64>,
     /// An IANA zone name (W2a Decision 11).
     pub timezone: Option<String>,
-    /// Public identity, never a credential (W7 **D-39**).
-    pub aprs_callsign: Option<String>,
 }
 
 /// Why the registration path refused.

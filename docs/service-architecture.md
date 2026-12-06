@@ -1490,7 +1490,7 @@ able to match on a field *value*, which `EnvFilter` cannot do.
 | ingest | `#[instrument(skip_all, fields(station, origin, seq))]` on `Ingress::admit` | plus `rejected`, `metrics` counts |
 | decode | `codec` span inside the station component | `station`, `frame_len`, `codec` |
 | delivery | `deliver` span on `Sink::deliver` with `sink`, `batch`; **plus one `TRACE` event per envelope carrying `station`** | a batch spans stations, so the per-envelope event is what the station filter catches |
-| periodic | the component's ambient span | `component` (which embeds the station: `aprs:backyard`) |
+| periodic | the component's ambient span | `component` (which embeds the station: `aprs:aprs:backyard`) |
 | HTTP | `http.request` span | `method`, `route` (the *pattern*), `host`, `website`, `station` (after resolution), `status`, `latency_ms` |
 
 **The filter.** The ring layer's filter is a reloadable pair: a `Targets` filter (module + level) and

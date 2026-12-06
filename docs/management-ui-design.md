@@ -606,7 +606,7 @@ save on an unrelated page silently stops forwarding readings to a peer, with no 
 One integer does most of the work.
 
 - `ConfigAdmin` assigns a monotonic **`generation`** to every committed write.
-- Every mutating response returns `{ "generation": 42, "affects": ["wu:backyard"], ... }`.
+- Every mutating response returns `{ "generation": 42, "affects": ["wu:wu:backyard"], ... }`.
 - Every component's runtime status carries **`applied_generation`** — the generation of the
   configuration the *running* instance was built from.
 - The UI computes one derived fact: **a change is live when every affected component's
@@ -629,7 +629,7 @@ schedule" becomes observable rather than asserted.
   "generation": 42,              // newest committed configuration
   "components": [
     {
-      "id": "wu:backyard",                      // internal id; never rendered raw
+      "id": "wu:wu:backyard",                   // internal id; never rendered raw
       "display": {                              // the server does the translation, once
         "name": "Weather Underground",
         "qualifier": "Backyard",                // the station or website this belongs to
@@ -743,7 +743,7 @@ agreeing to it rather than discovering it afterwards.
   "diff": {
     "start":     [],
     "stop":      [],
-    "restart":   [ {"id":"wu:backyard","display":"Weather Underground (Backyard)"} ],
+    "restart":   [ {"id":"wu:wu:backyard","display":"Weather Underground (Backyard)"} ],
     "unchanged": 27
   },
   "warnings": [

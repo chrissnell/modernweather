@@ -93,9 +93,9 @@ VALUES (x'0193f3c2ad407e9fc5b288ef13a60c42', 'satellite-b',
 
 -- A station received by registration: no local transport, owned by the satellite.
 INSERT INTO stations (id, station_key, owning_node_id, name, type, latitude, longitude,
-                      timezone, aprs_callsign, identity_kind)
+                      timezone, identity_kind)
 VALUES (5, 'satellite-a:backyard', x'0193f3c27a107b649c2e4f1b8a6d0e11', 'backyard', 'davis',
-        39.7392, -104.9903, 'America/Denver', 'W0ABC-13', 'from_registration');
+        39.7392, -104.9903, 'America/Denver', 'from_registration');
 
 -- A received station naming a driver this node has never heard of. A newer peer must be
 -- able to enrol against an older collector (W7 §5.2), so the type vocabulary is constrained
@@ -119,23 +119,26 @@ INSERT INTO ingest (listen, peer_auth)
 VALUES ('rest', 'mtls-ca');
 
 -- Egress on the collector's own credentials, for the satellite's station (W7 §6.1).
+-- The key is written to `uploader.api_key`, where releases before per-station sharing kept
+-- it: this file is also applied to the previous release's schema (migrate-twice.sh path B),
+-- and 20261205120000 moves it to `station_service.remote_station_key` from there.
 INSERT INTO uploader (kind, name, enabled, interval_seconds, api_key)
 VALUES ('wunderground', 'wu-backyard', 1, 300, 'wu-collector-key');
 INSERT INTO station_service (station_key, service, uploader_id, remote_station_id)
 VALUES ('satellite-a:backyard', 'wunderground',
         (SELECT id FROM uploader WHERE name = 'wu-backyard'), 'KCOXXXX');
 
--- APRS over a KISS TNC: the callsign is on the station, the passcode is ours.
-INSERT INTO uploader (kind, name, enabled, interval_seconds, aprs_passcode,
+-- APRS over a KISS TNC: the call sign is on the pairing, and the passcode is computed from it.
+INSERT INTO uploader (kind, name, enabled, interval_seconds,
                       aprs_symbol_table, aprs_symbol_code, aprs_comment, aprs_server,
                       aprs_transport, aprs_kiss_tcp_address, aprs_kiss_path,
                       aprs_kiss_destination)
-VALUES ('aprs', 'aprs-backyard', 1, 600, '12345', '/', '_', 'ModernWeather',
+VALUES ('aprs', 'aprs-backyard', 1, 600, '/', '_', 'ModernWeather',
         'noam.aprs2.net:14580', 'kiss-tcp', '127.0.0.1:8001',
         'WIDE1-1,WIDE2-1', 'APRS');
-INSERT INTO station_service (station_key, service, uploader_id)
+INSERT INTO station_service (station_key, service, uploader_id, remote_station_id)
 VALUES ('satellite-a:backyard', 'aprs',
-        (SELECT id FROM uploader WHERE name = 'aprs-backyard'));
+        (SELECT id FROM uploader WHERE name = 'aprs-backyard'), 'W0ABC-13');
 
 -- An Aeris pairing, which has no account row here: the credential is M6-3's and this is
 -- only "fetch forecasts and alerts for this station". It is what W3 §7's

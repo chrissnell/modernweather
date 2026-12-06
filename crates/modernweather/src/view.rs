@@ -135,7 +135,6 @@ pub fn of(cfg: &Config, generation: u64) -> ConfigView {
                 longitude: r.longitude,
                 altitude_m: r.altitude_m,
                 timezone: r.timezone.clone(),
-                aprs_callsign: r.aprs_callsign.clone(),
                 wind_dir_correction_degrees: r.wind_dir_correction_degrees,
                 snow_base_distance_mm: r.snow_base_distance_mm,
                 snow_season_adjustment_in: r.snow_season_adjustment_mm.map(inches_of),
@@ -215,8 +214,7 @@ pub fn of(cfg: &Config, generation: u64) -> ConfigView {
 ///
 /// Built from `cfg.declared_uploaders`, which is **one row per pairing** -- so the rows are
 /// folded back by service here. The fold is by `kind` rather than by `name`, because `kind`
-/// is the path segment and a second row for the same kind is W7 **D-38**'s arity, which
-/// `plan()` refuses by name.
+/// is the path segment.
 fn services(cfg: &Config) -> Vec<ServiceView> {
     let mut by_kind: BTreeMap<String, ServiceView> = BTreeMap::new();
     for row in &cfg.services {
@@ -228,8 +226,6 @@ fn services(cfg: &Config) -> Vec<ServiceView> {
             enabled: row.enabled,
             interval_seconds: row.interval_seconds,
             api_endpoint: row.api_endpoint.clone(),
-            api_key: Credential::of(row.api_key.as_ref()),
-            passcode: Credential::of(row.aprs_passcode.as_ref()),
             aprs_symbol_table: row.aprs_symbol_table.clone(),
             aprs_symbol_code: row.aprs_symbol_code.clone(),
             aprs_comment: row.aprs_comment.clone(),
@@ -246,6 +242,7 @@ fn services(cfg: &Config) -> Vec<ServiceView> {
             entry.stations.push(PairingView {
                 station_key: station.clone(),
                 remote_station_id: row.remote_station_id.clone(),
+                remote_station_key: Credential::of(row.remote_station_key.as_ref()),
             });
         }
     }
@@ -358,7 +355,7 @@ pub async fn into_store_change(
         ApiChange::PutForecasts { forecasts } => mw_store::Change::PutAeris(mw_store::AerisWrite {
             enabled: forecasts.enabled,
             client_id: blank_to_none(&forecasts.client_id),
-            // `.filter`, like `api_key`, `aprs_passcode` and `protocol_secret`: for a
+            // `.filter`, like `remote_station_key` and `protocol_secret`: for a
             // credential `None` means "keep" and `Some("")` would mean "store an empty
             // secret", and `config_admin`'s `.or(kept)` reads the latter as a write. An
             // API client sending `"client_secret": ""` destroyed a working account.
@@ -549,7 +546,6 @@ async fn station_write(
         longitude: station.longitude,
         altitude_m: station.altitude_m,
         timezone: blank_to_none(&station.timezone),
-        aprs_callsign: blank_to_none(&station.aprs_callsign),
         wind_dir_correction_degrees: station.wind_dir_correction_degrees,
         snow_base_distance_mm: station.snow_base_distance_mm,
         season_adjustment: season_adjustment_write(
@@ -605,8 +601,6 @@ fn service_write(service: &str, s: &ServiceInput) -> mw_store::ServiceWrite {
         enabled: s.enabled,
         interval_seconds: s.interval_seconds,
         api_endpoint: blank_to_none(&s.api_endpoint),
-        api_key: s.api_key.clone().filter(|v| !v.is_empty()),
-        aprs_passcode: s.passcode.clone().filter(|v| !v.is_empty()),
         aprs_symbol_table: blank_to_none(&s.aprs_symbol_table),
         aprs_symbol_code: blank_to_none(&s.aprs_symbol_code),
         aprs_comment: blank_to_none(&s.aprs_comment),
@@ -623,6 +617,7 @@ fn service_write(service: &str, s: &ServiceInput) -> mw_store::ServiceWrite {
             .map(|p| mw_store::Pairing {
                 station_key: p.station_key.clone(),
                 remote_station_id: blank_to_none(&p.remote_station_id),
+                remote_station_key: p.remote_station_key.clone().filter(|v| !v.is_empty()),
             })
             .collect(),
     }

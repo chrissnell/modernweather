@@ -1,4 +1,5 @@
-//! The registrar: `aprs:<name>`, `pws:<name>` and `wu:<name>`, one component per uploader.
+//! The registrar: `aprs:<name>:<station>`, `pws:<name>:<station>` and
+//! `wu:<name>:<station>`, one component per station pairing.
 //!
 //! > | `crates/mw-output/src/plan.rs` | +1 arm: `Every { ≥ floor }`,
 //! > `requires: [WindowedView(Hard), StationRegistry(Hard)]` |
@@ -166,22 +167,21 @@ pub struct UploaderRow {
     pub interval_seconds: Option<i64>,
     /// `uploader.api_endpoint`. `None` is the kind's default endpoint.
     pub api_endpoint: Option<String>,
-    /// `uploader.api_key` — Weather Underground's and PWS Weather's credential.
-    pub api_key: Option<SecretString>,
 
     /// The paired station's `stations.station_key`.
     ///
     /// `None` is a row with no `station_service` pairing, which is an uploader configured
     /// to share nothing.
     pub station_key: Option<String>,
-    /// `station_service.remote_station_id` — this station's identifier at the far end.
+    /// `station_service.remote_station_id` — the Station ID (WU/PWS) or call sign (APRS)
+    /// at the far end.
     pub remote_station_id: Option<String>,
+    /// `station_service.remote_station_key` — this station's WU/PWS key.
+    pub remote_station_key: Option<SecretString>,
     /// `stations.latitude`, degrees north. APRS only.
     pub latitude: Option<f64>,
     /// `stations.longitude`, degrees east. APRS only.
     pub longitude: Option<f64>,
-    /// `stations.aprs_callsign` — public identity, on the station row.
-    pub aprs_callsign: Option<String>,
     /// `stations.enabled`, for the paired station. `None` is no pairing.
     ///
     /// Read by the binary's `OutputConfig` rather than by this file, which asks the
@@ -192,8 +192,6 @@ pub struct UploaderRow {
     /// one a peer forwards readings for.
     pub station_transport_kind: Option<String>,
 
-    /// `uploader.aprs_passcode`.
-    pub aprs_passcode: Option<String>,
     /// `uploader.aprs_symbol_table`.
     pub aprs_symbol_table: Option<String>,
     /// `uploader.aprs_symbol_code`.
@@ -216,7 +214,7 @@ pub struct UploaderRow {
     pub aprs_kiss_destination: Option<String>,
 }
 
-/// Declare one component per enabled uploader.
+/// Declare one component per pairing of an enabled uploader.
 pub fn register<C: OutputConfig + ?Sized>(
     cfg: &C,
     out: &mut Vec<ComponentSpec>,
@@ -225,6 +223,10 @@ pub fn register<C: OutputConfig + ?Sized>(
     if rows.is_empty() {
         return Ok(());
     }
+    // Over every row, disabled stations included (D7): otherwise re-enabling a station
+    // could turn a configuration that plans into one that refuses the whole node. Before
+    // the rollup check, so a conflict is refused whether or not a database is attached.
+    check_aprs_pairings(&rows)?;
     let Some(windows) = cfg.windowed_view() else {
         // A node with uploaders and no rollup is a node with no weather database, so there
         // is nothing to upload. Reported rather than refused: the `uploader` rows are
@@ -240,9 +242,6 @@ pub fn register<C: OutputConfig + ?Sized>(
         );
         return Ok(());
     };
-    // One pass, so that two rows naming the same component id are a named refusal rather
-    // than `PlanError::DuplicateComponentId` -- which is the same answer with less in it.
-    let mut seen: BTreeMap<String, String> = BTreeMap::new();
     for row in rows {
         // The pairing has to name a station this node maintains windows for, or the
         // component would fail every occurrence. `OutputConfig::maintains_windows_for` has
@@ -258,15 +257,8 @@ pub fn register<C: OutputConfig + ?Sized>(
                          this node maintains no windows for it. Re-enable the station, or \
                          remove the `station_service` pairing."
                     );
-                    // **Claimed before the skip, so the arity rule does not depend on
-                    // `stations.enabled`.** Two `station_service` rows on one account are
-                    // W7 D-38's arity violation whether or not one of the stations is
-                    // switched off -- and `seen` is how that is detected. Skipping without
-                    // claiming made the second pairing invisible for as long as its
-                    // station stayed disabled, so re-enabling a station turned a running
-                    // configuration into `Arity`, which refuses the **whole** node's
-                    // output plan. The refusal now arrives when the pairing is written.
-                    claim(&mut seen, &row, &station.to_string())?;
+                    // The cross-pairing rules already counted this row
+                    // (`check_aprs_pairings`, D7), so skipping it cannot hide a conflict.
                     continue;
                 }
                 return Err(OutputPlanError::StationNotCollected {
@@ -276,44 +268,47 @@ pub fn register<C: OutputConfig + ?Sized>(
                 });
             }
         }
-        let station = row.station_key.clone().unwrap_or_default();
-        claim(&mut seen, &row, &station)?;
         out.push(declare(&row, windows)?);
     }
     Ok(())
 }
 
-/// Record that this row's component id is taken, or refuse the second row that takes it.
+/// D5 and D6, over every pairing including those on disabled stations (D7).
 ///
-/// `uploader.name` is UNIQUE, so two rows with the same name are two `station_service`
-/// pairings on one account -- which is W7 D-38's arity, and the refusal the
-/// `station_service` table's own comment predicts. The id is derived from `kind` and `name`
-/// rather than read off a built `ComponentSpec`, so a row that is **not** going to be
-/// planned can still claim it.
-fn claim(
-    seen: &mut BTreeMap<String, String>,
-    row: &UploaderRow,
-    station: &str,
-) -> Result<(), OutputPlanError> {
-    let prefix = match row.kind.as_str() {
-        "wunderground" => Kind::Wu.prefix(),
-        "pwsweather" => Kind::Pws.prefix(),
-        "aprs" => "aprs",
-        other => {
-            return Err(OutputPlanError::UnknownKind {
-                name: row.name.clone(),
-                kind: other.to_string(),
-            })
+/// Component ids need no check of their own: `<prefix>:<name>:<station>` is unique because
+/// `uploader.name` is UNIQUE and `station_service`'s key is `(station_key, service)`.
+fn check_aprs_pairings(rows: &[UploaderRow]) -> Result<(), OutputPlanError> {
+    let mut kiss: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut calls: BTreeMap<String, &str> = BTreeMap::new();
+    for row in rows.iter().filter(|r| r.kind == "aprs") {
+        let Some(station) = row.station_key.as_deref() else {
+            continue;
+        };
+        let transport = row.aprs_transport.as_deref().unwrap_or("aprs-is");
+        if transport != "aprs-is" {
+            if let Some(first) = kiss.insert(&row.name, station) {
+                return Err(OutputPlanError::KissOneStation {
+                    name: row.name.clone(),
+                    first: first.to_string(),
+                    second: station.to_string(),
+                });
+            }
         }
-    };
-    let id = component_id(prefix, &row.name)?;
-    if let Some(first) = seen.insert(id.to_string(), station.to_string()) {
-        return Err(OutputPlanError::Arity {
-            name: row.name.clone(),
-            kind: row.kind.clone(),
-            first,
-            second: station.to_string(),
-        });
+        // An unparseable call sign is `aprs_spec`'s error to report, with its own message.
+        let Some(call) = row
+            .remote_station_id
+            .as_deref()
+            .and_then(|t| Callsign::parse(t).ok())
+        else {
+            continue;
+        };
+        if let Some(first) = calls.insert(call.to_string(), station) {
+            return Err(OutputPlanError::DuplicateCallsign {
+                callsign: call.to_string(),
+                first: first.to_string(),
+                second: station.to_string(),
+            });
+        }
     }
     Ok(())
 }
@@ -372,21 +367,21 @@ impl Kind {
     }
 }
 
-/// `wu:<name>` or `pws:<name>`.
+/// `wu:<name>:<station>` or `pws:<name>:<station>`.
 fn http_spec(
     row: &UploaderRow,
     windows: &Arc<dyn WindowedView>,
     station: StationKey,
     kind: Kind,
 ) -> Result<ComponentSpec, OutputPlanError> {
-    let id = component_id(kind.prefix(), &row.name)?;
+    let id = component_id(kind.prefix(), &row.name, station.as_str())?;
     // Blank-filtered like the four sibling credential columns, and for the same reason:
-    // `uploader.api_key = ''` is how a column gets cleared by hand, and it is not a
+    // `remote_station_key = ''` is how a column gets cleared by hand, and it is not a
     // credential. Accepting it planned a component whose every occurrence was a `401` --
     // which classifies `Fatal`, so the uploader stopped for good on the next tick instead
     // of being refused at plan time where an operator reads the reason.
     let api_key = row
-        .api_key
+        .remote_station_key
         .clone()
         .filter(|key| {
             use secrecy::ExposeSecret;
@@ -394,7 +389,8 @@ fn http_spec(
         })
         .ok_or_else(|| OutputPlanError::MissingCredential {
             name: row.name.clone(),
-            column: "api_key",
+            station: station.to_string(),
+            column: "remote_station_key",
         })?;
     let remote_id = row
         .remote_station_id
@@ -434,7 +430,7 @@ fn http_spec(
         &row.name,
         station.as_str(),
         account.station_id(),
-        secret_digest(row.api_key.as_ref()),
+        secret_digest(row.remote_station_key.as_ref()),
         row.api_endpoint.as_deref(),
         period.as_secs(),
     ));
@@ -463,15 +459,15 @@ fn http_spec(
     Ok(spec(id, period, builder, digest))
 }
 
-/// `aprs:<name>`.
+/// `aprs:<name>:<station>`.
 fn aprs_spec(
     row: &UploaderRow,
     windows: &Arc<dyn WindowedView>,
     station: StationKey,
 ) -> Result<ComponentSpec, OutputPlanError> {
-    let id = component_id("aprs", &row.name)?;
+    let id = component_id("aprs", &row.name, station.as_str())?;
     let callsign_text = row
-        .aprs_callsign
+        .remote_station_id
         .clone()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| OutputPlanError::MissingCallsign {
@@ -510,13 +506,7 @@ fn aprs_spec(
             let configured = configured_interval(row, APRS_DEFAULT);
             let period = clamp_with_warning(&id, configured, APRS_DEFAULT, APRS_IS_FLOOR);
             let (host, port) = peer(row.aprs_server.as_deref(), FrameSink::DEFAULT_APRS_IS, row)?;
-            let passcode =
-                Passcode::resolve(&source, row.aprs_passcode.as_deref()).map_err(|source| {
-                    OutputPlanError::Passcode {
-                        name: row.name.clone(),
-                        source,
-                    }
-                })?;
+            let passcode = Passcode::for_station(&source);
             (
                 period,
                 FrameSink::AprsIs {
@@ -592,15 +582,14 @@ fn aprs_spec(
     };
 
     // One string rather than a tuple, because `Hash` is implemented for tuples up to
-    // twelve and an APRS row has seventeen values the builder closes over. Written out
+    // twelve and an APRS row has sixteen values the builder closes over. Written out
     // field by field so that adding a column to the row without adding it here is visible
     // as an omission rather than as a tuple that still compiles.
     let digest = ConfigDigest::of(&format!(
-        "aprs|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "aprs|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         row.name,
         station.as_str(),
         source,
-        secret_digest_str(row.aprs_passcode.as_deref()),
         sink.kind(),
         row.aprs_server.as_deref().unwrap_or_default(),
         row.aprs_kiss_serial_device.as_deref().unwrap_or_default(),
@@ -755,9 +744,9 @@ fn station_key(row: &UploaderRow) -> Result<StationKey, OutputPlanError> {
     Ok(StationKey::new(key))
 }
 
-/// `<prefix>:<name>`.
-fn component_id(prefix: &str, name: &str) -> Result<ComponentId, OutputPlanError> {
-    let id = format!("{prefix}:{name}");
+/// `<prefix>:<name>:<station_key>`.
+fn component_id(prefix: &str, name: &str, station: &str) -> Result<ComponentId, OutputPlanError> {
+    let id = format!("{prefix}:{name}:{station}");
     ComponentId::new(id.clone()).map_err(|source| OutputPlanError::BadId { id, source })
 }
 
@@ -965,11 +954,6 @@ fn secret_digest(key: Option<&SecretString>) -> Option<u64> {
     key.map(|k| ConfigDigest::of(k.expose_secret()).get())
 }
 
-/// The same, for a passcode that is configured as text.
-fn secret_digest_str(value: Option<&str>) -> Option<u64> {
-    value.map(|v| ConfigDigest::of(v).get())
-}
-
 /// Why a set of uploader rows does not produce a plan.
 ///
 /// Every variant names `uploader.name`, because that is the column an operator edits and
@@ -1018,25 +1002,28 @@ pub enum OutputPlanError {
         source: ComponentIdError,
     },
 
-    /// One uploader paired with more than one station.
-    ///
-    /// **W7 D-38's arity**, which the `station_service` table's own comment predicts as
-    /// `PlanError::UploaderArity`: the one-station arity of `wu`, `pws` and `aprs` is a
-    /// property of the KIND rather than of the selector, so it is checked here and not as a
-    /// schema constraint. One component is one uploader (W2a D-55) and an uploader sends
-    /// one station's windows; two stations on one account need two accounts, because the
-    /// far end identifies a station by the credential it arrived under.
+    /// D5: a radio sends one station. Two components cannot share one serial port or TNC.
     #[error(
-        "uploader `{name}` ({kind}) is paired with more than one station -- `{first}` and \
-         `{second}`. One component is one uploader and one uploader sends one station's \
-         windows, so each station needs its own `uploader` row. Remove the extra \
-         `station_service` pairing or add a second account."
+        "APRS account `{name}` uses a radio and is paired with `{first}` and `{second}`. A \
+         radio can send one station. Use APRS-IS for more."
     )]
-    Arity {
+    KissOneStation {
         /// `uploader.name`.
         name: String,
-        /// `uploader.kind`.
-        kind: String,
+        /// The first station.
+        first: String,
+        /// The second.
+        second: String,
+    },
+
+    /// D6: APRS-IS drops the older login when the same call sign logs in twice.
+    #[error(
+        "call sign `{callsign}` is used by both `{first}` and `{second}`. Give each station \
+         its own SSID, e.g. -12 and -13."
+    )]
+    DuplicateCallsign {
+        /// The call sign, as parsed.
+        callsign: String,
         /// The first station.
         first: String,
         /// The second.
@@ -1112,14 +1099,17 @@ pub enum OutputPlanError {
         per_attempt_s: u64,
     },
 
-    /// A row with no credential.
+    /// A pairing with no credential.
     #[error(
-        "uploader `{name}` has no `{column}`, and the service will not accept an upload \
-         without one. The value is not quoted in this message on purpose."
+        "station `{station}` is paired with uploader `{name}` and has no `{column}`, and \
+         the service will not accept an upload without one. The value is not quoted in \
+         this message on purpose."
     )]
     MissingCredential {
         /// `uploader.name`.
         name: String,
+        /// The station.
+        station: String,
         /// Which column.
         column: &'static str,
     },
@@ -1150,11 +1140,10 @@ pub enum OutputPlanError {
         column: &'static str,
     },
 
-    /// An APRS row whose station has no callsign.
+    /// An APRS pairing with no call sign.
     #[error(
-        "station `{station}` is paired with APRS uploader `{name}` and has no \
-         `stations.aprs_callsign`. APRS transmits the callsign on every packet, so there \
-         is no default that would be correct."
+        "APRS uploader `{name}` has no call sign for station `{station}`. Enter a call \
+         sign for station `{station}` on the APRS page."
     )]
     MissingCallsign {
         /// `uploader.name`.
@@ -1171,16 +1160,6 @@ pub enum OutputPlanError {
         /// Why.
         #[source]
         source: mw_aprs::CallsignError,
-    },
-
-    /// A passcode that is not one.
-    #[error("uploader `{name}` has an unusable APRS passcode")]
-    Passcode {
-        /// `uploader.name`.
-        name: String,
-        /// Why.
-        #[source]
-        source: mw_aprs::PasscodeError,
     },
 
     /// An APRS row whose station has no coordinates.
@@ -1335,15 +1314,13 @@ mod tests {
             name: name.to_string(),
             interval_seconds: None,
             api_endpoint: None,
-            api_key: None,
             station_key: Some("backyard".to_string()),
             remote_station_id: None,
+            remote_station_key: None,
             latitude: None,
             longitude: None,
-            aprs_callsign: None,
             station_enabled: Some(true),
             station_transport_kind: Some("serial".to_string()),
-            aprs_passcode: None,
             aprs_symbol_table: None,
             aprs_symbol_code: None,
             aprs_comment: None,
@@ -1359,7 +1336,7 @@ mod tests {
 
     fn wu_row() -> UploaderRow {
         UploaderRow {
-            api_key: Some(SecretString::from("hunter2")),
+            remote_station_key: Some(SecretString::from("hunter2")),
             remote_station_id: Some("KWABACKYARD".to_string()),
             ..row("wunderground", "backyard")
         }
@@ -1369,7 +1346,7 @@ mod tests {
         UploaderRow {
             latitude: Some(45.1),
             longitude: Some(-122.05),
-            aprs_callsign: Some("N0CALL".to_string()),
+            remote_station_id: Some("N0CALL".to_string()),
             ..row("aprs", "backyard")
         }
     }
@@ -1476,18 +1453,20 @@ mod tests {
     /// `401` — `Fatal`, so it stopped for good rather than being refused where an operator
     /// reads the reason.
     #[test]
-    fn a_blank_api_key_is_a_missing_credential() {
+    fn a_blank_station_key_is_a_missing_credential() {
         for blank in ["", "   ", "\t"] {
             let e = plan(vec![UploaderRow {
-                api_key: Some(SecretString::from(blank)),
+                remote_station_key: Some(SecretString::from(blank)),
                 ..wu_row()
             }])
             .expect_err("refused");
             assert!(
                 matches!(
                     &e,
-                    OutputPlanError::MissingCredential { name, column }
-                        if name == "backyard" && *column == "api_key"
+                    OutputPlanError::MissingCredential { name, station, column }
+                        if name == "backyard"
+                            && station == "backyard"
+                            && *column == "remote_station_key"
                 ),
                 "{blank:?}: {e:?}"
             );
@@ -1532,45 +1511,119 @@ mod tests {
         plan(vec![kiss(Some("tnc.lan:8001"))]).expect("a real address plans");
     }
 
-    /// **An arity violation is in the configuration, not in `stations.enabled`.**
-    ///
-    /// Two `station_service` rows on one account are W7 D-38's arity violation whether or
-    /// not one of the stations is switched off. The skip for a disabled station happened
-    /// before the component id was claimed, so the second pairing stayed invisible — and
-    /// re-enabling the station then refused the **whole** node's output plan, with the
-    /// `Arity` message pointing at an edit that had nothing to do with it.
-    #[test]
-    fn a_disabled_station_still_claims_its_component_id() {
-        let pairing = |station: &str| UploaderRow {
+    fn wu_pair(name: &str, station: &str, id: &str, key: &str) -> UploaderRow {
+        UploaderRow {
+            name: name.to_string(),
             station_key: Some(station.to_string()),
+            remote_station_id: Some(id.to_string()),
+            remote_station_key: Some(SecretString::from(key)),
             ..wu_row()
-        };
-        let cfg = Cfg {
-            rows: vec![pairing("backyard"), pairing("orchard")],
-            windows: Some(view()),
-            not_collected: Vec::new(),
-            // The second pairing's station is switched off, which is the state the arity
-            // violation used to hide behind.
-            disabled: vec!["orchard".to_string()],
-        };
-        let mut out = Vec::new();
-        let e = register(&cfg, &mut out).expect_err("two pairings on one account");
+        }
+    }
+
+    fn aprs_is_pair(name: &str, station: &str, call: &str) -> UploaderRow {
+        UploaderRow {
+            name: name.to_string(),
+            station_key: Some(station.to_string()),
+            remote_station_id: Some(call.to_string()),
+            aprs_transport: Some("aprs-is".to_string()),
+            ..aprs_row()
+        }
+    }
+
+    fn kiss_pair(name: &str, station: &str, call: &str) -> UploaderRow {
+        UploaderRow {
+            interval_seconds: Some(900),
+            aprs_transport: Some("kiss-tcp".to_string()),
+            aprs_kiss_tcp_address: Some("tnc.lan:8001".to_string()),
+            ..aprs_is_pair(name, station, call)
+        }
+    }
+
+    fn plan_ids(rows: Vec<UploaderRow>) -> Result<Vec<String>, OutputPlanError> {
+        Ok(plan(rows)?.iter().map(|s| s.id.to_string()).collect())
+    }
+
+    #[test]
+    fn two_pairings_on_one_account_make_two_components() {
+        let ids = plan_ids(vec![
+            wu_pair("home", "backyard", "KWA1", "k1"),
+            wu_pair("home", "garden", "KWA2", "k2"),
+        ])
+        .expect("plans");
+        assert_eq!(ids, ["wu:home:backyard", "wu:home:garden"]);
+    }
+
+    /// D5: two components cannot share one serial port or TNC.
+    #[test]
+    fn a_radio_account_with_two_stations_is_refused() {
+        let err = plan_ids(vec![
+            kiss_pair("radio", "backyard", "NW5W-12"),
+            kiss_pair("radio", "garden", "NW5W-13"),
+        ])
+        .expect_err("refused");
         assert!(
             matches!(
-                &e,
-                OutputPlanError::Arity { name, first, second, .. }
-                    if name == "backyard" && first == "backyard" && second == "orchard"
+                &err,
+                OutputPlanError::KissOneStation { name, first, second }
+                    if name == "radio" && first == "backyard" && second == "garden"
             ),
-            "{e:?}"
+            "{err}"
         );
+        assert!(err.to_string().contains("Use APRS-IS for more"), "{err}");
+    }
 
-        // One pairing with its station disabled is still a skip and not a refusal: that is
-        // the reversible case, and the warning is the whole of the answer.
+    #[test]
+    fn two_aprs_is_stations_on_one_account_plan() {
+        let ids = plan_ids(vec![
+            aprs_is_pair("a", "backyard", "NW5W-12"),
+            aprs_is_pair("a", "garden", "NW5W-13"),
+        ])
+        .expect("plans");
+        assert_eq!(ids, ["aprs:a:backyard", "aprs:a:garden"]);
+    }
+
+    /// D6: APRS-IS drops the older login when the same call sign logs in twice. Compared
+    /// after parsing, so case does not hide a duplicate.
+    #[test]
+    fn the_same_callsign_twice_is_refused_across_accounts() {
+        let err = plan_ids(vec![
+            aprs_is_pair("a", "backyard", "nw5w-12"),
+            aprs_is_pair("b", "garden", "NW5W-12"),
+        ])
+        .expect_err("refused");
+        assert!(
+            matches!(&err, OutputPlanError::DuplicateCallsign { callsign, .. } if callsign == "NW5W-12"),
+            "{err}"
+        );
+    }
+
+    /// D7: a disabled station's pairing still counts, so re-enabling it cannot turn a
+    /// configuration that plans into one that does not.
+    #[test]
+    fn a_disabled_stations_callsign_still_counts() {
         let cfg = Cfg {
-            rows: vec![pairing("orchard")],
+            rows: vec![
+                aprs_is_pair("a", "backyard", "NW5W-12"),
+                aprs_is_pair("a", "garden", "NW5W-12"),
+            ],
             windows: Some(view()),
             not_collected: Vec::new(),
-            disabled: vec!["orchard".to_string()],
+            disabled: vec!["garden".to_string()],
+        };
+        let mut out = Vec::new();
+        let err = register(&cfg, &mut out).expect_err("refused");
+        assert!(
+            matches!(err, OutputPlanError::DuplicateCallsign { .. }),
+            "{err}"
+        );
+
+        // One pairing with its station disabled is still a skip and not a refusal.
+        let cfg = Cfg {
+            rows: vec![aprs_is_pair("a", "garden", "NW5W-12")],
+            windows: Some(view()),
+            not_collected: Vec::new(),
+            disabled: vec!["garden".to_string()],
         };
         let mut out = Vec::new();
         register(&cfg, &mut out).expect("a disabled station is skipped");
@@ -1589,7 +1642,14 @@ mod tests {
         ])
         .expect("plans");
         let ids: Vec<String> = specs.iter().map(|s| s.id.to_string()).collect();
-        assert_eq!(ids, vec!["wu:backyard", "pws:backyard", "aprs:backyard"]);
+        assert_eq!(
+            ids,
+            vec![
+                "wu:backyard:backyard",
+                "pws:backyard:backyard",
+                "aprs:backyard:backyard"
+            ]
+        );
         for spec in &specs {
             // `WindowedView` and nothing else -- `StationRegistry` is deliberately absent
             // (A-M3-3-1; this module's documentation has why).
@@ -1714,7 +1774,7 @@ mod tests {
             (
                 "no credential",
                 plan(vec![UploaderRow {
-                    api_key: None,
+                    remote_station_key: None,
                     ..wu_row()
                 }])
                 .expect_err("no credential"),
@@ -1738,7 +1798,7 @@ mod tests {
             (
                 "no callsign",
                 plan(vec![UploaderRow {
-                    aprs_callsign: None,
+                    remote_station_id: None,
                     ..aprs_row()
                 }])
                 .expect_err("no callsign"),
@@ -1862,25 +1922,6 @@ mod tests {
         .is_ok());
     }
 
-    /// **W7 D-38's arity**, which the `station_service` table's own comment predicts by
-    /// name and nothing asserted.
-    #[test]
-    fn one_uploader_paired_with_two_stations_is_refused() {
-        let first = UploaderRow {
-            station_key: Some("backyard".to_string()),
-            ..wu_row()
-        };
-        let second = UploaderRow {
-            station_key: Some("roof".to_string()),
-            ..wu_row()
-        };
-        let e = plan(vec![first, second]).expect_err("two pairings on one account");
-        assert!(matches!(e, OutputPlanError::Arity { .. }), "{e}");
-        let text = e.to_string();
-        assert!(text.contains("backyard") && text.contains("roof"), "{text}");
-        assert!(text.contains("more than one station"), "{text}");
-    }
-
     /// **Every value the builder closes over changes the fingerprint.** The digest is the
     /// whole of the plan diff's accuracy (`ComponentSpec::fingerprint`), so a column that
     /// is read and not folded in is a configuration change that does not restart the
@@ -1893,13 +1934,6 @@ mod tests {
                 "interval_seconds",
                 UploaderRow {
                     interval_seconds: Some(1800),
-                    ..aprs_row()
-                },
-            ),
-            (
-                "aprs_passcode",
-                UploaderRow {
-                    aprs_passcode: Some("12345".to_string()),
                     ..aprs_row()
                 },
             ),
@@ -1948,9 +1982,9 @@ mod tests {
                 },
             ),
             (
-                "aprs_callsign",
+                "remote_station_id",
                 UploaderRow {
-                    aprs_callsign: Some("W1AW".to_string()),
+                    remote_station_id: Some("W1AW".to_string()),
                     ..aprs_row()
                 },
             ),
@@ -2071,7 +2105,7 @@ mod tests {
         // A changed password is a changed component, which an `APRS callsign change would
         // then compare equal` fingerprint would miss (`ComponentSpec`'s own note).
         let rotated = plan(vec![UploaderRow {
-            api_key: Some(SecretString::from("hunter3")),
+            remote_station_key: Some(SecretString::from("hunter3")),
             ..wu_row()
         }])
         .expect("plans")[0]
@@ -2101,7 +2135,7 @@ mod tests {
             .fingerprint();
         assert_ne!(aprs, moved, "a moved station is a changed beacon");
         let recalled = plan(vec![UploaderRow {
-            aprs_callsign: Some("W1AW".to_string()),
+            remote_station_id: Some("W1AW".to_string()),
             ..aprs_row()
         }])
         .expect("plans")[0]
@@ -2148,7 +2182,7 @@ mod tests {
         }])
         .expect("plans");
         assert_eq!(specs.len(), 1);
-        assert_eq!(specs[0].id.to_string(), "aprs:backyard");
+        assert_eq!(specs[0].id.to_string(), "aprs:backyard:backyard");
 
         // The path parse, which is the one default with structure in it.
         let row = UploaderRow {

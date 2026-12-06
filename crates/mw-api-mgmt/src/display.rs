@@ -14,12 +14,12 @@
 //!
 //! # Why a [`Vocabulary`] rather than a free function
 //!
-//! Because the qualifier is a *name*, not an id. §2.3's worked example renders `wu:backyard`
-//! as "Weather Underground" / "Backyard" — and "Backyard" is the station's `name` column,
-//! which an id cannot supply: the component's suffix is the **uploader's** name. A free
-//! function over the id alone would have to render `wu:backyard` as "backyard", lower-case
-//! and wrong, on the one screen the operator reads during an incident. So the translation
-//! takes the configuration with it.
+//! Because the qualifier is a *name*, not an id. §2.3's worked example renders
+//! `wu:wu:backyard` as "Weather Underground" / "Backyard" — and "Backyard" is the station's
+//! `name` column, which an id cannot supply: the id carries the station's **key**. A free
+//! function over the id alone would have to render it as "backyard", lower-case and wrong,
+//! on the one screen the operator reads during an incident. So the translation takes the
+//! configuration with it.
 //!
 //! # Three places plain language is the wrong call, and they are not fixed later
 //!
@@ -122,12 +122,6 @@ pub struct Vocabulary {
     stations: BTreeMap<String, String>,
     /// `website.id` → the operator's name for it.
     websites: BTreeMap<i64, String>,
-    /// An upload account's `name` → the one station it uploads for, as that station's name.
-    ///
-    /// One station, because W7 **D-38** makes the one-station arity a property of the
-    /// `wu`/`pws`/`aprs` *kind*. A second pairing is `PlanError::UploaderArity` and there is
-    /// no component to name.
-    uploads_for: BTreeMap<String, String>,
 }
 
 impl Vocabulary {
@@ -138,16 +132,6 @@ impl Vocabulary {
             .iter()
             .map(|s| (s.key.clone(), s.name.clone()))
             .collect();
-        let mut uploads_for = BTreeMap::new();
-        for service in &cfg.services {
-            if let Some(first) = service.stations.first() {
-                let name = stations
-                    .get(&first.station_key)
-                    .cloned()
-                    .unwrap_or_else(|| first.station_key.clone());
-                uploads_for.insert(service.name.clone(), name);
-            }
-        }
         Self {
             stations,
             websites: cfg
@@ -155,7 +139,6 @@ impl Vocabulary {
                 .iter()
                 .map(|w| (w.id, w.name.clone()))
                 .collect(),
-            uploads_for,
         }
     }
 
@@ -389,10 +372,16 @@ impl Vocabulary {
         }
     }
 
-    fn upload(&self, name: &str, href: &str, account: &str) -> Display {
+    /// `<kind>:<account>:<station>`. The account name has no `:` (the API refuses one), so
+    /// everything after the first is the station key, which may contain `:` itself.
+    fn upload(&self, name: &str, href: &str, rest: &str) -> Display {
         Display {
             name: name.into(),
-            qualifier: self.uploads_for.get(account).cloned(),
+            qualifier: rest
+                .split_once(':')
+                .map(|(_, station)| station)
+                .filter(|k| !k.is_empty())
+                .map(|k| self.station_name(k)),
             section: Section::Share,
             href: href.into(),
         }
@@ -691,7 +680,6 @@ mod tests {
             longitude: None,
             altitude_m: None,
             timezone: None,
-            aprs_callsign: None,
             wind_dir_correction_degrees: 0,
             snow_base_distance_mm: None,
             snow_season_adjustment_in: None,
@@ -728,8 +716,6 @@ mod tests {
                 enabled: true,
                 interval_seconds: None,
                 api_endpoint: None,
-                api_key: crate::view::Credential::NONE,
-                passcode: crate::view::Credential::NONE,
                 aprs_symbol_table: None,
                 aprs_symbol_code: None,
                 aprs_comment: None,
@@ -743,6 +729,7 @@ mod tests {
                 stations: vec![PairingView {
                     station_key: "backyard".into(),
                     remote_station_id: Some("KSTATION1".into()),
+                    remote_station_key: crate::view::Credential::NONE,
                 }],
             }],
             forecasts: None,
@@ -914,23 +901,40 @@ mod tests {
         );
         // Named by the operator, so it is already correct mid-sentence.
         assert_eq!(
-            v.thing_in_sentence(&id("wu:backyard")),
+            v.thing_in_sentence(&id("wu:backyard:backyard")),
             "Weather Underground (Backyard)"
         );
     }
 
-    /// §2.3's worked example, exactly: `wu:backyard` renders as "Weather Underground" /
+    /// §2.3's worked example, exactly: `wu:backyard:backyard` renders as "Weather Underground" /
     /// "Backyard" / `share` / `/share/weather-underground`. The qualifier is the
     /// **station's name**, which is the whole reason this takes the configuration.
     #[test]
     fn the_design_s_worked_example_renders_as_the_design_writes_it() {
         let v = Vocabulary::new(&cfg());
-        let d = v.describe(&id("wu:backyard"));
+        let d = v.describe(&id("wu:backyard:backyard"));
         assert_eq!(d.name, "Weather Underground");
         assert_eq!(d.qualifier.as_deref(), Some("Backyard"));
         assert_eq!(d.section, Section::Share);
         assert_eq!(d.href, "/share/weather-underground");
         assert_eq!(d.one_line(), "Weather Underground (Backyard)");
+    }
+
+    /// One account sharing two stations is two rows, each named by its own station -- and a
+    /// station key containing `:` is read whole.
+    #[test]
+    fn each_station_on_a_shared_account_is_named() {
+        let v = Vocabulary::new(&cfg());
+        assert_eq!(
+            v.describe(&id("aprs:aprs:backyard")).one_line(),
+            "APRS / CWOP (Backyard)"
+        );
+        assert_eq!(
+            v.describe(&id("aprs:aprs:satellite-a:roof"))
+                .qualifier
+                .as_deref(),
+            Some("satellite-a:roof")
+        );
     }
 
     /// **No internal word reaches a rendering.** The table's left column is what must never
@@ -961,9 +965,9 @@ mod tests {
             "snapshot:latest",
             "snow:depth",
             "aeris:forecast:backyard:240",
-            "wu:backyard",
-            "pws:backyard",
-            "aprs:backyard",
+            "wu:backyard:backyard",
+            "pws:backyard:backyard",
+            "aprs:backyard:backyard",
             "station:davis:backyard",
             "station:snowgauge:summit",
             "station:ambient",

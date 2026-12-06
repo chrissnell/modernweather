@@ -3454,7 +3454,7 @@
               "string",
               "null"
             ],
-            "description": "This API's certificate.\n\nA **path**, not a credential, so it is returned — and it has to be, for\n[`StationView::aprs_callsign`]'s reason: a form that cannot prefill it writes `NULL`\nback, and an unrelated port change would silently turn off TLS on this API."
+            "description": "This API's certificate.\n\nA **path**, not a credential, so it is returned — and it has to be: a form that cannot\nprefill it writes `NULL` back, and an unrelated port change would silently turn off\nTLS on this API."
           },
           "management_tls_key_path": {
             "type": [
@@ -3688,7 +3688,14 @@
               "string",
               "null"
             ],
-            "description": "That station's identifier at the far end."
+            "description": "That station's identifier at the far end: the Station ID (Weather Underground, PWS\nWeather) or the call sign with SSID (APRS)."
+          },
+          "remote_station_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "This station's Weather Underground or PWS Weather key. Omit to keep the stored one.\nNever returned."
           },
           "station_key": {
             "type": "string",
@@ -3700,7 +3707,8 @@
         "type": "object",
         "description": "One station this service is turned on for.",
         "required": [
-          "station_key"
+          "station_key",
+          "remote_station_key"
         ],
         "properties": {
           "remote_station_id": {
@@ -3708,7 +3716,11 @@
               "string",
               "null"
             ],
-            "description": "That station's identifier at the far end -- a Weather Underground or PWS Weather\nstation id. A property of the pairing, not of the account."
+            "description": "That station's identifier at the far end -- a Weather Underground or PWS Weather\nstation id, or an APRS call sign. A property of the pairing, not of the account."
+          },
+          "remote_station_key": {
+            "$ref": "#/components/schemas/Credential",
+            "description": "Whether this station's Weather Underground or PWS Weather key is stored."
           },
           "station_key": {
             "type": "string",
@@ -4061,13 +4073,6 @@
             ],
             "description": "An endpoint override."
           },
-          "api_key": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A new API key. Omit to keep the stored one."
-          },
           "aprs_comment": {
             "type": [
               "string",
@@ -4155,13 +4160,6 @@
             "type": "string",
             "description": "The account's name, which is the stable suffix of its component ids."
           },
-          "passcode": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A new APRS passcode. Omit to keep the stored one."
-          },
           "stations": {
             "type": "array",
             "items": {
@@ -4179,8 +4177,6 @@
           "display",
           "name",
           "enabled",
-          "api_key",
-          "passcode",
           "stations"
         ],
         "properties": {
@@ -4190,10 +4186,6 @@
               "null"
             ],
             "description": "An endpoint override. `None` is the vendor's."
-          },
-          "api_key": {
-            "$ref": "#/components/schemas/Credential",
-            "description": "Whether an API key is stored."
           },
           "aprs_comment": {
             "type": [
@@ -4285,10 +4277,6 @@
           "name": {
             "type": "string",
             "description": "The account's name, which is also the stable suffix of its component ids."
-          },
-          "passcode": {
-            "$ref": "#/components/schemas/Credential",
-            "description": "Whether an APRS passcode is stored. The **callsign** is on the station, because it is\npublic identity printed on every packet."
           },
           "service": {
             "type": "string",
@@ -4518,13 +4506,6 @@
             "format": "double",
             "description": "Metres."
           },
-          "aprs_callsign": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The APRS callsign — public identity, printed on every packet."
-          },
           "collecting": {
             "type": "boolean",
             "description": "The \"Collecting readings\" toggle."
@@ -4651,13 +4632,6 @@
             ],
             "format": "double",
             "description": "Metres. The column's name carries its unit so the conversion cannot be done twice."
-          },
-          "aprs_callsign": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The APRS callsign — public identity, printed on every packet, which is why it is on\nthe station and not beside the passcode.\n\n**Returned**, unlike every credential on this type: a form that cannot prefill it\nwrites `NULL` back on the next save, and `plan()` then refuses the whole\nconfiguration while APRS is paired — a station that cannot be edited at all."
           },
           "collecting": {
             "type": "boolean",

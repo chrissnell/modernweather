@@ -2937,19 +2937,18 @@ mod tests {
         pool.close().await;
     }
 
-    /// A station with coordinates and a callsign, which is what an APRS uploader needs.
+    /// A station with coordinates, which is what an APRS uploader needs from the station row;
+    /// the call sign is on the pairing.
     ///
-    /// `timezone` is set for the reason [`broadcast_station`] records, and the three APRS
-    /// columns are on the **station** row rather than the uploader because the callsign is
-    /// public identity and the position is where the station is (**D-66**).
+    /// `timezone` is set for the reason [`broadcast_station`] records.
     fn beaconing_station(key: &str) -> String {
         format!(
             "INSERT INTO stations (station_key, owning_node_id, name, type, identity_kind,
                                    transport_kind, transport_dev, transport_baud,
-                                   latitude, longitude, aprs_callsign, timezone)
+                                   latitude, longitude, timezone)
              VALUES ('{key}', x'07070707070707070707070707070707', '{key}',
                      'davis', 'fixed', 'serial', '/dev/ttyUSB0', 19200,
-                     45.1, -122.05, 'N0CALL', 'America/Denver')"
+                     45.1, -122.05, 'America/Denver')"
         )
     }
 
@@ -2966,11 +2965,11 @@ mod tests {
         let scratch = Scratch::new("uploaders");
         let pool = configure(&scratch, &[beaconing_station("backyard")]).await;
         for sql in [
-            "INSERT INTO uploader (id, kind, name, enabled, api_key, interval_seconds)
-             VALUES (1, 'wunderground', 'backyard', 1, 'hunter2', 300)",
+            "INSERT INTO uploader (id, kind, name, enabled, interval_seconds)
+             VALUES (1, 'wunderground', 'backyard', 1, 300)",
             "INSERT INTO station_service (station_key, service, uploader_id,
-                                          remote_station_id)
-             VALUES ('backyard', 'wunderground', 1, 'KWABACKYARD')",
+                                          remote_station_id, remote_station_key)
+             VALUES ('backyard', 'wunderground', 1, 'KWABACKYARD', 'hunter2')",
             // A second uploader for the same station needs its own `uploader.name`: the
             // column is UNIQUE across kinds, because it is the component id's suffix and
             // `wu:backyard` has to survive a rename of anything else.
@@ -2980,15 +2979,16 @@ mod tests {
             "INSERT INTO uploader (id, kind, name, enabled, interval_seconds,
                                    aprs_transport, aprs_kiss_tcp_address)
              VALUES (2, 'aprs', 'backyard-rf', 1, 900, 'kiss-tcp', 'tnc.lan:8001')",
-            "INSERT INTO station_service (station_key, service, uploader_id)
-             VALUES ('backyard', 'aprs', 2)",
-            // Disabled, which is W5 §1.4's "Stop sharing with PWS Weather": the plan must
-            // not contain it.
-            "INSERT INTO uploader (id, kind, name, enabled, api_key)
-             VALUES (3, 'pwsweather', 'backyard-pws', 0, 'hunter3')",
             "INSERT INTO station_service (station_key, service, uploader_id,
                                           remote_station_id)
-             VALUES ('backyard', 'pwsweather', 3, 'BACKYARD')",
+             VALUES ('backyard', 'aprs', 2, 'N0CALL')",
+            // Disabled, which is W5 §1.4's "Stop sharing with PWS Weather": the plan must
+            // not contain it.
+            "INSERT INTO uploader (id, kind, name, enabled)
+             VALUES (3, 'pwsweather', 'backyard-pws', 0)",
+            "INSERT INTO station_service (station_key, service, uploader_id,
+                                          remote_station_id, remote_station_key)
+             VALUES ('backyard', 'pwsweather', 3, 'BACKYARD', 'hunter3')",
         ] {
             sqlx::query(sql)
                 .execute(&pool)
@@ -3034,10 +3034,10 @@ mod tests {
             .collect();
         // The provider, and the two consumers of it this item adds.
         assert!(ids.contains(&"window:rollup"), "got {ids:?}");
-        assert!(ids.contains(&"wu:backyard"), "got {ids:?}");
-        assert!(ids.contains(&"aprs:backyard-rf"), "got {ids:?}");
+        assert!(ids.contains(&"wu:backyard:backyard"), "got {ids:?}");
+        assert!(ids.contains(&"aprs:backyard-rf:backyard"), "got {ids:?}");
         assert!(
-            !ids.contains(&"pws:backyard-pws"),
+            !ids.contains(&"pws:backyard-pws:backyard"),
             "a disabled uploader is not in the plan: got {ids:?}"
         );
         pool.close().await;
@@ -3064,15 +3064,13 @@ mod tests {
             name: "backyard".to_string(),
             interval_seconds: None,
             api_endpoint: None,
-            api_key: Some(secrecy::SecretString::from("hunter2")),
             station_key: Some("backyard".to_string()),
             remote_station_id: Some("KWABACKYARD".to_string()),
+            remote_station_key: Some(secrecy::SecretString::from("hunter2")),
             latitude: None,
             longitude: None,
-            aprs_callsign: None,
             station_enabled: Some(true),
             station_transport_kind: Some("serial".to_string()),
-            aprs_passcode: None,
             aprs_symbol_table: None,
             aprs_symbol_code: None,
             aprs_comment: None,
@@ -3101,7 +3099,7 @@ mod tests {
             .map(mw_component::ComponentId::as_str)
             .collect();
         assert!(!ids.contains(&"window:rollup"), "got {ids:?}");
-        assert!(!ids.contains(&"wu:backyard"), "got {ids:?}");
+        assert!(!ids.contains(&"wu:backyard:backyard"), "got {ids:?}");
     }
 
     /// The satellite shape (W7 §8.2): a weather database and **no** spool.
@@ -3685,9 +3683,9 @@ mod tests {
         // across kinds, so the station key alone as a name would have made the second
         // insert fail and aborted the whole migration before anything got here.
         assert!(
-            ids.contains(&"wu:wu-roof-davis")
-                && ids.contains(&"pws:pws-roof-davis")
-                && ids.contains(&"aprs:aprs-roof-davis"),
+            ids.contains(&"wu:wu-roof-davis:roof-davis")
+                && ids.contains(&"pws:pws-roof-davis:roof-davis")
+                && ids.contains(&"aprs:aprs-roof-davis:roof-davis"),
             "three uploaders on one station: {ids:?}"
         );
         // The Davis plans and the two stations the migration could not complete do not,

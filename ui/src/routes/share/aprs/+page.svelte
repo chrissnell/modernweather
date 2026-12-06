@@ -1,7 +1,8 @@
 <!--
-  APRS / CWOP keeps its own words (callsign, passcode, symbol, digipeater path): they are
-  the words on the licence. A TNC serial port is exclusive, so pointing this at a port a
-  station already uses is a save-time error on the field, from the server's plan.
+  APRS / CWOP keeps its own words (call sign, symbol, digipeater path): they are the words on
+  the licence. Each station has its own call sign here; the passcode is worked out from it.
+  A TNC serial port is exclusive, so pointing this at a port a station already uses is a
+  save-time error on the field, from the server's plan.
 -->
 <script lang="ts">
   import FailureNotice from '$lib/components/FailureNotice.svelte';
@@ -14,12 +15,12 @@
   import { config } from '$lib/live/config.svelte';
   import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
   import { stream } from '$lib/sse/stream.svelte';
+  import { worst } from '$lib/live/worst';
 
   const SERVICE = 'aprs';
   const view = $derived(config.service(SERVICE));
 
   let enabled = $state(false);
-  let passcode = $state('');
   let symbolTable = $state('/');
   let symbolCode = $state('_');
   let comment = $state('');
@@ -31,7 +32,11 @@
   let kissTcp = $state('');
   let kissPath = $state('');
   let kissDestination = $state('');
-  let pairings = $state<Record<string, boolean>>({});
+  /** Station key -> call sign. A blank call sign means the station is not sent. */
+  let pairings = $state<Record<string, string>>({});
+  /** The station keys in the order the last save sent them, so `stations[i]` errors land on
+   * the right row. */
+  let sent = $state<string[]>([]);
   let loadedFor = $state<string | null>(null);
 
   let busy = $state(false);
@@ -57,8 +62,9 @@
     kissTcp = view.aprs_kiss_tcp_address ?? '';
     kissPath = view.aprs_kiss_path ?? '';
     kissDestination = view.aprs_kiss_destination ?? '';
-    passcode = '';
-    pairings = Object.fromEntries(view.stations.map((p) => [p.station_key, true]));
+    pairings = Object.fromEntries(
+      view.stations.map((p) => [p.station_key, p.remote_station_id ?? ''])
+    );
     loadedFor = `${config.generation}`;
   });
 
@@ -75,13 +81,7 @@
 
   const dest = destinations.find((d) => d.service === SERVICE)!;
   const parts = $derived(stream.components.filter((c) => c.id.startsWith('aprs:')));
-  const component = $derived(parts[0]);
-
-  const callsigns = $derived(
-    config.stations
-      .filter((s) => s.aprs_callsign)
-      .map((s) => ({ key: s.key, name: s.name, callsign: s.aprs_callsign! }))
-  );
+  const component = $derived(worst(parts));
 
   const intervalWarning = $derived.by(() => {
     const n = Number(interval);
@@ -90,10 +90,13 @@
   });
 
   function build(): Schemas['ServiceInput'] {
+    const stations = Object.entries(pairings)
+      .filter(([, c]) => c.trim() !== '')
+      .map(([station_key, c]) => ({ station_key, remote_station_id: c.trim().toUpperCase() }));
+    sent = stations.map((p) => p.station_key);
     return {
       name: view?.name ?? SERVICE,
       enabled,
-      passcode: passcode === '' ? null : passcode,
       interval_seconds: interval === '' ? null : Number(interval),
       aprs_symbol_table: symbolTable || null,
       aprs_symbol_code: symbolCode || null,
@@ -106,9 +109,7 @@
       aprs_kiss_tcp_address: transport === 'kiss-tcp' ? kissTcp || null : null,
       aprs_kiss_path: kissPath || null,
       aprs_kiss_destination: kissDestination || null,
-      stations: Object.entries(pairings)
-        .filter(([, on]) => on)
-        .map(([station_key]) => ({ station_key }))
+      stations
     };
   }
 
@@ -147,6 +148,24 @@
   }
 
   const err = (p: string) => failure?.fields.get(p);
+  const rowErr = (key: string) => {
+    const i = sent.indexOf(key);
+    return i < 0 ? undefined : err(`stations[${i}].remote_station_id`);
+  };
+  const shown = $derived([
+    'aprs_comment',
+    'aprs_kiss_destination',
+    'aprs_kiss_path',
+    'aprs_kiss_serial_baud',
+    'aprs_kiss_serial_device',
+    'aprs_kiss_tcp_address',
+    'aprs_server',
+    'aprs_symbol_code',
+    'aprs_symbol_table',
+    'interval_seconds',
+    'stations',
+    ...sent.map((_, i) => `stations[${i}].remote_station_id`)
+  ]);
 </script>
 
 <svelte:head><title>{dest.label} · ModernWeather</title></svelte:head>
@@ -173,25 +192,6 @@
       <Field copy={copy.fields.enabled}>
         {#snippet children({ id, describedBy })}
           <Switch {id} {describedBy} checked={enabled} onchange={(n) => (enabled = n)} />
-        {/snippet}
-      </Field>
-
-      <Field
-        copy={copy.fields.passcode}
-        note={view?.passcode.is_set ? copy.aprs.passcodeStored : undefined}
-        error={err('passcode')}
-      >
-        {#snippet children({ id, describedBy, invalid })}
-          <input
-            {id}
-            class="w-sm"
-            type="password"
-            bind:value={passcode}
-            aria-describedby={describedBy}
-            aria-invalid={invalid}
-            inputmode="numeric"
-            autocomplete="off"
-          />
         {/snippet}
       </Field>
 
@@ -370,32 +370,36 @@
   </Section>
 
   <Section title={copy.upload.perStationSection}>
-    {#if callsigns.length === 0}
-      <p class="muted">{copy.aprs.noCallsigns} <a href="/stations">{copy.aprs.stationsLink}</a></p>
+    {#if config.stations.length === 0}
+      <p class="muted">{copy.upload.noStations} <a href="/stations/new">{copy.upload.addStation}</a></p>
     {:else}
+      <p class="muted hint">{copy.aprs.callsignHint} {copy.aprs.blankNotSent}</p>
+      {#if err('stations')}<p class="row-error" role="alert">{err('stations')}</p>{/if}
       <div class="scroll">
         <table class="table">
           <thead>
             <tr>
               <th>{copy.upload.stationColumn}</th>
               <th>{copy.fields.callsign.label}</th>
-              <th class="end">{copy.aprs.beaconIt}</th>
             </tr>
           </thead>
           <tbody>
-            {#each callsigns as s (s.key)}
+            {#each config.stations as station (station.key)}
+              {@const rowError = rowErr(station.key)}
               <tr>
-                <td class="name">{s.name}</td>
-                <td>{s.callsign}</td>
-                <td class="end">
-                  <label class="visually-hidden" for={`beacon-${s.key}`}>
-                    {copy.aprs.beaconFor(s.name)}
-                  </label>
-                  <Switch
-                    id={`beacon-${s.key}`}
-                    checked={pairings[s.key] ?? false}
-                    onchange={(n) => (pairings = { ...pairings, [s.key]: n })}
+                <td class="name">{station.name}</td>
+                <td>
+                  <input
+                    class="w-sm code callsign"
+                    value={pairings[station.key] ?? ''}
+                    aria-label={copy.aprs.callsignFor(station.name)}
+                    aria-invalid={rowError ? true : undefined}
+                    autocomplete="off"
+                    spellcheck="false"
+                    oninput={(e) =>
+                      (pairings = { ...pairings, [station.key]: e.currentTarget.value })}
                   />
+                  {#if rowError}<p class="row-error">{rowError}</p>{/if}
                 </td>
               </tr>
             {/each}
@@ -408,7 +412,7 @@
   {#if failure}
     <!-- Always, even with field errors: a serial-port conflict names a path this form has
          no control for, and hiding the summary would make Save look like it did nothing. -->
-    <FailureNotice {failure} shown={["aprs_comment", "aprs_kiss_destination", "aprs_kiss_path", "aprs_kiss_serial_baud", "aprs_kiss_serial_device", "aprs_kiss_tcp_address", "aprs_server", "aprs_symbol_code", "aprs_symbol_table", "interval_seconds", "passcode"]} />
+    <FailureNotice {failure} {shown} />
   {/if}
 
   {#if preview}
@@ -466,10 +470,24 @@
   .code {
     font-family: var(--font-mono);
   }
+  /* Shown upper-case as typed; `build()` upper-cases what is sent. */
+  .callsign {
+    text-transform: uppercase;
+  }
   .name {
     font-weight: 550;
   }
   .table td {
     vertical-align: middle;
+  }
+  .hint {
+    font-size: var(--text-sm);
+    margin-bottom: var(--space-3);
+  }
+  .row-error {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--bad);
+    margin: var(--space-1) 0 0;
   }
 </style>

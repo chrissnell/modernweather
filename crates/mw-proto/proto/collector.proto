@@ -254,10 +254,10 @@ message StationMeta {
     // IANA name (W2a Decision 11). A bare `string` needs no `optional`: the empty string is
     // not a zone, so absent and empty are the same fact rather than two.
     string timezone = 7;
-    // Identity, not a credential (§6.2, W7 D-39): a callsign is public, and beaconing on
-    // someone's behalf stays an explicit operator action on the collector. The passcode
-    // does not travel.
-    string aprs_callsign = 8;
+    // The APRS call sign used to travel here. It is set on the collector's APRS page now,
+    // per station, so beaconing on someone's behalf stays an operator action there.
+    reserved 8;
+    reserved "aprs_callsign";
 }
 
 message HelloAck {
