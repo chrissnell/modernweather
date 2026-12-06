@@ -779,6 +779,20 @@ jobs:
       - name: Run the tests that need a database
         run: cargo xtask gate db-tests
 
+  mqtt-tests:
+    name: MQTT broker tests (real Mosquitto)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_STABLE }}
+      - uses: Swatinem/rust-cache@v2
+      # The script starts Mosquitto in Docker itself, because it needs a password file
+      # made by `mosquitto_passwd` before the broker starts; a `services:` container can't.
+      - name: MQTT broker tests (Mosquitto)
+        run: ci/mqtt/run-tests.sh
+
   ui:
     name: management UI
     runs-on: ubuntu-latest

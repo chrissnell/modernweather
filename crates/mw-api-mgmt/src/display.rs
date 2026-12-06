@@ -184,6 +184,7 @@ impl Vocabulary {
             "ingest" => "readings from other ModernWeather installs".to_string(),
             "rain" => "the rainfall day boundary".to_string(),
             "mgmt" => "the admin screen".to_string(),
+            "mqtt" => "the Home Assistant output".to_string(),
             "aeris" if s == "aeris:alerts:gc" => "clearing expired alerts".to_string(),
             "aeris" => {
                 let d = self.describe(id);
@@ -325,6 +326,7 @@ impl Vocabulary {
                 href: "/system/diagnostics".into(),
             },
             "aeris" => self.forecast(rest),
+            "mqtt" => self.upload("Home Assistant", "/share/home-assistant", rest),
             "wu" => self.upload("Weather Underground", "/share/weather-underground", rest),
             "pws" => self.upload("PWS Weather", "/share/pws-weather", rest),
             // Kept verbatim on purpose (§0.3): the audience holds a callsign.
@@ -733,6 +735,7 @@ mod tests {
                 }],
             }],
             forecasts: None,
+            mqtt: None,
         }
     }
 

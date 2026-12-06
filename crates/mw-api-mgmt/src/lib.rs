@@ -88,6 +88,8 @@ pub mod freshness;
 pub mod guard;
 /// The log rings and the machine, as traits rather than dependencies.
 pub mod host;
+/// The MQTT output's resource and the probe the binary implements for it.
+pub mod mqtt;
 /// The handler set, the router, and the schema derived from it.
 pub mod routes;
 /// §2.3's runtime status resource and §2.5's root-cause rollup.

@@ -14,6 +14,9 @@ below sets up both ModernWeather and its database, from nothing to your first si
 | Docker Compose | [install-docker-compose.md](docs/install-docker-compose.md) | you already use Docker |
 | Kubernetes (Helm) | [install-helm.md](docs/install-helm.md) | you already run a Kubernetes cluster |
 
+After installing, to see your station in Home Assistant, see
+[docs/connect-home-assistant.md](docs/connect-home-assistant.md).
+
 ## What the database needs
 
 - **PostgreSQL 17 or newer.**

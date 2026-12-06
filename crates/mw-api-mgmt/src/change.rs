@@ -476,6 +476,13 @@ pub enum Change {
     },
     /// Stop fetching forecasts and forget the account.
     DeleteForecasts,
+    /// Create or replace the MQTT output.
+    PutMqtt {
+        /// The settings.
+        mqtt: crate::mqtt::MqttInput,
+    },
+    /// Remove the MQTT output.
+    DeleteMqtt,
     /// Change where this node listens.
     PutListener {
         /// The form's values.
@@ -500,6 +507,8 @@ impl Change {
             Change::DeleteService { .. } => "delete_service",
             Change::PutForecasts { .. } => "put_forecasts",
             Change::DeleteForecasts => "delete_forecasts",
+            Change::PutMqtt { .. } => "put_mqtt",
+            Change::DeleteMqtt => "delete_mqtt",
             Change::PutListener { .. } => "put_listener",
         }
     }
@@ -546,6 +555,7 @@ impl Change {
                 )]
             }
             Change::PutForecasts { forecasts } => forecasts.problems(),
+            Change::PutMqtt { mqtt } => mqtt.problems(),
             Change::PutListener { listener } => listener.problems(),
             Change::RegisterRadar { radar, .. } if radar.token.trim().is_empty() => {
                 vec![FieldError::new(

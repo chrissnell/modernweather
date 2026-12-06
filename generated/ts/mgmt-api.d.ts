@@ -231,6 +231,14 @@ export interface components {
     } | {
       change: "delete_forecasts";
     } | {
+      change: "put_mqtt";
+      /**
+       * The settings.
+       */
+      mqtt: components["schemas"]["MqttInput"];
+    } | {
+      change: "delete_mqtt";
+    } | {
       change: "put_listener";
       /**
        * The form's values.
@@ -395,6 +403,7 @@ export interface components {
        * Where this node listens.
        */
       listener: components["schemas"]["ListenerView"];
+      mqtt?: (components["schemas"]["MqttView"] | null);
       node?: (components["schemas"]["NodeView"] | null);
       /**
        * Every upload service that has an account row.
@@ -679,6 +688,15 @@ export interface components {
        * Which stations get forecasts and alerts.
        */
       stations: string[];
+    };
+    /**
+     * What Find Home Assistant found.
+     */
+    FoundHomeAssistant: {
+      /**
+       * Its address, or null when nothing answered.
+       */
+      host?: (string | null);
     };
     /**
      * One snow gauge's own account of itself.
@@ -993,6 +1011,142 @@ export interface components {
        * The entries, oldest first.
        */
       entries: components["schemas"]["LogEntry"][];
+    };
+    /**
+     * What the MQTT page saves, and what Test connects with.
+     */
+    MqttInput: {
+      /**
+       * Send every station.
+       */
+      all_stations?: boolean;
+      /**
+       * Home Assistant's discovery prefix. Omit for `homeassistant`.
+       */
+      discovery_prefix?: (string | null);
+      /**
+       * The switch.
+       */
+      enabled?: boolean;
+      /**
+       * Broker address.
+       */
+      host?: string;
+      /**
+       * Seconds between sends. Omit for 30.
+       */
+      interval_seconds?: (number | null);
+      /**
+       * A new password. Omit to keep the stored one.
+       */
+      password?: (string | null);
+      /**
+       * Broker port. Omit for 1883, or 8883 with `tls`.
+       */
+      port?: (number | null);
+      /**
+       * Seconds of silence before a station shows as unavailable. Omit for 300.
+       */
+      stale_after_seconds?: (number | null);
+      /**
+       * The chosen stations when `all_stations` is false, by key.
+       */
+      stations?: string[];
+      /**
+       * Use a secure connection.
+       */
+      tls?: boolean;
+      /**
+       * ModernWeather's topic prefix. Omit for `modernweather`.
+       */
+      topic_prefix?: (string | null);
+      /**
+       * Username.
+       */
+      username?: (string | null);
+    };
+    /**
+     * The page's traffic light.
+     */
+    MqttStatusView: {
+      /**
+       * When the last state message went out.
+       */
+      last_sent?: (string | null);
+      /**
+       * `off`, `green`, `amber` or `red`.
+       */
+      light: string;
+      /**
+       * One sentence, shown as is.
+       */
+      sentence: string;
+    };
+    /**
+     * What Test found.
+     */
+    MqttTestResult: {
+      /**
+       * Connected.
+       */
+      ok: boolean;
+      /**
+       * One sentence, shown as is.
+       */
+      sentence: string;
+    };
+    /**
+     * The MQTT output as stored. The password is never returned.
+     */
+    MqttView: {
+      /**
+       * Send every station.
+       */
+      all_stations: boolean;
+      /**
+       * Discovery prefix, if not the default.
+       */
+      discovery_prefix?: (string | null);
+      /**
+       * The switch.
+       */
+      enabled: boolean;
+      /**
+       * Broker address.
+       */
+      host: string;
+      /**
+       * Seconds between sends, if not the default.
+       */
+      interval_seconds?: (number | null);
+      /**
+       * Whether a password is stored.
+       */
+      password: components["schemas"]["Credential"];
+      /**
+       * Broker port, if not the default.
+       */
+      port?: (number | null);
+      /**
+       * Seconds before unavailable, if not the default.
+       */
+      stale_after_seconds?: (number | null);
+      /**
+       * The chosen stations.
+       */
+      stations: string[];
+      /**
+       * Secure connection.
+       */
+      tls: boolean;
+      /**
+       * Topic prefix, if not the default.
+       */
+      topic_prefix?: (string | null);
+      /**
+       * Username.
+       */
+      username?: (string | null);
     };
     /**
      * A thing the configuration names, in the words a screen uses.
@@ -2580,6 +2734,96 @@ export interface paths {
       requestBody?: never;
       responses: {
         200: { content: { "application/json": components["schemas"]["LogsView"] } };
+      };
+    };
+  };
+  "/api/v1/mqtt": {
+    delete: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        200: { content: { "application/json": components["schemas"]["Applied"] } };
+      };
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        200: { content: { "application/json": components["schemas"]["MqttView"] } };
+        404: { content: { "application/json": components["schemas"]["ErrorBody"] } };
+      };
+    };
+    put: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path?: never;
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["MqttInput"];
+        };
+      };
+      responses: {
+        200: { content: { "application/json": components["schemas"]["Applied"] } };
+        422: { content: { "application/json": components["schemas"]["ErrorBody"] } };
+      };
+    };
+  };
+  "/api/v1/mqtt/find-home-assistant": {
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        200: { content: { "application/json": components["schemas"]["FoundHomeAssistant"] } };
+      };
+    };
+  };
+  "/api/v1/mqtt/status": {
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        200: { content: { "application/json": components["schemas"]["MqttStatusView"] } };
+      };
+    };
+  };
+  "/api/v1/mqtt/test": {
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path?: never;
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["MqttInput"];
+        };
+      };
+      responses: {
+        200: { content: { "application/json": components["schemas"]["MqttTestResult"] } };
       };
     };
   };

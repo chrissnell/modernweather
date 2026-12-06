@@ -103,6 +103,7 @@ const REGISTRARS: &[&dyn Registrar<Config>] = &[
     &Legacy,
     &Outputs,
     &Aeris,
+    &Mqtt,
     &Web,
     &Listener,
 ];
@@ -454,6 +455,24 @@ impl Registrar<Config> for Aeris {
         out: &mut Vec<mw_component::ComponentSpec>,
     ) -> Result<(), RegisterError> {
         mw_output::aeris::register(cfg, out)
+            .map_err(|e| RegisterError::new(mw_types::DisplayChain(&e).to_string()))
+    }
+}
+
+#[derive(Debug)]
+struct Mqtt;
+
+impl Registrar<Config> for Mqtt {
+    fn name(&self) -> &'static str {
+        "mw-output (the MQTT output)"
+    }
+
+    fn register(
+        &self,
+        cfg: &Config,
+        out: &mut Vec<mw_component::ComponentSpec>,
+    ) -> Result<(), RegisterError> {
+        mw_output::mqtt::register(cfg, out)
             .map_err(|e| RegisterError::new(mw_types::DisplayChain(&e).to_string()))
     }
 }
@@ -893,6 +912,9 @@ pub(crate) struct Slots {
     shared: Option<SharedState>,
     /// Bumped whenever [`Slots::shared`] is rebuilt. Folded into every digest by [`stamp`].
     epoch: u64,
+    /// The MQTT output's shared state. Never rebuilt, so a saved change keeps today's high,
+    /// low and gust and the publisher's status.
+    mqtt: Arc<mw_output::mqtt::Shared>,
     /// `/metrics`' renderer on the management socket. Never rebuilt: the management router
     /// holds this `Arc`, and each committed plan publishes into it.
     metrics: Arc<crate::scrape::LiveMetrics>,
@@ -918,6 +940,7 @@ impl Slots {
             registry: None,
             shared: None,
             epoch: 0,
+            mqtt: mw_output::mqtt::Shared::new(),
             metrics: Arc::new(crate::scrape::LiveMetrics::new()),
         }
     }
@@ -930,6 +953,11 @@ impl Slots {
     /// Publish a plan's scrape renderer. **After a commit only**, like the registry.
     pub(crate) fn publish_metrics(&self, render: mw_http::Render) {
         self.metrics.publish(render);
+    }
+
+    /// The MQTT output's shared state.
+    pub(crate) fn mqtt(&self) -> Arc<mw_output::mqtt::Shared> {
+        Arc::clone(&self.mqtt)
     }
 
     /// The epoch every spec's digest is stamped with.
@@ -1499,6 +1527,7 @@ pub(crate) fn assemble(
     fanout: Option<&spool::Fanout>,
     slots: &mut Slots,
 ) -> anyhow::Result<Mounted> {
+    cfg.set_mqtt(slots.mqtt());
     let registry = attach_registry(cfg, slots).context("publishing the station registry")?;
     if let Some(fanout) = fanout {
         attach_ingress(cfg, fanout).context("assembling the reading pipeline")?;
@@ -1933,6 +1962,8 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
     // Read before `slots` moves into the `ConfigAdmin`: the stamp below is the first plan's,
     // and every later one reads it back out of the admin's own copy.
     let epoch = slots.epoch();
+    // Likewise: the MQTT probe reads the publisher's status from the same `Shared`.
+    let mqtt_shared = slots.mqtt();
 
     // Step 5. Pure: every structural error in W2a Decision 2's list is caught here,
     // before anything is constructed.
@@ -2065,7 +2096,11 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
     // The live read of a snow gauge's own calibration. Always attached in the daemon --
     // the request path is `mw_station::http`'s and needs nothing a serving node lacks --
     // and absent only in the `oneshot` tests, where the route answers `501`.
-    .with_gauge_probe(Arc::new(crate::gauge::Gauges::new(pool.clone())));
+    .with_gauge_probe(Arc::new(crate::gauge::Gauges::new(pool.clone())))
+    .with_mqtt_probe(Arc::new(crate::mqtt_probe::MqttProbes::new(
+        pool.clone(),
+        mqtt_shared,
+    )));
     // A node with neither a spool nor peers has nothing to report, and the route says so
     // rather than answering an object whose every field is absent.
     if fanout.is_some() || peer_store.is_some() {
@@ -2232,6 +2267,8 @@ mod tests {
             declared_uploaders: Vec::new(),
             services: Vec::new(),
             aeris_account: None,
+            mqtt_output: None,
+            mqtt_shared: None,
             declared_aeris: Vec::new(),
             stations: Vec::new(),
             declared_stations: Vec::new(),

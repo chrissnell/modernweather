@@ -22,13 +22,36 @@
   const forecastParts = $derived(stream.components.filter((c) => c.id.startsWith('aeris:')));
 
   function componentFor(service: string) {
+    // The MQTT output's publisher holds the connection; its other parts do no sending.
+    if (service === 'mqtt') return stream.components.filter((c) => c.id === 'mqtt:publish');
     const prefix = service === 'wunderground' ? 'wu' : service === 'pwsweather' ? 'pws' : service;
     return stream.components.filter((c) => c.id.startsWith(`${prefix}:`));
+  }
+
+  /** Home Assistant is not an upload service: its settings are `config.mqtt`. */
+  function mqttRow(d: (typeof destinations)[number]) {
+    const view = config.mqtt;
+    return {
+      key: d.service,
+      label: d.label,
+      summary: d.summary,
+      href: d.href,
+      setUp: Boolean(view),
+      enabled: view?.enabled ?? false,
+      toggles: false,
+      stations: !view
+        ? []
+        : view.all_stations
+          ? config.stations.map((s) => s.name)
+          : view.stations.map((k) => config.station(k)?.name ?? k),
+      parts: componentFor(d.service)
+    };
   }
 
   /** One row group per service; the station cell repeats, the rest spans the group. */
   const rows = $derived([
     ...destinations.map((d) => {
+      if (d.service === 'mqtt') return mqttRow(d);
       const view = config.service(d.service);
       return {
         key: d.service,

@@ -93,6 +93,8 @@ pub struct Mgmt {
     /// request path behind it -- every `oneshot` test -- and the route then answers `501`,
     /// which is `live`'s precedent for the same shape of thing.
     gauge: Option<Arc<dyn GaugeProbe>>,
+    /// Test, Find Home Assistant and the status light. `None` answers `501`, as `gauge` does.
+    mqtt: Option<Arc<dyn crate::mqtt::MqttProbe>>,
 }
 
 impl std::fmt::Debug for Mgmt {
@@ -121,6 +123,7 @@ impl Mgmt {
             live: None,
             fleet: None,
             gauge: None,
+            mqtt: None,
         }
     }
 
@@ -146,6 +149,13 @@ impl Mgmt {
     #[must_use]
     pub fn with_gauge_probe(mut self, gauge: Arc<dyn GaugeProbe>) -> Self {
         self.gauge = Some(gauge);
+        self
+    }
+
+    /// Attach the MQTT probe: Test, Find Home Assistant and the status light.
+    #[must_use]
+    pub fn with_mqtt_probe(mut self, mqtt: Arc<dyn crate::mqtt::MqttProbe>) -> Self {
+        self.mqtt = Some(mqtt);
         self
     }
 }
@@ -245,6 +255,13 @@ fn configured(state: Arc<Mgmt>) -> Router {
                 .put(put_forecasts)
                 .delete(delete_forecasts),
         )
+        .route(
+            "/api/v1/mqtt",
+            get(get_mqtt).put(put_mqtt).delete(delete_mqtt),
+        )
+        .route("/api/v1/mqtt/test", post(test_mqtt))
+        .route("/api/v1/mqtt/find-home-assistant", get(find_home_assistant))
+        .route("/api/v1/mqtt/status", get(mqtt_status))
         // §1.4 -- the `rest` controller's page, which is also System → Advanced's.
         .route(
             "/api/v1/website-server",
@@ -321,6 +338,12 @@ fn configured(state: Arc<Mgmt>) -> Router {
         get_forecasts,
         put_forecasts,
         delete_forecasts,
+        get_mqtt,
+        put_mqtt,
+        delete_mqtt,
+        test_mqtt,
+        find_home_assistant,
+        mqtt_status,
         get_website_server,
         put_website_server,
         get_summary,
@@ -361,6 +384,11 @@ fn configured(state: Arc<Mgmt>) -> Router {
         FieldError,
         ForecastsInput,
         ForecastsView,
+        crate::mqtt::MqttInput,
+        crate::mqtt::MqttView,
+        crate::mqtt::MqttTestResult,
+        crate::mqtt::FoundHomeAssistant,
+        crate::mqtt::MqttStatusView,
         ListenerInput,
         ListenerView,
         LogEntry,
@@ -1112,6 +1140,60 @@ async fn put_forecasts(
 )]
 async fn delete_forecasts(State(s): State<Arc<Mgmt>>) -> Reply<Applied> {
     save(&s, Change::DeleteForecasts).await
+}
+
+#[utoipa::path(get, path = "/api/v1/mqtt", tag = "services",
+    responses((status = 200, description = "The MQTT output", body = crate::mqtt::MqttView),
+              (status = 404, description = "The MQTT output is not set up", body = ErrorBody)))]
+async fn get_mqtt(State(s): State<Arc<Mgmt>>) -> Reply<crate::mqtt::MqttView> {
+    let cfg = s.admin.read().await?;
+    cfg.mqtt.map(Json).ok_or(ApiError::NotFound {
+        what: "MQTT output",
+        id: "1".to_string(),
+    })
+}
+
+#[utoipa::path(put, path = "/api/v1/mqtt", tag = "services", request_body = crate::mqtt::MqttInput,
+    responses((status = 200, description = "Saved, with what starts or restarts", body = Applied),
+              (status = 422, description = "The page has problems, by field", body = ErrorBody)))]
+async fn put_mqtt(
+    State(s): State<Arc<Mgmt>>,
+    Body(mqtt): Body<crate::mqtt::MqttInput>,
+) -> Reply<Applied> {
+    save(&s, Change::PutMqtt { mqtt }).await
+}
+
+#[utoipa::path(delete, path = "/api/v1/mqtt", tag = "services",
+    responses((status = 200, description = "Removed", body = Applied)))]
+async fn delete_mqtt(State(s): State<Arc<Mgmt>>) -> Reply<Applied> {
+    save(&s, Change::DeleteMqtt).await
+}
+
+fn mqtt_probe(s: &Mgmt) -> Result<&Arc<dyn crate::mqtt::MqttProbe>, ApiError> {
+    s.mqtt.as_ref().ok_or(ApiError::Unsupported {
+        summary: "This server cannot reach an MQTT broker.".to_string(),
+    })
+}
+
+#[utoipa::path(post, path = "/api/v1/mqtt/test", tag = "services", request_body = crate::mqtt::MqttInput,
+    responses((status = 200, description = "Whether the broker accepted these settings; a failure is a 200 with ok false", body = crate::mqtt::MqttTestResult)))]
+async fn test_mqtt(
+    State(s): State<Arc<Mgmt>>,
+    Body(input): Body<crate::mqtt::MqttInput>,
+) -> Reply<crate::mqtt::MqttTestResult> {
+    Ok(Json(mqtt_probe(&s)?.test(&input).await))
+}
+
+#[utoipa::path(get, path = "/api/v1/mqtt/find-home-assistant", tag = "services",
+    responses((status = 200, description = "Home Assistant's address, or null", body = crate::mqtt::FoundHomeAssistant)))]
+async fn find_home_assistant(State(s): State<Arc<Mgmt>>) -> Reply<crate::mqtt::FoundHomeAssistant> {
+    Ok(Json(mqtt_probe(&s)?.find_home_assistant().await))
+}
+
+#[utoipa::path(get, path = "/api/v1/mqtt/status", tag = "services",
+    responses((status = 200, description = "The traffic light", body = crate::mqtt::MqttStatusView)))]
+async fn mqtt_status(State(s): State<Arc<Mgmt>>) -> Reply<crate::mqtt::MqttStatusView> {
+    Ok(Json(mqtt_probe(&s)?.status()))
 }
 
 // ---------------------------------------------------------------------------------------

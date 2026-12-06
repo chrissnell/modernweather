@@ -97,6 +97,7 @@ pub mod frame;
 pub mod https;
 pub mod interval;
 pub mod metrics;
+pub mod mqtt;
 pub mod plan;
 pub mod retry;
 pub mod uploader;

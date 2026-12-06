@@ -197,7 +197,8 @@ layer = "surface"
 # trust anchor that the `webpki-roots-only-for-the-uploaders` rule below confines to this
 # crate. The `forbidden` list is unchanged and covers the new half for the same reason it
 # covers the old one: the fetchers write through capability handles and name no SQL.
-responsibility = "Third-party HTTPS integrations: rate-limited outputs, and the Aeris fetchers"
+# Widened again by A-MQTT-1: the MQTT output needs the same outbound TLS trust store.
+responsibility = "Third-party integrations: rate-limited outputs, the Aeris fetchers, and the MQTT output to Home Assistant"
 # W2a decision 50 -- "no SQL in the radio component" -- made structural (§1.3 rule 3).
 forbidden = ["sqlx", "mw-store"]
 

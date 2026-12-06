@@ -710,6 +710,162 @@
         }
       }
     },
+    "/api/v1/mqtt": {
+      "get": {
+        "tags": [
+          "services"
+        ],
+        "operationId": "get_mqtt",
+        "responses": {
+          "200": {
+            "description": "The MQTT output",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MqttView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The MQTT output is not set up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "services"
+        ],
+        "operationId": "put_mqtt",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MqttInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved, with what starts or restarts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Applied"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The page has problems, by field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "services"
+        ],
+        "operationId": "delete_mqtt",
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Applied"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mqtt/find-home-assistant": {
+      "get": {
+        "tags": [
+          "services"
+        ],
+        "operationId": "find_home_assistant",
+        "responses": {
+          "200": {
+            "description": "Home Assistant's address, or null",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoundHomeAssistant"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mqtt/status": {
+      "get": {
+        "tags": [
+          "services"
+        ],
+        "operationId": "mqtt_status",
+        "responses": {
+          "200": {
+            "description": "The traffic light",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MqttStatusView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mqtt/test": {
+      "post": {
+        "tags": [
+          "services"
+        ],
+        "operationId": "test_mqtt",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MqttInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Whether the broker accepted these settings; a failure is a 200 with ok false",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MqttTestResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runtime/components": {
       "get": {
         "tags": [
@@ -2489,6 +2645,41 @@
           },
           {
             "type": "object",
+            "description": "Create or replace the MQTT output.",
+            "required": [
+              "mqtt",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "put_mqtt"
+                ]
+              },
+              "mqtt": {
+                "$ref": "#/components/schemas/MqttInput",
+                "description": "The settings."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Remove the MQTT output.",
+            "required": [
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "delete_mqtt"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Change where this node listens.",
             "required": [
               "listener",
@@ -2724,6 +2915,17 @@
           "listener": {
             "$ref": "#/components/schemas/ListenerView",
             "description": "Where this node listens."
+          },
+          "mqtt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MqttView",
+                "description": "The MQTT output, if it was set up."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "node": {
             "oneOf": [
@@ -3173,6 +3375,19 @@
           }
         }
       },
+      "FoundHomeAssistant": {
+        "type": "object",
+        "description": "What Find Home Assistant found.",
+        "properties": {
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its address, or null when nothing answered."
+          }
+        }
+      },
       "GaugeDeviceView": {
         "type": "object",
         "description": "One snow gauge's own account of itself.",
@@ -3605,6 +3820,217 @@
               "$ref": "#/components/schemas/LogEntry"
             },
             "description": "The entries, oldest first."
+          }
+        }
+      },
+      "MqttInput": {
+        "type": "object",
+        "description": "What the MQTT page saves, and what Test connects with.",
+        "properties": {
+          "all_stations": {
+            "type": "boolean",
+            "description": "Send every station."
+          },
+          "discovery_prefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Home Assistant's discovery prefix. Omit for `homeassistant`."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "The switch."
+          },
+          "host": {
+            "type": "string",
+            "description": "Broker address."
+          },
+          "interval_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds between sends. Omit for 30."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new password. Omit to keep the stored one."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Broker port. Omit for 1883, or 8883 with `tls`."
+          },
+          "stale_after_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds of silence before a station shows as unavailable. Omit for 300."
+          },
+          "stations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The chosen stations when `all_stations` is false, by key."
+          },
+          "tls": {
+            "type": "boolean",
+            "description": "Use a secure connection."
+          },
+          "topic_prefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ModernWeather's topic prefix. Omit for `modernweather`."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Username."
+          }
+        }
+      },
+      "MqttStatusView": {
+        "type": "object",
+        "description": "The page's traffic light.",
+        "required": [
+          "light",
+          "sentence"
+        ],
+        "properties": {
+          "last_sent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the last state message went out."
+          },
+          "light": {
+            "type": "string",
+            "description": "`off`, `green`, `amber` or `red`."
+          },
+          "sentence": {
+            "type": "string",
+            "description": "One sentence, shown as is."
+          }
+        }
+      },
+      "MqttTestResult": {
+        "type": "object",
+        "description": "What Test found.",
+        "required": [
+          "ok",
+          "sentence"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Connected."
+          },
+          "sentence": {
+            "type": "string",
+            "description": "One sentence, shown as is."
+          }
+        }
+      },
+      "MqttView": {
+        "type": "object",
+        "description": "The MQTT output as stored. The password is never returned.",
+        "required": [
+          "enabled",
+          "host",
+          "tls",
+          "password",
+          "all_stations",
+          "stations"
+        ],
+        "properties": {
+          "all_stations": {
+            "type": "boolean",
+            "description": "Send every station."
+          },
+          "discovery_prefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Discovery prefix, if not the default."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "The switch."
+          },
+          "host": {
+            "type": "string",
+            "description": "Broker address."
+          },
+          "interval_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds between sends, if not the default."
+          },
+          "password": {
+            "$ref": "#/components/schemas/Credential",
+            "description": "Whether a password is stored."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Broker port, if not the default."
+          },
+          "stale_after_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds before unavailable, if not the default."
+          },
+          "stations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The chosen stations."
+          },
+          "tls": {
+            "type": "boolean",
+            "description": "Secure connection."
+          },
+          "topic_prefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Topic prefix, if not the default."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Username."
           }
         }
       },

@@ -30,6 +30,12 @@ export const destinations: readonly DestinationCopy[] = [
     label: 'APRS / CWOP',
     href: '/share/aprs',
     summary: 'Beacon your readings over APRS-IS or a radio.'
+  },
+  {
+    service: 'mqtt',
+    label: 'Home Assistant',
+    href: '/share/home-assistant',
+    summary: 'Show your stations in Home Assistant, through its MQTT broker.'
   }
 ];
 
@@ -185,4 +191,53 @@ export const share = {
       hint: 'Seconds between fetches, for both forecasts; at least 3600. Leave empty to refresh the hourly forecast every 15 minutes and the 10-day forecast every 6 hours.'
     })
   } satisfies Record<string, FieldCopy>
+};
+
+export const mqtt = {
+  back: 'Sharing',
+  found: (host: string) => `Found Home Assistant at ${host}.`,
+  notFound: 'Home Assistant did not answer on this network. Type its address.',
+  test: 'Test',
+  testing: 'Testing…',
+  passwordStored: 'A password is stored. Leave empty to keep it.',
+  stationsSection: 'Stations',
+  advancedSection: 'Advanced',
+  allStations: 'Send every station',
+  intervalTooShort: (seconds: number) => `The shortest interval is ${seconds} seconds.`,
+  fields: {
+    enabled: field({
+      label: 'On',
+      hint: 'Turning this off removes the stations from Home Assistant.'
+    }),
+    host: field({
+      label: 'Broker address',
+      hint: 'Usually homeassistant.local, where the Mosquitto add-on runs.'
+    }),
+    port: field({ label: 'Port', hint: '1883, or 8883 with a secure connection.' }),
+    tls: field({
+      label: 'Secure connection',
+      hint: 'Only if your broker has a certificate from a public authority.'
+    }),
+    username: field({
+      label: 'Username',
+      hint: 'The Home Assistant user you made for ModernWeather.'
+    }),
+    password: field({ label: 'Password', hint: "That user's password." }),
+    interval: field({
+      label: 'Send every (seconds)',
+      hint: 'How often Home Assistant gets new readings. At least 5.'
+    }),
+    staleAfter: field({
+      label: 'Unavailable after (seconds)',
+      hint: 'A station silent this long shows as unavailable.'
+    }),
+    topicPrefix: field({
+      label: 'Topic prefix',
+      hint: 'Change only if two ModernWeather servers share one broker.'
+    }),
+    discoveryPrefix: field({
+      label: 'Discovery prefix',
+      hint: "Home Assistant's MQTT discovery prefix. Usually homeassistant."
+    })
+  }
 };

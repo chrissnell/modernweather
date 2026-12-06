@@ -1,0 +1,76 @@
+{
+  "device": {
+    "identifiers": ["modernweather_7"],
+    "name": "Summit snow stake",
+    "manufacturer": "ModernWeather",
+    "model": "snowgauge",
+    "sw_version": "1.2.3",
+    "configuration_url": "https://snow.example.org/"
+  },
+  "origin": {
+    "name": "ModernWeather",
+    "sw_version": "1.2.3",
+    "support_url": "https://github.com/chrissnell/modernweather"
+  },
+  "state_topic": "modernweather/7/state",
+  "availability": [
+    { "topic": "modernweather/status" },
+    { "topic": "modernweather/7/availability" }
+  ],
+  "availability_mode": "all",
+  "qos": 1,
+  "components": {
+    "modernweather_7_snow_distance": {
+      "platform": "sensor", "unique_id": "modernweather_7_snow_distance",
+      "name": "Snow sensor distance", "unit_of_measurement": "mm", "device_class": "distance",
+      "state_class": "measurement", "suggested_display_precision": 0,
+      "value_template": "{{ value_json.snow_distance }}", "enabled_by_default": false
+    },
+    "modernweather_7_snow_depth": {
+      "platform": "sensor", "unique_id": "modernweather_7_snow_depth", "name": "Snow depth",
+      "unit_of_measurement": "mm", "device_class": "distance", "state_class": "measurement",
+      "suggested_display_precision": 0, "value_template": "{{ value_json.snow_depth }}"
+    },
+    "modernweather_7_snow_depth_total": {
+      "platform": "sensor", "unique_id": "modernweather_7_snow_depth_total",
+      "name": "Snow depth (reported)", "unit_of_measurement": "in", "device_class": "distance",
+      "state_class": "measurement", "suggested_display_precision": 1,
+      "value_template": "{{ value_json.snow_depth_total }}"
+    },
+    "modernweather_7_snow_today": {
+      "platform": "sensor", "unique_id": "modernweather_7_snow_today", "name": "Snowfall today",
+      "unit_of_measurement": "in", "device_class": "precipitation", "state_class": "total",
+      "suggested_display_precision": 1, "value_template": "{{ value_json.snow_today }}"
+    },
+    "modernweather_7_snow_last24": {
+      "platform": "sensor", "unique_id": "modernweather_7_snow_last24",
+      "name": "Snowfall, last 24 hours", "unit_of_measurement": "in",
+      "device_class": "precipitation", "state_class": "total",
+      "suggested_display_precision": 1, "value_template": "{{ value_json.snow_last24 }}"
+    },
+    "modernweather_7_snow_last72": {
+      "platform": "sensor", "unique_id": "modernweather_7_snow_last72",
+      "name": "Snowfall, last 72 hours", "unit_of_measurement": "in",
+      "device_class": "precipitation", "state_class": "total",
+      "suggested_display_precision": 1, "value_template": "{{ value_json.snow_last72 }}"
+    },
+    "modernweather_7_snow_storm": {
+      "platform": "sensor", "unique_id": "modernweather_7_snow_storm",
+      "name": "Snowfall this storm", "unit_of_measurement": "in",
+      "device_class": "precipitation", "state_class": "total",
+      "suggested_display_precision": 1, "value_template": "{{ value_json.snow_storm }}"
+    },
+    "modernweather_7_snow_season": {
+      "platform": "sensor", "unique_id": "modernweather_7_snow_season",
+      "name": "Snowfall this season", "unit_of_measurement": "in",
+      "device_class": "precipitation", "state_class": "total",
+      "suggested_display_precision": 1, "value_template": "{{ value_json.snow_season }}"
+    },
+    "modernweather_7_snowfall_rate": {
+      "platform": "sensor", "unique_id": "modernweather_7_snowfall_rate",
+      "name": "Snowfall rate", "unit_of_measurement": "in/h",
+      "device_class": "precipitation_intensity", "state_class": "measurement",
+      "suggested_display_precision": 1, "value_template": "{{ value_json.snowfall_rate }}"
+    }
+  }
+}

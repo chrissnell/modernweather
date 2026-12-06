@@ -1677,6 +1677,10 @@ The handful of numbers that matter:
 | `mw_component_ticks_total` | counter | `component`, `outcome` | with `skipped_total`, `deadline_exceeded_total`, `misfired_total`, `failed_total`, `restart_total`, `lagged_total` — exactly W2a Decision 20's list |
 | `mw_http_requests_total`, `mw_http_request_seconds` | counter, histogram | `route`, `status` | `route` is the **matched pattern**, never the URI |
 | `mw_station_frames_total` | counter | `component`, `outcome` | **a frame that never became a reading** — a datagram from a device nobody configured, a body that is not the API's, an empty record set. `mw_readings_*` is emitted from `admit` and cannot see these, and `mw_component_ticks_total` counts occurrences rather than frames. `outcome` is a closed enum (`mw_station::metrics::FrameOutcome`) and `component` is a component id, so §5.10's cardinality rule holds. Added by implementation-plan.md M3-1 |
+| `mw_mqtt_published_total` | counter | `component`, `kind` | messages queued for the broker, by kind |
+| `mw_mqtt_dropped_total` | counter | `component` | state not sent while disconnected; Lossy by design |
+| `mw_mqtt_reconnects_total` | counter | `component` | a connection that was up went down |
+| `mw_mqtt_connected` | gauge | `component` | 1 while connected |
 
 **Cardinality is bounded by construction and that is a rule, not an observation**: every label is a
 station id, a component id, a route pattern or a closed enum. A label whose values come from a
@@ -2329,6 +2333,12 @@ shares neither the identity path nor the authentication path with any other driv
 `Durable` gets a spool cursor, replay and the ack protocol for free; choosing `Lossy` gets the
 broadcast and `lagged_total`. Nothing in `Ingress`, the spool or the supervisor is aware that a new
 sink exists.
+
+**As built** (docs/reconciliation.md A-MQTT-1): the MQTT publisher is `mw_output::mqtt`, as
+three components (`mqtt:fold`, the `OnReading { All, Lossy, 5s }` arm above; `mqtt:publish`,
+a `Service` owning the connection; `mqtt:retire`, while switched off). It is there because only
+`mw-output` may hold a TLS trust store, and because an `OnReading` body cannot keep a
+connection or a timer.
 
 ### 9.3 Add a new periodic component — another upload service
 

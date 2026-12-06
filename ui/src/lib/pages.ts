@@ -12,6 +12,7 @@
  * exactly the kind W5 §"The measured route count is 47, not 46" made about its own prompt
  * -- and it is stated so that "every page in the inventory is built" cannot be satisfied
  * while one is quietly missed.
+ * `/share/home-assistant` came later, with the MQTT output, and makes it twenty-eight.
  *
  * `:param` segments are the two parameterised families. They are excluded from the
  * palette because "Station — Settings" is not a destination until there is a station.
@@ -39,6 +40,7 @@ export const inventory: readonly PageEntry[] = [
   { route: '/share/pws-weather', label: 'PWS Weather', href: '/share/pws-weather' },
   { route: '/share/aprs', label: 'APRS / CWOP', href: '/share/aprs' },
   { route: '/share/forecasts', label: 'Forecasts & alerts', href: '/share/forecasts' },
+  { route: '/share/home-assistant', label: 'Home Assistant', href: '/share/home-assistant' },
   { route: '/website', label: 'Website', href: '/website' },
   { route: '/website/[id]', label: 'Website — Settings' },
   { route: '/website/[id]/features', label: 'Website — Extras' },

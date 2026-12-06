@@ -190,12 +190,12 @@ describe('§7.3’s station form', () => {
 });
 
 describe('§7.1’s page inventory', () => {
-  it('has twenty-seven pages, which is the table’s own count', () => {
+  it('has twenty-eight pages: the table’s twenty-seven plus Home Assistant', () => {
     // The plan says "twenty-six"; §7.1's table has twenty-seven rows. A counting
     // correction rather than a finding of substance -- the same kind W5 made about its own
     // prompt's "46 routes" -- and stated so that "every page is built" cannot be satisfied
-    // while one is quietly missed.
-    expect(inventory).toHaveLength(27);
+    // while one is quietly missed. `/share/home-assistant` came later, with the MQTT output.
+    expect(inventory).toHaveLength(28);
   });
 
   it('keeps the two unauthenticated pages out of the palette', () => {
