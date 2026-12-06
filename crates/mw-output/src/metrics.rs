@@ -146,6 +146,25 @@ pub fn register() {
          prefixes. `refused` is the upstream declining with success:false -- usually a \
          credential -- and `store` is the database, not the API."
     );
+    metrics::describe_counter!(
+        "mw_mqtt_published_total",
+        "Messages the MQTT output queued for the broker, by kind: state, discovery, \
+         availability, status, clear."
+    );
+    metrics::describe_counter!(
+        "mw_mqtt_dropped_total",
+        "State messages the MQTT output did not send, because the broker was not connected \
+         or the send queue was full. Lossy by design: Home Assistant would date a late \
+         reading by its arrival."
+    );
+    metrics::describe_counter!(
+        "mw_mqtt_reconnects_total",
+        "Times the MQTT output lost a connection it had."
+    );
+    metrics::describe_gauge!(
+        "mw_mqtt_connected",
+        "1 while the MQTT output is connected to its broker."
+    );
 }
 
 /// Zero `mw_aeris_fetches_total` for one component, for [`arm`]'s reason.
@@ -225,6 +244,45 @@ pub fn attempt(id: &ComponentId, service: &'static str, outcome: &'static str) {
         "outcome" => outcome,
     )
     .increment(1);
+}
+
+/// What the MQTT output publishes, the closed set of `kind` labels.
+pub const MQTT_KINDS: [&str; 5] = ["state", "discovery", "availability", "status", "clear"];
+
+/// Zero every MQTT series for one component, so a dashboard sees 0 rather than nothing.
+pub fn mqtt_arm(id: &ComponentId) {
+    for kind in MQTT_KINDS {
+        metrics::counter!("mw_mqtt_published_total", "component" => id.to_string(), "kind" => kind)
+            .increment(0);
+    }
+    metrics::counter!("mw_mqtt_dropped_total", "component" => id.to_string()).increment(0);
+    metrics::counter!("mw_mqtt_reconnects_total", "component" => id.to_string()).increment(0);
+    metrics::gauge!("mw_mqtt_connected", "component" => id.to_string()).set(0.0);
+}
+
+/// One message queued. `kind` is one of [`MQTT_KINDS`].
+pub fn mqtt_published(id: &ComponentId, kind: &'static str) {
+    metrics::counter!("mw_mqtt_published_total", "component" => id.to_string(), "kind" => kind)
+        .increment(1);
+}
+
+/// Messages not sent.
+pub fn mqtt_dropped(id: &ComponentId, n: u64) {
+    metrics::counter!("mw_mqtt_dropped_total", "component" => id.to_string()).increment(n);
+}
+
+/// A connection that was up went down.
+pub fn mqtt_reconnect(id: &ComponentId) {
+    metrics::counter!("mw_mqtt_reconnects_total", "component" => id.to_string()).increment(1);
+}
+
+/// Connected or not.
+pub fn mqtt_connected(id: &ComponentId, up: bool) {
+    metrics::gauge!("mw_mqtt_connected", "component" => id.to_string()).set(if up {
+        1.0
+    } else {
+        0.0
+    });
 }
 
 #[cfg(test)]
