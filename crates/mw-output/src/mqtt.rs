@@ -11,6 +11,7 @@ pub mod discovery;
 pub mod fields;
 pub mod fold;
 pub mod ha;
+pub mod plan;
 pub mod probe;
 pub mod publisher;
 pub mod retire;
@@ -19,6 +20,7 @@ pub mod state;
 pub mod status;
 
 pub use client::{options as client_options, Trouble};
+pub use plan::{register, MqttConfig, MqttOutput, MqttPlanError, FOLD_ID, PUBLISH_ID, RETIRE_ID};
 pub use probe::{find_home_assistant, test_connection};
 pub use publisher::{MqttStation, Publisher, PublisherParts};
 pub use retire::Retire;
