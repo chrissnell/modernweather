@@ -27,7 +27,9 @@ pub async fn test_connection(settings: &MqttSettings) -> Result<(), Trouble> {
     })
     .await
     .unwrap_or(Err(Trouble::Unreachable));
-    let _ = client.try_disconnect();
+    if outcome.is_ok() {
+        client::disconnect(&client, &mut events).await;
+    }
     outcome
 }
 

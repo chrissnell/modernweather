@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use rumqttc::{
-    AsyncClient, ConnectReturnCode, ConnectionError, LastWill, MqttOptions, QoS, TlsConfiguration,
-    Transport,
+    AsyncClient, ConnectReturnCode, ConnectionError, Event, EventLoop, LastWill, MqttOptions,
+    Outgoing, QoS, TlsConfiguration, Transport,
 };
 use secrecy::ExposeSecret;
 
@@ -161,6 +161,26 @@ pub fn options(settings: &MqttSettings, role: &str, will: bool) -> MqttOptions {
         )));
     }
     o
+}
+
+/// How long a clean disconnect may take.
+pub const GOODBYE: Duration = Duration::from_secs(2);
+
+/// Ask for a clean disconnect and run the event loop until it has gone out, for up to
+/// [`GOODBYE`], so the broker sees a goodbye rather than a dropped connection.
+pub async fn disconnect(client: &AsyncClient, events: &mut EventLoop) {
+    if client.try_disconnect().is_err() {
+        return;
+    }
+    let _ = tokio::time::timeout(GOODBYE, async {
+        loop {
+            match events.poll().await {
+                Ok(Event::Outgoing(Outgoing::Disconnect)) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await;
 }
 
 /// The retained topics one station leaves on the broker.

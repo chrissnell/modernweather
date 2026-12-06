@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use mw_component::{
@@ -10,7 +9,7 @@ use mw_component::{
     Serve, SnowCache, SnowTotals, Store, WindowedView, Zone,
 };
 use mw_types::{Agg, MetricKey, StationKey, Window};
-use rumqttc::{AsyncClient, Event, EventLoop, Outgoing, Packet, Publish, QoS};
+use rumqttc::{AsyncClient, Event, EventLoop, Packet, Publish, QoS};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
@@ -28,7 +27,6 @@ use crate::metrics as m;
 const QUEUE: usize = 256;
 const DAY_RAIN: (MetricKey, Window, Agg) = (MetricKey::RainIncremental, Window::Day, Agg::Sum);
 const SEED_LOOKBACK_DAYS: i64 = 30;
-const GOODBYE: Duration = Duration::from_secs(2);
 
 /// One station the output sends.
 #[derive(Debug, Clone)]
@@ -437,17 +435,7 @@ impl Publisher {
     async fn goodbye(&self, client: &AsyncClient, events: &mut EventLoop, session: &Session) {
         if session.connected {
             self.send(client, self.settings().topics.status(), "offline", "status");
-            if client.try_disconnect().is_ok() {
-                let _ = tokio::time::timeout(GOODBYE, async {
-                    loop {
-                        match events.poll().await {
-                            Ok(Event::Outgoing(Outgoing::Disconnect)) | Err(_) => break,
-                            Ok(_) => {}
-                        }
-                    }
-                })
-                .await;
-            }
+            client::disconnect(client, events).await;
         }
         m::mqtt_connected(self.id(), false);
         self.parts.shared.status_mut().stopped();
