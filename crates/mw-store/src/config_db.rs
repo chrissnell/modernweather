@@ -356,6 +356,8 @@ mod tests {
             "station_service",
             "uploader",
             "website",
+            "mqtt_output",
+            "mqtt_station",
         ] {
             assert!(
                 objects
@@ -1867,6 +1869,79 @@ where
             .map(SecretString::from),
         api_endpoint: row.get("api_endpoint"),
         refresh_interval_seconds: row.get("refresh_interval_seconds"),
+    }))
+}
+
+/// The `mqtt_output` row with its chosen stations.
+#[derive(Debug, Clone)]
+pub struct MqttOutputRow {
+    /// The page's switch.
+    pub enabled: bool,
+    /// Broker host.
+    pub host: String,
+    /// Broker port; `None` is the default for `tls`.
+    pub port: Option<i64>,
+    /// Whether to use TLS.
+    pub tls: bool,
+    /// Username.
+    pub username: Option<String>,
+    /// Password.
+    pub password: Option<SecretString>,
+    /// Seconds between sends; `None` is the default.
+    pub interval_seconds: Option<i64>,
+    /// Seconds of silence before a station is offline; `None` is the default.
+    pub stale_after_seconds: Option<i64>,
+    /// Send every station.
+    pub all_stations: bool,
+    /// The chosen stations when `all_stations` is false, by `station_key`.
+    pub stations: Vec<String>,
+    /// ModernWeather's topic prefix; `None` is the default.
+    pub topic_prefix: Option<String>,
+    /// Home Assistant's discovery prefix; `None` is the default.
+    pub discovery_prefix: Option<String>,
+}
+
+/// Read the MQTT output, or `None` if it was never set up.
+pub async fn mqtt_output(
+    conn: &mut sqlx::SqliteConnection,
+) -> Result<Option<MqttOutputRow>, ConfigDbError> {
+    let row = sqlx::query(
+        "SELECT enabled, host, port, tls, username, password, interval_seconds, \
+         stale_after_seconds, all_stations, topic_prefix, discovery_prefix \
+         FROM mqtt_output WHERE id = 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|source| ConfigDbError::Query {
+        what: "the MQTT output row",
+        source,
+    })?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stations: Vec<String> =
+        sqlx::query_scalar("SELECT station_key FROM mqtt_station ORDER BY station_key")
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|source| ConfigDbError::Query {
+                what: "the MQTT stations",
+                source,
+            })?;
+    Ok(Some(MqttOutputRow {
+        enabled: flag(&row, "enabled")?,
+        host: row.get("host"),
+        port: row.get("port"),
+        tls: flag(&row, "tls")?,
+        username: row.get("username"),
+        password: row
+            .get::<Option<String>, _>("password")
+            .map(SecretString::from),
+        interval_seconds: row.get("interval_seconds"),
+        stale_after_seconds: row.get("stale_after_seconds"),
+        all_stations: flag(&row, "all_stations")?,
+        stations,
+        topic_prefix: row.get("topic_prefix"),
+        discovery_prefix: row.get("discovery_prefix"),
     }))
 }
 

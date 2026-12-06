@@ -369,6 +369,35 @@ pub struct AerisWrite {
     pub stations: Vec<String>,
 }
 
+/// The MQTT output as the management API saves it.
+#[derive(Debug, Clone, Default)]
+pub struct MqttWrite {
+    /// The page's switch.
+    pub enabled: bool,
+    /// Broker host.
+    pub host: String,
+    /// Broker port.
+    pub port: Option<i64>,
+    /// Whether to use TLS.
+    pub tls: bool,
+    /// Username. `None` clears the password too.
+    pub username: Option<String>,
+    /// A new password, or `None` to keep the stored one (no endpoint returns it).
+    pub password: Option<String>,
+    /// Seconds between sends.
+    pub interval_seconds: Option<i64>,
+    /// Seconds of silence before a station is offline.
+    pub stale_after_seconds: Option<i64>,
+    /// Send every station.
+    pub all_stations: bool,
+    /// The chosen stations, by `station_key`.
+    pub stations: Vec<String>,
+    /// Topic prefix.
+    pub topic_prefix: Option<String>,
+    /// Discovery prefix.
+    pub discovery_prefix: Option<String>,
+}
+
 /// The `listener` row, as a write supplies it.
 ///
 /// `management_listen_addr` and `management_port` are here and the management API's
@@ -451,6 +480,10 @@ pub enum Change {
     /// and `PutAeris` cannot express -- stations paired with forecasts on a node that has no
     /// `aeris_account` row yet.
     PairForecasts(Vec<String>),
+    /// Create or replace the MQTT output.
+    PutMqtt(MqttWrite),
+    /// Remove the MQTT output.
+    DeleteMqtt,
     /// Update the listener row.
     PutListener(ListenerWrite),
 }
@@ -476,6 +509,8 @@ impl Change {
             Change::PutAeris(_) => "put_aeris",
             Change::DeleteAeris => "delete_aeris",
             Change::PairForecasts(_) => "pair_forecasts",
+            Change::PutMqtt(_) => "put_mqtt",
+            Change::DeleteMqtt => "delete_mqtt",
             Change::PutListener(_) => "put_listener",
         }
     }
@@ -631,6 +666,24 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<(), C
                 )
                 .await?;
             }
+            Ok(())
+        }
+        Change::PutMqtt(w) => put_mqtt(conn, w).await,
+        Change::DeleteMqtt => {
+            exec(
+                conn,
+                sqlx::query("DELETE FROM mqtt_station"),
+                "mqtt_station",
+                "removing the MQTT stations",
+            )
+            .await?;
+            exec(
+                conn,
+                sqlx::query("DELETE FROM mqtt_output WHERE id = 1"),
+                "mqtt_output",
+                "removing the MQTT output",
+            )
+            .await?;
             Ok(())
         }
         Change::PutListener(l) => put_listener(conn, l).await,
@@ -1039,6 +1092,93 @@ async fn put_service(
     Ok(())
 }
 
+async fn read_mqtt(conn: &mut SqliteConnection) -> Result<Option<MqttWrite>, ConfigAdminError> {
+    let Some(r) = sqlx::query(
+        "SELECT enabled, host, port, tls, username, password, interval_seconds, \
+         stale_after_seconds, all_stations, topic_prefix, discovery_prefix \
+         FROM mqtt_output WHERE id = 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| classify("mqtt_output", "reading the MQTT output", e))?
+    else {
+        return Ok(None);
+    };
+    let stations: Vec<String> =
+        sqlx::query_scalar("SELECT station_key FROM mqtt_station ORDER BY station_key")
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|e| classify("mqtt_station", "reading the MQTT stations", e))?;
+    Ok(Some(MqttWrite {
+        enabled: r.get::<i64, _>("enabled") != 0,
+        host: r.get("host"),
+        port: r.get("port"),
+        tls: r.get::<i64, _>("tls") != 0,
+        username: r.get("username"),
+        password: r.get("password"),
+        interval_seconds: r.get("interval_seconds"),
+        stale_after_seconds: r.get("stale_after_seconds"),
+        all_stations: r.get::<i64, _>("all_stations") != 0,
+        stations,
+        topic_prefix: r.get("topic_prefix"),
+        discovery_prefix: r.get("discovery_prefix"),
+    }))
+}
+
+async fn put_mqtt(conn: &mut SqliteConnection, w: &MqttWrite) -> Result<(), ConfigAdminError> {
+    let kept = read_mqtt(conn).await?.and_then(|stored| stored.password);
+    let password = if w.username.is_some() {
+        w.password.clone().or(kept)
+    } else {
+        None
+    };
+    exec(
+        conn,
+        sqlx::query(
+            "INSERT INTO mqtt_output (id, enabled, host, port, tls, username, password, \
+             interval_seconds, stale_after_seconds, all_stations, topic_prefix, discovery_prefix) \
+             VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (id) DO UPDATE SET enabled = excluded.enabled, host = excluded.host, \
+             port = excluded.port, tls = excluded.tls, username = excluded.username, \
+             password = excluded.password, interval_seconds = excluded.interval_seconds, \
+             stale_after_seconds = excluded.stale_after_seconds, \
+             all_stations = excluded.all_stations, topic_prefix = excluded.topic_prefix, \
+             discovery_prefix = excluded.discovery_prefix, updated_at = unixepoch()",
+        )
+        .bind(w.enabled)
+        .bind(&w.host)
+        .bind(w.port)
+        .bind(w.tls)
+        .bind(&w.username)
+        .bind(&password)
+        .bind(w.interval_seconds)
+        .bind(w.stale_after_seconds)
+        .bind(w.all_stations)
+        .bind(&w.topic_prefix)
+        .bind(&w.discovery_prefix),
+        "mqtt_output",
+        "saving the MQTT output",
+    )
+    .await?;
+    exec(
+        conn,
+        sqlx::query("DELETE FROM mqtt_station"),
+        "mqtt_station",
+        "replacing the MQTT stations",
+    )
+    .await?;
+    for key in &w.stations {
+        exec(
+            conn,
+            sqlx::query("INSERT INTO mqtt_station (station_key) VALUES (?)").bind(key),
+            "mqtt_station",
+            "choosing a station for MQTT",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn put_aeris(conn: &mut SqliteConnection, a: &AerisWrite) -> Result<(), ConfigAdminError> {
     let kept: Option<String> = sqlx::query("SELECT client_secret FROM aeris_account WHERE id = 1")
         .fetch_optional(&mut *conn)
@@ -1394,6 +1534,11 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
         management_tls_key_path: l.get("management_tls_key_path"),
     }));
 
+    // Last, so its stations already exist when a restore replays it.
+    if let Some(w) = read_mqtt(conn).await? {
+        out.push(Change::PutMqtt(w));
+    }
+
     Ok(out)
 }
 
@@ -1414,8 +1559,10 @@ pub async fn restore(
 ) -> Result<(), ConfigAdminError> {
     for (table, what) in [
         ("station_service", "clearing the service pairings"),
+        ("mqtt_station", "clearing the MQTT stations"),
         ("uploader", "clearing the upload services"),
         ("aeris_account", "clearing the forecast account"),
+        ("mqtt_output", "clearing the MQTT output"),
         ("website", "clearing the websites"),
         ("stations", "clearing the stations"),
         ("weather_database", "clearing the weather database"),
@@ -1600,5 +1747,102 @@ mod tests {
             stored_correction(&snapshot(&mut conn).await.expect("snapshot")),
             0
         );
+    }
+
+    async fn mqtt_memory() -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("an in-memory database");
+        crate::config_db::MIGRATOR
+            .run(&pool)
+            .await
+            .expect("migrates");
+        pool
+    }
+
+    fn mqtt_write(password: Option<&str>) -> MqttWrite {
+        MqttWrite {
+            enabled: true,
+            host: "homeassistant.local".into(),
+            port: None,
+            tls: false,
+            username: Some("modernweather".into()),
+            password: password.map(str::to_string),
+            interval_seconds: Some(30),
+            stale_after_seconds: None,
+            all_stations: true,
+            stations: Vec::new(),
+            topic_prefix: None,
+            discovery_prefix: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn mqtt_password_is_kept_when_not_retyped() {
+        let pool = mqtt_memory().await;
+        let mut conn = pool.acquire().await.expect("a connection");
+        apply(&mut conn, &Change::PutMqtt(mqtt_write(Some("s3cret"))))
+            .await
+            .expect("saves");
+        apply(&mut conn, &Change::PutMqtt(mqtt_write(None)))
+            .await
+            .expect("saves again");
+        let row = crate::config_db::mqtt_output(&mut conn)
+            .await
+            .expect("reads")
+            .expect("a row");
+        assert_eq!(
+            row.password
+                .map(|p| secrecy::ExposeSecret::expose_secret(&p).to_string()),
+            Some("s3cret".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn mqtt_clearing_the_username_clears_the_password() {
+        let pool = mqtt_memory().await;
+        let mut conn = pool.acquire().await.expect("a connection");
+        apply(&mut conn, &Change::PutMqtt(mqtt_write(Some("s3cret"))))
+            .await
+            .expect("saves");
+        let anonymous = MqttWrite {
+            username: None,
+            password: None,
+            ..mqtt_write(None)
+        };
+        apply(&mut conn, &Change::PutMqtt(anonymous))
+            .await
+            .expect("saves");
+        let row = crate::config_db::mqtt_output(&mut conn)
+            .await
+            .expect("reads")
+            .expect("a row");
+        assert!(row.password.is_none());
+    }
+
+    #[tokio::test]
+    async fn mqtt_survives_snapshot_and_restore() {
+        let pool = mqtt_memory().await;
+        let mut conn = pool.acquire().await.expect("a connection");
+        apply(&mut conn, &Change::PutMqtt(mqtt_write(Some("s3cret"))))
+            .await
+            .expect("saves");
+        let saved = snapshot(&mut conn).await.expect("snapshots");
+        apply(&mut conn, &Change::DeleteMqtt)
+            .await
+            .expect("deletes");
+        assert!(crate::config_db::mqtt_output(&mut conn)
+            .await
+            .expect("reads")
+            .is_none());
+        restore(&mut conn, &saved).await.expect("restores");
+        let row = crate::config_db::mqtt_output(&mut conn)
+            .await
+            .expect("reads")
+            .expect("back");
+        assert_eq!(row.host, "homeassistant.local");
+        assert!(row.password.is_some());
     }
 }
