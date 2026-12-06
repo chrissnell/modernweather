@@ -4,7 +4,7 @@
 //! # What changes by this being a component rather than a `join!` arm in `main`
 //!
 //! M2-4 bound one socket directly from `crates/modernweather/src/boot.rs` because
-//! `/metrics` had to be served before any component existed, and recorded two consequences
+//! the public site's 404 had to be served before any component existed, and recorded two consequences
 //! of that: `main` owned a fourth root resource, and **the listener's teardown ran
 //! concurrently with the supervisor's reverse-topological component stops rather than being
 //! ranked by them**, so §3.6's "a consumer must never observe a revoked capability" did not
@@ -84,8 +84,7 @@ pub trait ListenerConfig {
     /// The management API's socket and router, when this node serves one.
     ///
     /// A provided method returning `None`, which is not laziness: a node that has not been
-    /// given a management router still listens -- `/metrics` is on the one listener and every
-    /// node has a `listener` row -- so "no management API" has to be a configuration this
+    /// given a management router still listens -- every node has a `listener` row -- so "no management API" has to be a configuration this
     /// component plans, not a wiring error it refuses. `crates/modernweather/src/boot.rs`
     /// supplies one; `mw-http`'s own tests do not, which is the honest shape for a crate that
     /// may not name `mw-api-mgmt`.
@@ -135,10 +134,10 @@ pub enum ListenerPlanError {
 /// Plan the one listener.
 ///
 /// **Unconditional on the configuration.** There is no node that should not be listening:
-/// `/metrics` is on the one listener (§5.10) and the schema's `listener` row is seeded with
-/// defaults, so every node has an address. A node with no website and no station still
-/// serves `/metrics` and still answers `404 page not found` -- which is what
-/// `mw_pipeline::snapshot`'s note about a node with no frozen route table says it does.
+/// the schema's `listener` row is seeded with defaults, so every node has an address. A
+/// node with no website and no station still serves `/healthz` and still answers
+/// `404 page not found`, which is what `mw_pipeline::snapshot`'s note about a node with no
+/// frozen route table says it does.
 pub fn register<C: ListenerConfig>(
     cfg: &C,
     out: &mut Vec<ComponentSpec>,
@@ -219,7 +218,7 @@ pub fn register<C: ListenerConfig>(
             }),
         )
         // **Soft, and additive.** `plan()` does not require a provider for a soft need, so
-        // a node whose only route table is the listener's own `/metrics` plans and serves.
+        // a node whose only route table is the listener's own `/healthz` plans and serves.
         .requires([Need::soft(Capability::HttpRoutes)])
         .config_digest(digest),
     );
@@ -323,7 +322,7 @@ mod tests {
     }
 
     /// W2a Decision 19: the listener never waits for a route provider, so the need is soft
-    /// and `plan()` cannot refuse a node whose only table is `/metrics`.
+    /// and `plan()` cannot refuse a node whose only table is `/healthz`.
     #[test]
     fn the_route_subscription_is_soft() {
         let mut out = Vec::new();

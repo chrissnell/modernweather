@@ -20,19 +20,18 @@
 //! | [`sni`] | the certificate store and the miss chain (§6.4, **DEV-6**) |
 //! | [`component`] | `http:listener`, which owns all of the above for the supervisor |
 //!
-//! # `/metrics` is a route table like any other
+//! # `/metrics` is on the management socket, not the public one
 //!
-//! §5.10 puts it on **an additive route on the one listener**, and §1.4 says only this crate
-//! may bind -- so the route is here and the recorder is `mw-obs`'s. [`metrics_table`] is
-//! handed a closure that renders the current payload rather than a registry, which is also
-//! why `metrics-exporter-prometheus` is pinned `default-features = false` in
+//! The public listener answers `404` for `/metrics`, whatever the `Host`. [`metrics_router`]
+//! is a plain router the binary merges into the management router, outside its login
+//! guard. The recorder is still `mw-obs`'s, and the route is still handed a closure that
+//! renders the current payload rather than a registry. That is also why
+//! `metrics-exporter-prometheus` is pinned `default-features = false` in
 //! `[workspace.dependencies]`: with `http-listener` on, the exporter would bind a port of
-//! its own and be the seventh listener-owning site this design exists to remove.
+//! its own and be a listener-owning site outside this crate.
 //!
-//! The table's owner is `http:listener` itself. That is not a component borrowing another's
-//! identity: §5.10 makes `/metrics` the listener's own additive route, and naming an owner
-//! is what lets [`mount`]'s conflict check report it by name if a component ever claims the
-//! same path.
+//! The listener's one public table of its own is [`health_table`], `/healthz`, which the
+//! pod's health checks ask.
 //!
 //! # What the listener does **not** do
 //!
@@ -138,39 +137,51 @@ impl MetricsRoute {
     }
 }
 
-/// `/metrics` as a route table, owned by the listener (§5.10).
+/// `/metrics` as a router for the **management** socket.
 ///
-/// `Methods::READ` rather than `Methods::ANY`: the frozen surface accepts every method
-/// because W1 pinned that it does (Q-17), and `/metrics` is not on the frozen surface --
-/// it is additive, it has one client, and that client sends `GET`.
-pub fn metrics_table(metrics: MetricsRoute) -> RouteTable {
+/// Not a [`RouteTable`]: the public listener does not serve `/metrics`. The binary merges
+/// this into the management router *outside* its login guard, because a scraper cannot
+/// sign in and the management socket is a LAN surface (W5 §3.4).
+///
+/// `GET` only (axum also answers `HEAD` with it): the one client is a scraper.
+pub fn metrics_router(metrics: MetricsRoute) -> Router {
+    Router::new().route(
+        "/metrics",
+        get(move || {
+            let metrics = metrics.clone();
+            async move {
+                (
+                    [(header::CONTENT_TYPE, metrics.content_type)],
+                    (metrics.render)(),
+                )
+            }
+        }),
+    )
+}
+
+/// `/healthz` as a route table, owned by the listener: what the pod's health checks ask.
+///
+/// Answers `ok` from the listener itself, so it says the process is serving HTTP and
+/// nothing about stations or databases: a check that failed on a down database would
+/// restart a daemon that is correctly waiting for one. `Scope::Any`, so the kubelet's
+/// `Host: <pod-ip>` reaches it. Owned by `http:listener` for the reason `/metrics` was
+/// before it: naming an owner lets [`mount`]'s conflict check report a clash by name.
+pub fn health_table() -> RouteTable {
     RouteTable::new(
-        // `expect` rather than `?`: the id is a literal this function owns, so a failure
-        // would be a build-time typo and not a configuration error any caller can act on.
+        // `expect` rather than `?`: the id is a literal this function owns.
         ComponentId::new(ID).expect("`http:listener` is a legal component id"),
         RouteManifest::new(
             Scope::Any,
-            vec![RouteEntry::exact("/metrics", Methods::READ)],
+            vec![RouteEntry::exact("/healthz", Methods::READ)],
         ),
-        Router::new().route(
-            "/metrics",
-            get(move || {
-                let metrics = metrics.clone();
-                async move {
-                    (
-                        [(header::CONTENT_TYPE, metrics.content_type)],
-                        (metrics.render)(),
-                    )
-                }
-            }),
-        ),
+        Router::new().route("/healthz", get(|| async { "ok\n" })),
     )
 }
 
 /// An inbound station upload as a route table, owned by the station component that
 /// provides it.
 ///
-/// The counterpart of [`metrics_table`]: a provider in the `service` layer cannot name
+/// The counterpart of [`health_table`]: a provider in the `service` layer cannot name
 /// `axum` (`ci/layers.toml`), so what it hands over is a
 /// [`mw_component::UploadEndpoint`] — a closure — and this is where that becomes a route.
 /// `mw-station`'s Ambient driver is the one provider; `mw_component::routes` has why the
@@ -334,21 +345,15 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
-    /// `/metrics` is one entry in a route table now rather than the only route, and nothing
-    /// outside this crate had to change for it: the route is still handed a renderer.
+    /// `/metrics` is a plain router for the binary to merge into the management router,
+    /// and it still renders on demand through the closure it was handed.
     #[tokio::test]
-    async fn metrics_is_a_route_table() {
-        let table = metrics_table(MetricsRoute::new(
+    async fn metrics_router_serves_the_rendered_payload() {
+        let router = metrics_router(MetricsRoute::new(
             Arc::new(|| "mw_up 1\n".to_string()),
             "text/plain; version=0.0.4",
         ));
-        assert_eq!(table.owner().as_str(), "http:listener");
-        assert_eq!(table.scope(), Scope::Any);
-        assert_eq!(table.manifest().entries.len(), 1);
-
-        let (mount, _) = Mount::new(vec![table], HostTable::default()).expect("mounts");
-        let resp = mount
-            .router()
+        let resp = router
             .oneshot(
                 Request::builder()
                     .uri("/metrics")
@@ -368,6 +373,37 @@ mod tests {
             .await
             .expect("a readable body");
         assert_eq!(&body[..], b"mw_up 1\n");
+    }
+
+    /// `/healthz` is the listener's own table: `Scope::Any`, so any `Host` reaches it,
+    /// including the kubelet's `<pod-ip>:<port>`.
+    #[tokio::test]
+    async fn healthz_is_the_listeners_own_table_and_answers_ok() {
+        let table = health_table();
+        assert_eq!(table.owner().as_str(), "http:listener");
+        assert_eq!(table.scope(), Scope::Any);
+        assert_eq!(
+            table.manifest().entries,
+            vec![RouteEntry::exact("/healthz", Methods::READ)]
+        );
+
+        let (mount, _) = Mount::new(vec![table], HostTable::default()).expect("mounts");
+        let resp = mount
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .header(header::HOST, "10.42.0.17:8080")
+                    .body(Body::empty())
+                    .expect("a legal request"),
+            )
+            .await
+            .expect("infallible");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 64)
+            .await
+            .expect("a readable body");
+        assert_eq!(&body[..], b"ok\n");
     }
 
     /// The upload route, driven end to end: the query reaches the endpoint verbatim, each
