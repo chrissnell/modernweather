@@ -1037,7 +1037,10 @@ mod tests {
         let scratch = Scratch::new("per-station");
         let pool = open(&scratch.db()).await.expect("open");
         for m in MIGRATOR.iter().filter(|m| m.version < TARGET) {
-            sqlx::raw_sql(&m.sql).execute(&pool).await.expect("earlier migration");
+            sqlx::raw_sql(&m.sql)
+                .execute(&pool)
+                .await
+                .expect("earlier migration");
         }
         for sql in [
             "INSERT INTO stations (station_key, owning_node_id, name, type, identity_kind,
@@ -1061,7 +1064,10 @@ mod tests {
             .iter()
             .find(|m| m.version == TARGET)
             .expect("the migration exists");
-        sqlx::raw_sql(&target.sql).execute(&pool).await.expect("applies");
+        sqlx::raw_sql(&target.sql)
+            .execute(&pool)
+            .await
+            .expect("applies");
 
         let key: Option<String> = sqlx::query_scalar(
             "SELECT remote_station_key FROM station_service WHERE service = 'wunderground'",

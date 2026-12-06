@@ -239,10 +239,22 @@ pub fn plan_refusal_as_field_errors(rendered: &str) -> Vec<FieldError> {
             "Enter an IANA time-zone name, such as America/Denver.",
         )];
     }
-    if lower.contains("uploader") && lower.contains("arity") {
+    if lower.contains("a radio can send one station") {
         return vec![FieldError::new(
             "stations",
-            "This service uploads for one station. Add a second account to share another.",
+            "A radio can send one station. Use APRS-IS for more.",
+        )];
+    }
+    if lower.contains("call sign") && lower.contains("used by both") {
+        return vec![FieldError::new(
+            "stations",
+            "Two stations have the same call sign. Give each one its own SSID.",
+        )];
+    }
+    if lower.contains("remote_station_key") {
+        return vec![FieldError::new(
+            "stations",
+            "Enter the key this service gave you for each station.",
         )];
     }
     if lower.contains("duplicate") && lower.contains("id") {

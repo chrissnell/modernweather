@@ -3838,7 +3838,11 @@ mod tests {
         .expect("the pairing");
         assert_eq!(pairing.0, "roof");
         assert!(pairing.1.is_some(), "an upload pairing names its account");
-        assert_eq!(pairing.2.as_deref(), Some("N0CALL-1"), "the call sign is on the pairing");
+        assert_eq!(
+            pairing.2.as_deref(),
+            Some("N0CALL-1"),
+            "the call sign is on the pairing"
+        );
         pool.close().await;
     }
 

@@ -1668,19 +1668,31 @@ mod tests {
             .await
             .expect("station");
 
-        apply(&mut conn, &Change::PutService(wu(&[("backyard", Some("k1"))])))
-            .await
-            .expect("first save");
+        apply(
+            &mut conn,
+            &Change::PutService(wu(&[("backyard", Some("k1"))])),
+        )
+        .await
+        .expect("first save");
         apply(&mut conn, &Change::PutService(wu(&[("backyard", None)])))
             .await
             .expect("second save");
-        assert_eq!(stored_key(&mut conn, "backyard").await.as_deref(), Some("k1"));
+        assert_eq!(
+            stored_key(&mut conn, "backyard").await.as_deref(),
+            Some("k1")
+        );
 
         // An empty string is a blank form field, not a new key.
-        apply(&mut conn, &Change::PutService(wu(&[("backyard", Some(""))])))
-            .await
-            .expect("third save");
-        assert_eq!(stored_key(&mut conn, "backyard").await.as_deref(), Some("k1"));
+        apply(
+            &mut conn,
+            &Change::PutService(wu(&[("backyard", Some(""))])),
+        )
+        .await
+        .expect("third save");
+        assert_eq!(
+            stored_key(&mut conn, "backyard").await.as_deref(),
+            Some("k1")
+        );
     }
 
     /// The snapshot is the undo, so it carries each station's key as stored.
@@ -1704,13 +1716,19 @@ mod tests {
         .expect("two stations");
         let before = snapshot(&mut conn).await.expect("snapshot");
 
-        apply(&mut conn, &Change::PutService(wu(&[("backyard", Some("k9"))])))
-            .await
-            .expect("one station, new key");
+        apply(
+            &mut conn,
+            &Change::PutService(wu(&[("backyard", Some("k9"))])),
+        )
+        .await
+        .expect("one station, new key");
         for change in &before {
             apply(&mut conn, change).await.expect("replay");
         }
-        assert_eq!(stored_key(&mut conn, "backyard").await.as_deref(), Some("k1"));
+        assert_eq!(
+            stored_key(&mut conn, "backyard").await.as_deref(),
+            Some("k1")
+        );
         assert_eq!(stored_key(&mut conn, "garden").await.as_deref(), Some("k2"));
     }
 }

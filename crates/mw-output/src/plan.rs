@@ -223,6 +223,10 @@ pub fn register<C: OutputConfig + ?Sized>(
     if rows.is_empty() {
         return Ok(());
     }
+    // Over every row, disabled stations included (D7): otherwise re-enabling a station
+    // could turn a configuration that plans into one that refuses the whole node. Before
+    // the rollup check, so a conflict is refused whether or not a database is attached.
+    check_aprs_pairings(&rows)?;
     let Some(windows) = cfg.windowed_view() else {
         // A node with uploaders and no rollup is a node with no weather database, so there
         // is nothing to upload. Reported rather than refused: the `uploader` rows are
@@ -238,9 +242,6 @@ pub fn register<C: OutputConfig + ?Sized>(
         );
         return Ok(());
     };
-    // Over every row, disabled stations included (D7): otherwise re-enabling a station
-    // could turn a configuration that plans into one that refuses the whole node.
-    check_aprs_pairings(&rows)?;
     for row in rows {
         // The pairing has to name a station this node maintains windows for, or the
         // component would fail every occurrence. `OutputConfig::maintains_windows_for` has
@@ -1612,7 +1613,10 @@ mod tests {
         };
         let mut out = Vec::new();
         let err = register(&cfg, &mut out).expect_err("refused");
-        assert!(matches!(err, OutputPlanError::DuplicateCallsign { .. }), "{err}");
+        assert!(
+            matches!(err, OutputPlanError::DuplicateCallsign { .. }),
+            "{err}"
+        );
 
         // One pairing with its station disabled is still a skip and not a refusal.
         let cfg = Cfg {
@@ -1640,7 +1644,11 @@ mod tests {
         let ids: Vec<String> = specs.iter().map(|s| s.id.to_string()).collect();
         assert_eq!(
             ids,
-            vec!["wu:backyard:backyard", "pws:backyard:backyard", "aprs:backyard:backyard"]
+            vec![
+                "wu:backyard:backyard",
+                "pws:backyard:backyard",
+                "aprs:backyard:backyard"
+            ]
         );
         for spec in &specs {
             // `WindowedView` and nothing else -- `StationRegistry` is deliberately absent

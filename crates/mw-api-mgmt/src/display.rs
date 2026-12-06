@@ -728,8 +728,6 @@ mod tests {
                 enabled: true,
                 interval_seconds: None,
                 api_endpoint: None,
-                api_key: crate::view::Credential::NONE,
-                passcode: crate::view::Credential::NONE,
                 aprs_symbol_table: None,
                 aprs_symbol_code: None,
                 aprs_comment: None,
@@ -743,6 +741,7 @@ mod tests {
                 stations: vec![PairingView {
                     station_key: "backyard".into(),
                     remote_station_id: Some("KSTATION1".into()),
+                    remote_station_key: crate::view::Credential::NONE,
                 }],
             }],
             forecasts: None,

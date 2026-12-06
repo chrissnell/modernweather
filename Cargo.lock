@@ -1575,6 +1575,7 @@ dependencies = [
  "argon2",
  "axum",
  "chrono",
+ "mw-aprs",
  "mw-component",
  "mw-types",
  "rust-embed",

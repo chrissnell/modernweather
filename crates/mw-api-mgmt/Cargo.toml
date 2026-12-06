@@ -15,6 +15,8 @@ workspace = true
 # Workspace crates, by layer (ci/layers.toml).
 mw-component.workspace = true
 mw-types.workspace = true
+# `Callsign::parse`, so a call sign is checked on save with the planner's own rules.
+mw-aprs.workspace = true
 
 axum.workspace = true
 utoipa.workspace = true

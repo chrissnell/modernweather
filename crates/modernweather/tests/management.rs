@@ -815,6 +815,114 @@ async fn a_round_trip_keeps_the_aprs_callsign() {
     terminate(&mut child).await;
 }
 
+/// One account shares several stations, each with its own key or call sign. A key is never
+/// returned, and a save that leaves it blank keeps it.
+#[tokio::test]
+async fn one_account_shares_several_stations() {
+    let scratch = Scratch::new("per-station");
+    let config = scratch.path("config.db");
+    let notify = scratch.path("notify.sock");
+    let (http, grpc, mgmt) = free_ports().await;
+    configure(&config, http, grpc, mgmt).await;
+    let pool = mw_store::config_db::open_and_migrate(&config)
+        .await
+        .expect("the configuration opens");
+    sqlx::query(
+        "INSERT INTO stations (station_key, owning_node_id, name, type, enabled, \
+         identity_kind, latitude, longitude, timezone, transport_kind, transport_host, \
+         transport_port) \
+         VALUES ('garden', ?1, 'Garden', 'campbellscientific', 0, 'fixed', 39.6, \
+         -105.2, 'America/Denver', 'tcp_out', '127.0.0.1', 7002)",
+    )
+    .bind(vec![7u8; 16])
+    .execute(&pool)
+    .await
+    .expect("the second station is insertable");
+    pool.close().await;
+
+    let socket = notify_socket(&notify);
+    let mut child = spawn(&config, &notify);
+    wait_ready(&socket).await;
+
+    let wu = |keys: [Option<&str>; 2]| {
+        json!({
+            "name": "wu",
+            "enabled": true,
+            "stations": [
+                {"station_key": "backyard", "remote_station_id": "KWA1",
+                 "remote_station_key": keys[0]},
+                {"station_key": "garden", "remote_station_id": "KWA2",
+                 "remote_station_key": keys[1]},
+            ],
+        })
+    };
+    let path = "/api/v1/services/wunderground";
+    let (status, body) = request(
+        mgmt,
+        "PUT",
+        path,
+        Some(wu([Some("k1-secret"), Some("k2-secret")])),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, service) = request(mgmt, "GET", path, None).await;
+    let rendered = service.to_string();
+    assert!(
+        !rendered.contains("k1-secret") && !rendered.contains("k2-secret"),
+        "{rendered}"
+    );
+    for i in 0..2 {
+        assert_eq!(
+            service["stations"][i]["remote_station_key"]["is_set"], true,
+            "{service}"
+        );
+    }
+
+    // Saved again with the keys left blank: both are kept.
+    let (status, body) = request(mgmt, "PUT", path, Some(wu([None, None]))).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, service) = request(mgmt, "GET", path, None).await;
+    for i in 0..2 {
+        assert_eq!(
+            service["stations"][i]["remote_station_key"]["is_set"], true,
+            "{service}"
+        );
+    }
+
+    let aprs = |calls: [&str; 2]| {
+        json!({
+            "name": "aprs",
+            "enabled": true,
+            "aprs_transport": "aprs-is",
+            "stations": [
+                {"station_key": "backyard", "remote_station_id": calls[0]},
+                {"station_key": "garden", "remote_station_id": calls[1]},
+            ],
+        })
+    };
+    let path = "/api/v1/services/aprs";
+    let (status, body) = request(mgmt, "PUT", path, Some(aprs(["NW5W-12", "NW5W-13"]))).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, service) = request(mgmt, "GET", path, None).await;
+    assert_eq!(
+        service["stations"][0]["remote_station_id"], "NW5W-12",
+        "{service}"
+    );
+    assert_eq!(
+        service["stations"][1]["remote_station_id"], "NW5W-13",
+        "{service}"
+    );
+
+    let (status, body) = request(mgmt, "PUT", path, Some(aprs(["NW5W-12", "nw5w-12"]))).await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(
+        body["errors"][0]["field"], "stations[1].remote_station_id",
+        "{body}"
+    );
+
+    terminate(&mut child).await;
+}
+
 /// A service the operator switched off is still readable, and says it is off.
 ///
 /// The registrar reads only the enabled uploaders, because a disabled one is not a
@@ -830,12 +938,10 @@ async fn a_switched_off_service_is_still_readable() {
     let pool = mw_store::config_db::open_and_migrate(&config)
         .await
         .expect("the configuration opens");
-    sqlx::query(
-        "INSERT INTO uploader (kind, name, enabled) VALUES ('pwsweather', 'backyard', 0)",
-    )
-    .execute(&pool)
-    .await
-    .expect("the disabled uploader is insertable");
+    sqlx::query("INSERT INTO uploader (kind, name, enabled) VALUES ('pwsweather', 'backyard', 0)")
+        .execute(&pool)
+        .await
+        .expect("the disabled uploader is insertable");
     sqlx::query(
         "INSERT INTO station_service (station_key, service, uploader_id, remote_station_id, \
          remote_station_key) \
@@ -854,7 +960,7 @@ async fn a_switched_off_service_is_still_readable() {
     let (status, service) = request(mgmt, "GET", "/api/v1/services/pwsweather", None).await;
     assert_eq!(status, 200, "{service}");
     assert_eq!(service["enabled"], false);
-    assert_eq!(service["api_key"]["is_set"], true);
+    assert_eq!(service["stations"][0]["remote_station_key"]["is_set"], true);
 
     terminate(&mut child).await;
 }
@@ -1176,7 +1282,7 @@ async fn no_response_carries_a_credential() {
 
     // And it says *whether* one is stored, which is the thing the form needs.
     let (_, service) = request(mgmt, "GET", "/api/v1/services/wunderground", None).await;
-    assert_eq!(service["api_key"]["is_set"], true);
+    assert_eq!(service["stations"][0]["remote_station_key"]["is_set"], true);
     let (_, station) = request(mgmt, "GET", "/api/v1/stations/polled", None).await;
     assert_eq!(station["transport"]["credential"]["is_set"], true);
 

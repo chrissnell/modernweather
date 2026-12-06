@@ -215,8 +215,7 @@ pub fn of(cfg: &Config, generation: u64) -> ConfigView {
 ///
 /// Built from `cfg.declared_uploaders`, which is **one row per pairing** -- so the rows are
 /// folded back by service here. The fold is by `kind` rather than by `name`, because `kind`
-/// is the path segment and a second row for the same kind is W7 **D-38**'s arity, which
-/// `plan()` refuses by name.
+/// is the path segment.
 fn services(cfg: &Config) -> Vec<ServiceView> {
     let mut by_kind: BTreeMap<String, ServiceView> = BTreeMap::new();
     for row in &cfg.services {
@@ -228,8 +227,6 @@ fn services(cfg: &Config) -> Vec<ServiceView> {
             enabled: row.enabled,
             interval_seconds: row.interval_seconds,
             api_endpoint: row.api_endpoint.clone(),
-            api_key: Credential::of(row.remote_station_key.as_ref()),
-            passcode: Credential { is_set: false },
             aprs_symbol_table: row.aprs_symbol_table.clone(),
             aprs_symbol_code: row.aprs_symbol_code.clone(),
             aprs_comment: row.aprs_comment.clone(),
@@ -246,6 +243,7 @@ fn services(cfg: &Config) -> Vec<ServiceView> {
             entry.stations.push(PairingView {
                 station_key: station.clone(),
                 remote_station_id: row.remote_station_id.clone(),
+                remote_station_key: Credential::of(row.remote_station_key.as_ref()),
             });
         }
     }
@@ -358,7 +356,7 @@ pub async fn into_store_change(
         ApiChange::PutForecasts { forecasts } => mw_store::Change::PutAeris(mw_store::AerisWrite {
             enabled: forecasts.enabled,
             client_id: blank_to_none(&forecasts.client_id),
-            // `.filter`, like `api_key`, `aprs_passcode` and `protocol_secret`: for a
+            // `.filter`, like `remote_station_key` and `protocol_secret`: for a
             // credential `None` means "keep" and `Some("")` would mean "store an empty
             // secret", and `config_admin`'s `.or(kept)` reads the latter as a write. An
             // API client sending `"client_secret": ""` destroyed a working account.
@@ -621,7 +619,7 @@ fn service_write(service: &str, s: &ServiceInput) -> mw_store::ServiceWrite {
             .map(|p| mw_store::Pairing {
                 station_key: p.station_key.clone(),
                 remote_station_id: blank_to_none(&p.remote_station_id),
-                remote_station_key: s.api_key.clone().filter(|v| !v.is_empty()),
+                remote_station_key: p.remote_station_key.clone().filter(|v| !v.is_empty()),
             })
             .collect(),
     }

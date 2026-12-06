@@ -1054,9 +1054,15 @@ export interface components {
      */
     PairingInput: {
       /**
-       * That station's identifier at the far end.
+       * That station's identifier at the far end: the Station ID (Weather Underground, PWS
+       * Weather) or the call sign with SSID (APRS).
        */
       remote_station_id?: (string | null);
+      /**
+       * This station's Weather Underground or PWS Weather key. Omit to keep the stored one.
+       * Never returned.
+       */
+      remote_station_key?: (string | null);
       /**
        * Which station.
        */
@@ -1068,9 +1074,13 @@ export interface components {
     PairingView: {
       /**
        * That station's identifier at the far end -- a Weather Underground or PWS Weather
-       * station id. A property of the pairing, not of the account.
+       * station id, or an APRS call sign. A property of the pairing, not of the account.
        */
       remote_station_id?: (string | null);
+      /**
+       * Whether this station's Weather Underground or PWS Weather key is stored.
+       */
+      remote_station_key: components["schemas"]["Credential"];
       /**
        * Which station.
        */
@@ -1328,10 +1338,6 @@ export interface components {
        */
       api_endpoint?: (string | null);
       /**
-       * A new API key. Omit to keep the stored one.
-       */
-      api_key?: (string | null);
-      /**
        * The APRS status comment.
        */
       aprs_comment?: (string | null);
@@ -1384,10 +1390,6 @@ export interface components {
        */
       name: string;
       /**
-       * A new APRS passcode. Omit to keep the stored one.
-       */
-      passcode?: (string | null);
-      /**
        * Which stations this service is on for. Replaces the whole set.
        */
       stations?: components["schemas"]["PairingInput"][];
@@ -1404,10 +1406,6 @@ export interface components {
        * An endpoint override. `None` is the vendor's.
        */
       api_endpoint?: (string | null);
-      /**
-       * Whether an API key is stored.
-       */
-      api_key: components["schemas"]["Credential"];
       /**
        * The APRS status comment.
        */
@@ -1464,11 +1462,6 @@ export interface components {
        * The account's name, which is also the stable suffix of its component ids.
        */
       name: string;
-      /**
-       * Whether an APRS passcode is stored. The **callsign** is on the station, because it is
-       * public identity printed on every packet.
-       */
-      passcode: components["schemas"]["Credential"];
       /**
        * `wunderground`, `pwsweather` or `aprs` -- the path segment.
        */

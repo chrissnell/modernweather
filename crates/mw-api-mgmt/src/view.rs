@@ -277,9 +277,11 @@ pub struct PairingView {
     /// Which station.
     pub station_key: String,
     /// That station's identifier at the far end -- a Weather Underground or PWS Weather
-    /// station id. A property of the pairing, not of the account.
+    /// station id, or an APRS call sign. A property of the pairing, not of the account.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_station_id: Option<String>,
+    /// Whether this station's Weather Underground or PWS Weather key is stored.
+    pub remote_station_key: Credential,
 }
 
 /// One upload service — a page under "Share my data".
@@ -303,11 +305,6 @@ pub struct ServiceView {
     /// An endpoint override. `None` is the vendor's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_endpoint: Option<String>,
-    /// Whether an API key is stored.
-    pub api_key: Credential,
-    /// Whether an APRS passcode is stored. The **callsign** is on the station, because it is
-    /// public identity printed on every packet.
-    pub passcode: Credential,
     /// The APRS symbol table character.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aprs_symbol_table: Option<String>,

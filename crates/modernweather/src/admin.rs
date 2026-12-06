@@ -848,3 +848,46 @@ impl SqliteConfigAdmin {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::plan_fields;
+    use mw_output::OutputPlanError;
+
+    /// Each per-station sharing refusal lands on the stations table with a plain message,
+    /// fed the planner's real text so the two cannot drift apart.
+    #[test]
+    fn per_station_sharing_refusals_land_on_the_stations_field() {
+        for (e, message) in [
+            (
+                OutputPlanError::KissOneStation {
+                    name: "aprs".into(),
+                    first: "backyard".into(),
+                    second: "garden".into(),
+                },
+                "A radio can send one station. Use APRS-IS for more.",
+            ),
+            (
+                OutputPlanError::DuplicateCallsign {
+                    callsign: "NW5W-12".into(),
+                    first: "backyard".into(),
+                    second: "garden".into(),
+                },
+                "Two stations have the same call sign. Give each one its own SSID.",
+            ),
+            (
+                OutputPlanError::MissingCredential {
+                    name: "wu".into(),
+                    station: "backyard".into(),
+                    column: "remote_station_key",
+                },
+                "Enter the key this service gave you for each station.",
+            ),
+        ] {
+            let fields = plan_fields(&e.to_string());
+            assert_eq!(fields.len(), 1, "{e}");
+            assert_eq!(fields[0].field, "stations", "{e}");
+            assert_eq!(fields[0].message, message, "{e}");
+        }
+    }
+}
