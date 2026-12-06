@@ -1,0 +1,53 @@
+# Only the database, for a Raspberry Pi (or any machine) where ModernWeather itself is
+# installed from the .deb. Run it from the directory you keep it in:
+#
+#   docker compose -f compose.database.yaml up -d
+#
+# The admin password is written to ./secrets/pg_admin beside this file. The full guide is
+# https://github.com/chrissnell/modernweather/blob/main/docs/install-raspberry-pi.md
+name: modernweather-db
+
+x-image: &modernweather-image ${MODERNWEATHER_IMAGE:-ghcr.io/chrissnell/modernweather:latest}
+
+services:
+  # Writes the admin password to ./secrets/pg_admin, once.
+  secret:
+    image: *modernweather-image
+    user: "0:0"
+    command: [db, _make-secret, --file, /secrets/pg_admin, --owner, "1000:65532"]
+    volumes:
+      - ./secrets:/secrets
+    restart: "no"
+
+  db:
+    image: timescale/timescaledb-ha:pg17
+    depends_on:
+      secret:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_PASSWORD_FILE: /secrets/pg_admin
+      # Read ONLY when the database is first created. To give it more memory later, raise
+      # mem_limit, then run:
+      #   docker compose -f compose.database.yaml exec db timescaledb-tune --yes --quiet \
+      #     --memory=2GB --conf-path=/home/postgres/pgdata/data/postgresql.conf
+      #   docker compose -f compose.database.yaml restart db
+      TS_TUNE_MEMORY: 1GB
+      TS_TUNE_NUM_CPUS: "2"
+    mem_limit: 1g
+    volumes:
+      - ./secrets:/secrets:ro
+      - db:/home/postgres/pgdata
+    ports:
+      # This machine only. With ModernWeather on a DIFFERENT machine (two Pis), change this
+      # line to "5432:5432" and run `docker compose -f compose.database.yaml up -d` again.
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+    restart: unless-stopped
+
+volumes:
+  db:
