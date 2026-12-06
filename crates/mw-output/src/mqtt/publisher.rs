@@ -246,6 +246,13 @@ impl Publisher {
     /// One tick. `force` re-sends every discovery message and `online`, which is what a new
     /// connection and a Home Assistant restart need.
     async fn tick(&self, client: &AsyncClient, session: &mut Session, force: bool) {
+        if !session.connected {
+            // Leave the boards alone: the gust keeps building until it can be sent, and the
+            // day rolls over on the first tick that is sent.
+            let waiting = self.sendable();
+            m::mqtt_dropped(self.id(), u64::try_from(waiting).unwrap_or(u64::MAX));
+            return;
+        }
         let now = Utc::now();
         let t = self.settings().topics.clone();
         let mut out: Vec<Prepared<'_>> = Vec::new();
@@ -261,10 +268,6 @@ impl Publisher {
             };
             let day_rain = self.day_rain(&station.key);
             out.push((station, fields, snap, snow, day_rain));
-        }
-        if !session.connected {
-            m::mqtt_dropped(self.id(), u64::try_from(out.len()).unwrap_or(u64::MAX));
-            return;
         }
         for (station, fields, ..) in &out {
             let names: Vec<&'static str> = fields.iter().map(|f| f.name).collect();
@@ -304,6 +307,20 @@ impl Publisher {
             }
         }
         self.parts.shared.status_mut().sent(now);
+    }
+
+    /// How many stations a tick would send.
+    fn sendable(&self) -> usize {
+        let boards = self.parts.shared.boards();
+        self.parts
+            .stations
+            .iter()
+            .filter(|s| {
+                boards
+                    .get(&s.key)
+                    .is_some_and(|b| !fields::advertised(b.seen()).is_empty())
+            })
+            .count()
     }
 
     fn snapshot(&self, now: DateTime<Utc>) -> Vec<(&MqttStation, Snapshot)> {
@@ -471,6 +488,55 @@ impl Serve for Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mqtt::settings::RawSettings;
+    use mw_types::Reading;
+
+    #[tokio::test]
+    async fn the_gust_waits_for_the_connection() {
+        let key = StationKey::new("backyard");
+        let shared = Shared::new();
+        let now = Utc::now();
+        let gusty = Arc::new(Reading {
+            time: now,
+            wind_speed: Some(18.0),
+            ..Reading::default()
+        });
+        shared.fold(&key, &gusty, now, None);
+        let calm = Arc::new(Reading {
+            time: now,
+            wind_speed: Some(4.0),
+            ..Reading::default()
+        });
+        shared.fold(&key, &calm, now, None);
+        let settings = MqttSettings::from_raw(RawSettings {
+            host: "broker".into(),
+            ..RawSettings::default()
+        });
+        let publisher = Publisher::new(PublisherParts {
+            id: ComponentId::new("mqtt:publish").expect("valid"),
+            settings: settings.clone(),
+            stations: vec![MqttStation {
+                key: key.clone(),
+                id: 3,
+                name: "Backyard".into(),
+                model: "davis".into(),
+                zone: None,
+                page: None,
+            }],
+            shared: Arc::clone(&shared),
+            windows: None,
+            version: "test",
+        });
+        let (client, _events) = AsyncClient::new(client::options(&settings, "publisher", true), 8);
+        let mut session = Session::default();
+        publisher.tick(&client, &mut session, false).await;
+        let tick = shared
+            .boards()
+            .get_mut(&key)
+            .expect("a board")
+            .take_tick(now, None);
+        assert_eq!(tick.gust, Some(18.0), "the gust from while disconnected");
+    }
 
     #[test]
     fn discovery_is_resent_when_forced_new_or_changed() {
