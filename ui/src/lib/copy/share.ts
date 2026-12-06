@@ -2,7 +2,7 @@ import { field, type FieldCopy } from './types';
 
 /**
  * The destinations, named by what they are to the operator. "APRS / CWOP" keeps its own
- * words: a person configuring it has a callsign and a passcode.
+ * words: a person configuring it has a call sign.
  */
 export interface DestinationCopy {
   /** The `service` value the API uses. */
@@ -69,10 +69,13 @@ export const share = {
     perStationSection: 'Stations',
     lastError: 'Last error',
     addStation: 'Add a station',
-    passwordStored: 'A password is stored. Leave empty to keep it.',
+    keyStored: 'Stored. Leave empty to keep it.',
     noStations: 'No stations yet.',
     stationColumn: 'Station',
     stationIdFor: (station: string) => `Station ID for ${station}`,
+    stationKeyColumn: 'Station key',
+    stationKeyHint: 'The key this service gave you for this station.',
+    stationKeyFor: (station: string) => `Station key for ${station}`,
     intervalWarning: (seconds: number) =>
       `This service asks for no more than one upload every ${seconds} seconds. It may refuse this.`,
     rejectedNote:
@@ -81,13 +84,12 @@ export const share = {
   aprs: {
     beaconSection: 'Beacon',
     transportSection: 'Send over',
-    passcodeStored: 'A passcode is stored. Leave empty to keep it.',
     intervalWarning: 'APRS asks for no more than one beacon every 300 seconds.',
-    noCallsigns: 'No station has a callsign yet. Set one on the station’s settings page.',
-    stationsLink: 'Stations',
     choosePort: 'Choose a port',
-    beaconIt: 'Beacon',
-    beaconFor: (station: string) => `Beacon ${station}`,
+    callsignHint:
+      'Your call sign with an SSID, e.g. NW5W-13. The passcode is worked out for you.',
+    callsignFor: (station: string) => `Call sign for ${station}`,
+    blankNotSent: 'Leave a station empty to not send it.',
     transports: [
       { value: 'aprs-is', label: 'APRS-IS', hint: 'Over the internet.' },
       { value: 'kiss-serial', label: 'TNC by cable', hint: 'A radio TNC on a serial port.' },
@@ -115,10 +117,6 @@ export const share = {
       label: 'Station ID',
       hint: 'The ID the weather service issued for each station. Leave empty to not send it.'
     }),
-    apiKey: field({
-      label: 'Password',
-      hint: 'The upload password or API key the weather service issued.'
-    }),
     apiEndpoint: field({
       label: 'Upload address',
       hint: 'Leave empty unless the service gave you a different address.'
@@ -132,13 +130,8 @@ export const share = {
       hint: 'Seconds between beacons. APRS asks for 300 or more.'
     }),
     callsign: field({
-      label: 'Callsign',
-      hint: 'Your amateur-radio or CWOP callsign, as issued.'
-    }),
-    passcode: field({
-      label: 'Passcode',
-      hint: 'The numeric APRS-IS passcode for your callsign.',
-      more: "If you don't have one, your station can still receive but not transmit."
+      label: 'Call sign',
+      hint: 'Your amateur-radio or CWOP call sign, as issued.'
     }),
     symbolTable: field({
       label: 'Symbol table',

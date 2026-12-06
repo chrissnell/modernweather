@@ -66,6 +66,24 @@ containerPorts:
   management: 8081
   grpc: 50051
 
+# -- Metrics ---------------------------------------------------------------------------
+
+# `/metrics` is served on the MANAGEMENT port only, with no login (Prometheus can't sign
+# in). The public site answers 404 for it.
+#
+# With `podAnnotations: true` the pod carries the usual `prometheus.io/*` annotations, so a
+# Prometheus that discovers pods by annotation starts collecting on its own. It reaches the
+# pod directly; no Service or Ingress is involved.
+#
+# The management port must listen beyond loopback for that to work: `setupListen` before
+# the instance is claimed, and `listener.management_listen_addr = 0.0.0.0` (management UI,
+# System -> Advanced) after.
+metrics:
+  podAnnotations: true
+  # `https` when the management API has its own certificate
+  # (`listener.management_tls_cert_path`).
+  scheme: http
+
 service:
   # ClusterIP, or LoadBalancer for a MetalLB address of its own.
   type: ClusterIP
@@ -172,23 +190,27 @@ resources:
     cpu: "2"
     memory: 1Gi
 
-# `/metrics` on the HTTP listener, which is served whether or not a weather database is
-# configured -- so these answer on a fresh install, before anything has been set up.
+# `/healthz` on the public port: it answers `ok` from the moment the daemon serves HTTP,
+# whether or not anything has been set up. It checks nothing else, because a down
+# database is something to wait for, not a reason to restart. Not `/metrics`, which only
+# the management port serves, and that port listens only on loopback until the instance
+# is claimed. Not a bare TCP check either: the kernel accepts connections on the
+# daemon's behalf, so a stuck daemon would still pass.
 startupProbe:
   httpGet:
-    path: /metrics
+    path: /healthz
     port: http
   periodSeconds: 5
   failureThreshold: 24
 readinessProbe:
   httpGet:
-    path: /metrics
+    path: /healthz
     port: http
   periodSeconds: 10
   failureThreshold: 3
 livenessProbe:
   httpGet:
-    path: /metrics
+    path: /healthz
     port: http
   periodSeconds: 20
   failureThreshold: 3

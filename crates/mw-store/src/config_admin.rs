@@ -140,8 +140,6 @@ pub struct StationWrite {
     pub altitude_m: Option<f64>,
     /// `timezone`.
     pub timezone: Option<String>,
-    /// `aprs_callsign` -- public identity, so on the station and not beside the passcode.
-    pub aprs_callsign: Option<String>,
     /// `wind_dir_correction_degrees`.
     pub wind_dir_correction_degrees: i64,
     /// `snow_base_distance_mm`.
@@ -309,12 +307,6 @@ pub struct ServiceWrite {
     pub interval_seconds: Option<i64>,
     /// `uploader.api_endpoint`.
     pub api_endpoint: Option<String>,
-    /// `uploader.api_key`, with [`StationWrite::ingest_secret_hash`]'s leave-it-alone
-    /// semantics: no endpoint returns a credential, so a form that was not retyped must not
-    /// erase one.
-    pub api_key: Option<String>,
-    /// `uploader.aprs_passcode`, same semantics.
-    pub aprs_passcode: Option<String>,
     /// `uploader.aprs_symbol_table`.
     pub aprs_symbol_table: Option<String>,
     /// `uploader.aprs_symbol_code`.
@@ -344,12 +336,29 @@ pub struct ServiceWrite {
 }
 
 /// One `station_service` row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Pairing {
     /// `station_key`.
     pub station_key: String,
-    /// `remote_station_id` -- this station's id at the far end.
+    /// `remote_station_id` -- the Station ID (WU/PWS) or call sign (APRS) at the far end.
     pub remote_station_id: Option<String>,
+    /// `remote_station_key` -- this station's WU/PWS key, with
+    /// [`StationWrite::ingest_secret_hash`]'s leave-it-alone semantics: no endpoint returns
+    /// it, so `None` or an empty string keeps the stored one.
+    pub remote_station_key: Option<String>,
+}
+
+impl std::fmt::Debug for Pairing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pairing")
+            .field("station_key", &self.station_key)
+            .field("remote_station_id", &self.remote_station_id)
+            .field(
+                "remote_station_key",
+                &self.remote_station_key.as_ref().map(|_| "<set>"),
+            )
+            .finish()
+    }
 }
 
 /// The `aeris_account` row and its pairings, as a write supplies it.
@@ -764,7 +773,7 @@ async fn put_station(
             sqlx::query(
                 "UPDATE stations SET name = ?, type = ?, enabled = ?, identity_kind = ?, \
                  presented_key = ?, ingest_secret_hash = ?, latitude = ?, longitude = ?, \
-                 altitude_m = ?, timezone = ?, aprs_callsign = ?, \
+                 altitude_m = ?, timezone = ?, \
                  wind_dir_correction_degrees = ?, snow_base_distance_mm = ?, \
                  snow_season_adjustment_mm = ?, snow_season_adjustment_set_at = ?, \
                  transport_kind = ?, transport_dev = ?, transport_baud = ?, \
@@ -786,7 +795,6 @@ async fn put_station(
             .bind(s.longitude)
             .bind(s.altitude_m)
             .bind(&s.timezone)
-            .bind(&s.aprs_callsign)
             .bind(s.wind_dir_correction_degrees)
             .bind(s.snow_base_distance_mm)
             .bind(adjustment.0)
@@ -835,7 +843,7 @@ async fn put_station(
             // surrogate id reaches the frozen contract.
             "INSERT INTO stations (id, station_key, owning_node_id, name, type, enabled, \
              identity_kind, presented_key, ingest_secret_hash, latitude, longitude, \
-             altitude_m, timezone, aprs_callsign, wind_dir_correction_degrees, \
+             altitude_m, timezone, wind_dir_correction_degrees, \
              snow_base_distance_mm, snow_season_adjustment_mm, \
              snow_season_adjustment_set_at, transport_kind, transport_dev, transport_baud, \
              transport_host, transport_port, transport_url, transport_method, \
@@ -843,7 +851,7 @@ async fn put_station(
              transport_topic, transport_tls_ca_path, transport_tls_cert_path, \
              transport_tls_key_path, wll_sensor_mapping, wll_poll_interval_seconds) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(s.id)
         .bind(&s.station_key)
@@ -858,7 +866,6 @@ async fn put_station(
         .bind(s.longitude)
         .bind(s.altitude_m)
         .bind(&s.timezone)
-        .bind(&s.aprs_callsign)
         .bind(s.wind_dir_correction_degrees)
         .bind(s.snow_base_distance_mm)
         .bind(adjustment.0)
@@ -977,29 +984,20 @@ async fn put_service(
     conn: &mut SqliteConnection,
     s: &ServiceWrite,
 ) -> Result<(), ConfigAdminError> {
-    let existing: Option<(i64, Option<String>, Option<String>)> =
-        sqlx::query("SELECT id, api_key, aprs_passcode FROM uploader WHERE kind = ?")
-            .bind(&s.kind)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(|e| classify("uploader", "reading the service being edited", e))?
-            .map(|r| (r.get("id"), r.get("api_key"), r.get("aprs_passcode")));
+    let existing: Option<i64> = sqlx::query("SELECT id FROM uploader WHERE kind = ?")
+        .bind(&s.kind)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| classify("uploader", "reading the service being edited", e))?
+        .map(|r| r.get("id"));
 
-    let (kept_key, kept_passcode) = existing
-        .as_ref()
-        .map(|(_, k, p)| (k.clone(), p.clone()))
-        .unwrap_or((None, None));
-    let api_key = s.api_key.clone().or(kept_key);
-    let passcode = s.aprs_passcode.clone().or(kept_passcode);
-
-    let id = match existing.as_ref().map(|(id, _, _)| *id) {
+    let id = match existing {
         Some(id) => {
             exec(
                 conn,
                 sqlx::query(
                     "UPDATE uploader SET name = ?, enabled = ?, interval_seconds = ?, \
-                     api_endpoint = ?, api_key = ?, aprs_passcode = ?, \
-                     aprs_symbol_table = ?, aprs_symbol_code = ?, aprs_comment = ?, \
+                     api_endpoint = ?, aprs_symbol_table = ?, aprs_symbol_code = ?, aprs_comment = ?, \
                      aprs_server = ?, aprs_transport = ?, aprs_kiss_serial_device = ?, \
                      aprs_kiss_serial_baud = ?, aprs_kiss_tcp_address = ?, \
                      aprs_kiss_path = ?, aprs_kiss_destination = ?, \
@@ -1009,8 +1007,6 @@ async fn put_service(
                 .bind(s.enabled)
                 .bind(s.interval_seconds)
                 .bind(&s.api_endpoint)
-                .bind(&api_key)
-                .bind(&passcode)
                 .bind(&s.aprs_symbol_table)
                 .bind(&s.aprs_symbol_code)
                 .bind(&s.aprs_comment)
@@ -1031,11 +1027,11 @@ async fn put_service(
         None => {
             let row = sqlx::query(
                 "INSERT INTO uploader (id, kind, name, enabled, interval_seconds, \
-                 api_endpoint, api_key, aprs_passcode, aprs_symbol_table, \
+                 api_endpoint, aprs_symbol_table, \
                  aprs_symbol_code, aprs_comment, aprs_server, aprs_transport, \
                  aprs_kiss_serial_device, aprs_kiss_serial_baud, aprs_kiss_tcp_address, \
                  aprs_kiss_path, aprs_kiss_destination) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                  RETURNING id",
             )
             .bind(s.id)
@@ -1044,8 +1040,6 @@ async fn put_service(
             .bind(s.enabled)
             .bind(s.interval_seconds)
             .bind(&s.api_endpoint)
-            .bind(&api_key)
-            .bind(&passcode)
             .bind(&s.aprs_symbol_table)
             .bind(&s.aprs_symbol_code)
             .bind(&s.aprs_comment)
@@ -1063,6 +1057,19 @@ async fn put_service(
         }
     };
 
+    // Read before the delete below, which is what makes "blank keeps the stored key" work.
+    let kept: std::collections::HashMap<String, String> = sqlx::query(
+        "SELECT station_key, remote_station_key FROM station_service \
+         WHERE service = ? AND remote_station_key IS NOT NULL",
+    )
+    .bind(&s.kind)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| classify("station_service", "reading the stored station keys", e))?
+    .into_iter()
+    .map(|r| (r.get("station_key"), r.get("remote_station_key")))
+    .collect();
+
     // The pairing set is replaced rather than merged, for the reason
     // `ServiceWrite::pairings` gives: a delete-then-insert inside the transaction is one
     // state change from the supervisor's point of view, because it never sees the middle.
@@ -1078,12 +1085,18 @@ async fn put_service(
             conn,
             sqlx::query(
                 "INSERT INTO station_service (station_key, service, uploader_id, \
-                 remote_station_id) VALUES (?, ?, ?, ?)",
+                 remote_station_id, remote_station_key) VALUES (?, ?, ?, ?, ?)",
             )
             .bind(&p.station_key)
             .bind(&s.kind)
             .bind(id)
-            .bind(&p.remote_station_id),
+            .bind(&p.remote_station_id)
+            .bind(
+                p.remote_station_key
+                    .clone()
+                    .filter(|k| !k.is_empty())
+                    .or_else(|| kept.get(&p.station_key).cloned()),
+            ),
             "station_service",
             "pairing a station with a service",
         )
@@ -1310,7 +1323,7 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
     let rows = sqlx::query(
         "SELECT id, station_key, owning_node_id, name, type, enabled, identity_kind, \
                 presented_key, ingest_secret_hash, latitude, longitude, altitude_m, \
-                timezone, aprs_callsign, wind_dir_correction_degrees, \
+                timezone, wind_dir_correction_degrees, \
                 snow_base_distance_mm, snow_season_adjustment_mm, \
                 snow_season_adjustment_set_at, transport_kind, transport_dev, \
                 transport_baud, \
@@ -1338,7 +1351,6 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
             longitude: r.get("longitude"),
             altitude_m: r.get("altitude_m"),
             timezone: r.get("timezone"),
-            aprs_callsign: r.get("aprs_callsign"),
             wind_dir_correction_degrees: r.get("wind_dir_correction_degrees"),
             snow_base_distance_mm: r.get("snow_base_distance_mm"),
             // A row read back for a backup carries the stored pair verbatim, so that
@@ -1414,8 +1426,8 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
     // `uploader` before `station_service`, which `PutService` carries: the pairing's
     // composite foreign key names both the id and the kind.
     let rows = sqlx::query(
-        "SELECT id, kind, name, enabled, interval_seconds, api_endpoint, api_key, \
-                aprs_passcode, aprs_symbol_table, aprs_symbol_code, aprs_comment, \
+        "SELECT id, kind, name, enabled, interval_seconds, api_endpoint, \
+                aprs_symbol_table, aprs_symbol_code, aprs_comment, \
                 aprs_server, aprs_transport, aprs_kiss_serial_device, \
                 aprs_kiss_serial_baud, aprs_kiss_tcp_address, aprs_kiss_path, \
                 aprs_kiss_destination \
@@ -1432,7 +1444,7 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
         // union of the pairings, and a snapshot-and-replay would collapse them.
         let id: i64 = r.get("id");
         let pairings = sqlx::query(
-            "SELECT station_key, remote_station_id FROM station_service \
+            "SELECT station_key, remote_station_id, remote_station_key FROM station_service \
              WHERE service = ? AND uploader_id = ? ORDER BY station_key",
         )
         .bind(&kind)
@@ -1447,8 +1459,6 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
             enabled: r.get("enabled"),
             interval_seconds: r.get("interval_seconds"),
             api_endpoint: r.get("api_endpoint"),
-            api_key: r.get("api_key"),
-            aprs_passcode: r.get("aprs_passcode"),
             aprs_symbol_table: r.get("aprs_symbol_table"),
             aprs_symbol_code: r.get("aprs_symbol_code"),
             aprs_comment: r.get("aprs_comment"),
@@ -1464,6 +1474,9 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
                 .map(|p| Pairing {
                     station_key: p.get("station_key"),
                     remote_station_id: p.get("remote_station_id"),
+                    // As stored: a `Some` always wins over the keep rule, and a `None`
+                    // pairing had no key to keep.
+                    remote_station_key: p.get("remote_station_key"),
                 })
                 .collect(),
         }));
@@ -1844,5 +1857,117 @@ mod tests {
             .expect("back");
         assert_eq!(row.host, "homeassistant.local");
         assert!(row.password.is_some());
+    }
+
+    fn a_station_keyed(key: &str) -> StationWrite {
+        StationWrite {
+            station_key: key.into(),
+            name: key.into(),
+            ..a_station(0)
+        }
+    }
+
+    fn wu(pairings: &[(&str, Option<&str>)]) -> ServiceWrite {
+        ServiceWrite {
+            kind: "wunderground".into(),
+            name: "wu".into(),
+            enabled: true,
+            pairings: pairings
+                .iter()
+                .map(|(station, key)| Pairing {
+                    station_key: (*station).into(),
+                    remote_station_id: Some(format!("KWA-{station}")),
+                    remote_station_key: key.map(str::to_string),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    async fn stored_key(conn: &mut SqliteConnection, station: &str) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT remote_station_key FROM station_service \
+             WHERE station_key = ? AND service = 'wunderground'",
+        )
+        .bind(station)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("the pairing exists")
+    }
+
+    /// No endpoint returns a key, so a form that was not retyped must not erase one.
+    #[tokio::test]
+    async fn a_blank_station_key_keeps_the_stored_one() {
+        let scratch = Scratch::new("keep-station-key");
+        let pool = crate::config_db::open_and_migrate(&scratch.db())
+            .await
+            .expect("the configuration schema applies");
+        let mut conn = pool.acquire().await.expect("a connection");
+        apply(&mut conn, &Change::PutStation(a_station_keyed("backyard")))
+            .await
+            .expect("station");
+
+        apply(
+            &mut conn,
+            &Change::PutService(wu(&[("backyard", Some("k1"))])),
+        )
+        .await
+        .expect("first save");
+        apply(&mut conn, &Change::PutService(wu(&[("backyard", None)])))
+            .await
+            .expect("second save");
+        assert_eq!(
+            stored_key(&mut conn, "backyard").await.as_deref(),
+            Some("k1")
+        );
+
+        // An empty string is a blank form field, not a new key.
+        apply(
+            &mut conn,
+            &Change::PutService(wu(&[("backyard", Some(""))])),
+        )
+        .await
+        .expect("third save");
+        assert_eq!(
+            stored_key(&mut conn, "backyard").await.as_deref(),
+            Some("k1")
+        );
+    }
+
+    /// The snapshot is the undo, so it carries each station's key as stored.
+    #[tokio::test]
+    async fn undo_restores_each_station_key() {
+        let scratch = Scratch::new("undo-station-keys");
+        let pool = crate::config_db::open_and_migrate(&scratch.db())
+            .await
+            .expect("the configuration schema applies");
+        let mut conn = pool.acquire().await.expect("a connection");
+        for key in ["backyard", "garden"] {
+            apply(&mut conn, &Change::PutStation(a_station_keyed(key)))
+                .await
+                .expect("station");
+        }
+        apply(
+            &mut conn,
+            &Change::PutService(wu(&[("backyard", Some("k1")), ("garden", Some("k2"))])),
+        )
+        .await
+        .expect("two stations");
+        let before = snapshot(&mut conn).await.expect("snapshot");
+
+        apply(
+            &mut conn,
+            &Change::PutService(wu(&[("backyard", Some("k9"))])),
+        )
+        .await
+        .expect("one station, new key");
+        for change in &before {
+            apply(&mut conn, change).await.expect("replay");
+        }
+        assert_eq!(
+            stored_key(&mut conn, "backyard").await.as_deref(),
+            Some("k1")
+        );
+        assert_eq!(stored_key(&mut conn, "garden").await.as_deref(), Some("k2"));
     }
 }

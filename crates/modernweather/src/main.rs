@@ -35,6 +35,7 @@ mod migrate;
 mod mqtt_probe;
 mod notify;
 mod recover;
+mod scrape;
 mod signals;
 mod spool;
 mod view;

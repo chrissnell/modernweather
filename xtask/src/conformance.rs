@@ -298,7 +298,7 @@ const CONFIG_SEED: &str = "ci/conformance/rust-seed/01-config.sql";
 ///
 /// Waited for before the replay, and the reason is a race rather than tidiness:
 /// `snapshot:warm` is an `OnStartup` component with a hard `ReadingStore`, so it runs after
-/// `db:postgres` has connected -- which is after the daemon is answering on `/metrics`. A
+/// `db:postgres` has connected -- which is after the daemon is answering on `/healthz`. A
 /// replay that started first would read a `404` from `/latest` for every station and report
 /// it as a contract failure.
 ///
@@ -1549,7 +1549,7 @@ fn sql_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
 /// produces.
 ///
 /// **What this start binds.** `migrations/config/` seeds `listener` with `0.0.0.0:8080`, so
-/// that is where this one serves `/metrics` for the second or two it lives. Its fate is not
+/// that is where this one serves `/healthz` for the second or two it lives. Its fate is not
 /// used: the loop below waits for the *schema*, and step 3 of the boot sequence commits the
 /// migrations before step 6a binds anything — so an 8080 already in use makes this process
 /// exit after having done the only job it was started for. That ordering is asserted rather
@@ -1761,7 +1761,7 @@ fn seed_configuration(opts: &Options, config_db: &Path) -> Result<(), String> {
 /// this gate could otherwise report a conformance result it had not measured:
 ///
 /// 1. the process is alive — `port_answers` alone cannot tell this daemon from a leaked one;
-/// 2. `/metrics` answers 200, so the route table is up and the listener is ours;
+/// 2. `/healthz` answers 200, so the route table is up and the listener is ours;
 /// 3. the daemon logged that it asserted the database version, which is the only evidence
 ///    available that it really reached the database this command prepared. **D-27** makes an
 ///    unreachable database a warning and a start anyway, so without this check the gate
@@ -1791,7 +1791,7 @@ fn start_daemon(opts: &Options, config_db: &Path, procs: &mut Processes) -> Resu
         // components and that accident stops saving this.
         if procs.exited(daemon) {
             Wait::GiveUp("the daemon exited during startup".to_string())
-        } else if http_ok(REST_PORT, "/metrics") {
+        } else if http_ok(REST_PORT, "/healthz") {
             Wait::Ready
         } else {
             Wait::Pending
@@ -1818,7 +1818,7 @@ fn start_daemon(opts: &Options, config_db: &Path, procs: &mut Processes) -> Resu
 
     // And wait for the snapshot to be warm. `snapshot:warm` is `OnStartup` with a hard
     // `ReadingStore`, so it runs *after* `db:postgres` has connected -- which is after the
-    // daemon is answering on `/metrics`. Without this the replay races it and reads a 404
+    // daemon is answering on `/healthz`. Without this the replay races it and reads a 404
     // from `/latest` for every station, which `judge_direct` would report as a frozen-class
     // contract break.
     await_for(
@@ -3373,7 +3373,7 @@ deviations applied: DEV-10
                 let _ = reader.into_inner().write_all(body.as_bytes());
             });
             assert_eq!(
-                http_ok(port, "/metrics"),
+                http_ok(port, "/healthz"),
                 expected,
                 "`{status}` should read as ready={expected}"
             );

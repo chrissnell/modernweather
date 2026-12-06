@@ -82,7 +82,7 @@ All paths below are relative to that worktree.
 | `crates/mw-output/src/mqtt/fixtures/discovery-snowgauge.json` | Golden discovery message |
 | `crates/mw-output/tests/mqtt_broker.rs` | Tests against a real Mosquitto |
 | `ci/mqtt/run-tests.sh`, `ci/mqtt/mosquitto.conf` | Start Mosquitto and run those tests |
-| `migrations/config/20261205120000_mqtt_output.sql` | `mqtt_output`, `mqtt_station` tables |
+| `migrations/config/20261206120000_mqtt_output.sql` | `mqtt_output`, `mqtt_station` tables |
 | `crates/mw-api-mgmt/src/mqtt.rs` | `MqttInput`, `MqttView`, probe trait and result types, field checks |
 | `crates/modernweather/src/mqtt_probe.rs` | `MqttProbe` impl |
 | `ui/src/lib/mqtt.ts` | Form logic for the page (testable) |
@@ -3504,14 +3504,14 @@ git commit -m "feat(mqtt): plan mqtt:fold, mqtt:publish and mqtt:retire"
 ### Task 14: Configuration storage (`mw-store`)
 
 **Files:**
-- Create: `migrations/config/20261205120000_mqtt_output.sql`
+- Create: `migrations/config/20261206120000_mqtt_output.sql`
 - Modify: `crates/mw-store/src/config_db.rs`
 - Modify: `crates/mw-store/src/config_admin.rs`
 - Modify: `crates/mw-store/src/lib.rs:57-60` (re-export)
 
 - [ ] **Step 1: Write the migration**
 
-`migrations/config/20261205120000_mqtt_output.sql`:
+`migrations/config/20261206120000_mqtt_output.sql`:
 
 ```sql
 -- The MQTT output to Home Assistant
@@ -3868,7 +3868,7 @@ Expected: the three `mqtt_` tests pass, and every `config_db` migration test pas
 - [ ] **Step 8: Commit**
 
 ```bash
-git add migrations/config/20261205120000_mqtt_output.sql crates/mw-store/src
+git add migrations/config/20261206120000_mqtt_output.sql crates/mw-store/src
 git commit -m "feat(store): mqtt_output and mqtt_station config tables"
 ```
 

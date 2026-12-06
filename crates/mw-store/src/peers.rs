@@ -894,16 +894,14 @@ async fn upsert_station(
 ) -> Result<(), PeerWriteError> {
     sqlx::query(
         "INSERT INTO stations (station_key, owning_node_id, name, type, identity_kind, \
-                               latitude, longitude, altitude_m, timezone, \
-                               aprs_callsign, last_seen) \
-         VALUES (?, ?, ?, ?, 'from_registration', ?, ?, ?, ?, ?, unixepoch()) \
+                               latitude, longitude, altitude_m, timezone, last_seen) \
+         VALUES (?, ?, ?, ?, 'from_registration', ?, ?, ?, ?, unixepoch()) \
          ON CONFLICT (station_key) DO UPDATE SET \
              type = excluded.type, \
              latitude = excluded.latitude, \
              longitude = excluded.longitude, \
              altitude_m = excluded.altitude_m, \
              timezone = excluded.timezone, \
-             aprs_callsign = excluded.aprs_callsign, \
              last_seen = unixepoch(), \
              updated_at = unixepoch() \
          WHERE stations.owning_node_id = excluded.owning_node_id",
@@ -932,7 +930,6 @@ async fn upsert_station(
     .bind(station.longitude)
     .bind(station.altitude_m)
     .bind(station.timezone.as_deref())
-    .bind(station.aprs_callsign.as_deref())
     .execute(&mut **tx)
     .await
     .map_err(|e| query("registering a peer's station", e))?;

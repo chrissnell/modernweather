@@ -76,7 +76,6 @@
         ? 'inches · that season has ended, so this no longer counts. Retype it or clear it.'
         : `inches · counting toward the ${storedSeason} season`;
   let pollInterval = $state(seed?.poll_interval_seconds?.toString() ?? '');
-  let callsign = $state(seed?.aprs_callsign ?? '');
   let sensorMapping = $state(seed?.sensor_mapping ?? '');
   let presentedKey = $state(seed?.presented_key ?? '');
 
@@ -153,7 +152,6 @@
       wind_dir_correction_degrees: shape.wind ? (num(windCorrection) ?? 0) : 0,
       snow_base_distance_mm: shape.snow ? num(snowBase) : null,
       poll_interval_seconds: shape.polled ? num(pollInterval) : null,
-      aprs_callsign: callsign || null,
       sensor_mapping: shape.sensorMapping ? sensorMapping || null : null,
       presented_key: shape.presentsIdentity ? presentedKey || null : null,
       transport: {
@@ -270,27 +268,6 @@
             />
           {/snippet}
         </Field>
-
-        {#if shape.wind || shape.snow}
-          <Field copy={copy.fields.aprsCallsign} error={err('aprs_callsign')}>
-            {#snippet children({ id, describedBy, invalid })}
-              <input
-                {id}
-                class="w-sm"
-                value={callsign}
-                oninput={(e) => {
-                  callsign = text(e).toUpperCase();
-                  e.currentTarget.value = callsign;
-                }}
-                aria-describedby={describedBy}
-                aria-invalid={invalid}
-                autocomplete="off"
-                autocapitalize="characters"
-                spellcheck="false"
-              />
-            {/snippet}
-          </Field>
-        {/if}
       </div>
     </Section>
 

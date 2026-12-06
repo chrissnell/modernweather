@@ -411,14 +411,17 @@ mod tests {
                 .await
                 .expect_err("a migration body applied twice without error");
             let message = err.to_string();
-            // Two phrasings, because SQLite has two for the same fact and the property
+            // Three phrasings, because SQLite has three for the same fact and the property
             // being asserted is "a second application is an error", not which sentence it
             // is. `CREATE TABLE x` says "table x already exists"; `ALTER TABLE x ADD
             // COLUMN y` says "duplicate column name: y" -- which is what
-            // `20261104120000_station_presented_key_and_weatherlink_options.sql` produces,
-            // and it is the same refusal.
+            // `20261104120000_station_presented_key_and_weatherlink_options.sql` produces;
+            // `ALTER TABLE x DROP COLUMN y` says "no such column" -- which is what
+            // `20261205120100_stations_lose_aprs_callsign.sql` produces. The same refusal.
             assert!(
-                message.contains("already exists") || message.contains("duplicate column name"),
+                message.contains("already exists")
+                    || message.contains("duplicate column name")
+                    || message.contains("no such column"),
                 "{}: expected a second application to be refused, got: {message}",
                 migration.description
             );
@@ -903,7 +906,7 @@ mod tests {
     /// Four properties, each of which a wrong literal would break silently: a disabled
     /// uploader is absent, an enabled one with no pairing still arrives (so the registrar
     /// can refuse it by name rather than the row being invisible), one uploader with two
-    /// pairings produces two rows (which is what makes the arity refusal reachable), and
+    /// pairings produces two rows (one component each), and
     /// the station columns the two `OutputConfig` predicates read come back.
     ///
     /// The join's `ss.service = u.kind` condition is **not** asserted and cannot be from
@@ -925,34 +928,34 @@ mod tests {
             // own CHECK requires: a station this node collects from has a transport.
             "INSERT INTO stations (station_key, owning_node_id, name, type, identity_kind,
                                    transport_kind, transport_dev, transport_baud,
-                                   latitude, longitude, aprs_callsign)
+                                   latitude, longitude)
              VALUES ('backyard', x'0193f3c28b207c71ae3f10cc92d4b7aa', 'backyard',
                      'davis', 'fixed', 'serial', '/dev/ttyUSB0', 19200,
-                     45.1, -122.05, 'N0CALL')",
-            "INSERT INTO uploader (id, kind, name, enabled, api_key, interval_seconds)
-             VALUES (1, 'wunderground', 'wu-backyard', 1, 'hunter2', 300)",
+                     45.1, -122.05)",
+            "INSERT INTO uploader (id, kind, name, enabled, interval_seconds)
+             VALUES (1, 'wunderground', 'wu-backyard', 1, 300)",
             "INSERT INTO station_service (station_key, service, uploader_id,
-                                          remote_station_id)
-             VALUES ('backyard', 'wunderground', 1, 'KWABACKYARD')",
+                                          remote_station_id, remote_station_key)
+             VALUES ('backyard', 'wunderground', 1, 'KWABACKYARD', 'hunter2')",
             // Enabled, and paired with nothing: it must still be returned.
-            "INSERT INTO uploader (id, kind, name, enabled, api_key)
-             VALUES (2, 'pwsweather', 'pws-unpaired', 1, 'hunter3')",
+            "INSERT INTO uploader (id, kind, name, enabled)
+             VALUES (2, 'pwsweather', 'pws-unpaired', 1)",
             // Disabled: it must not be.
-            "INSERT INTO uploader (id, kind, name, enabled, api_key)
-             VALUES (3, 'wunderground', 'wu-off', 0, 'hunter4')",
+            "INSERT INTO uploader (id, kind, name, enabled)
+             VALUES (3, 'wunderground', 'wu-off', 0)",
             // An APRS account, with the columns its kind owns.
             "INSERT INTO uploader (id, kind, name, enabled, interval_seconds,
-                                   aprs_passcode, aprs_transport, aprs_kiss_tcp_address,
+                                   aprs_transport, aprs_kiss_tcp_address,
                                    aprs_kiss_path, aprs_comment)
-             VALUES (4, 'aprs', 'aprs-backyard', 1, 900, '12345', 'kiss-tcp',
+             VALUES (4, 'aprs', 'aprs-backyard', 1, 900, 'kiss-tcp',
                      'tnc.lan:8001', 'WIDE1-1', 'Suncrest WA')",
-            "INSERT INTO station_service (station_key, service, uploader_id)
-             VALUES ('backyard', 'aprs', 4)",
+            "INSERT INTO station_service (station_key, service, uploader_id,
+                                          remote_station_id)
+             VALUES ('backyard', 'aprs', 4, 'N0CALL')",
             // A SECOND station paired with the **same** Weather Underground account, which
             // `station_service`'s primary key `(station_key, service)` permits. It is what
-            // makes this query one row per PAIRING rather than per uploader, and it is the
-            // input `mw_output::plan` refuses as W7 D-38's arity -- so it has to be
-            // representable here or that refusal is unreachable.
+            // makes this query one row per PAIRING rather than per uploader, which is what
+            // lets `mw_output::plan` declare one component per pairing.
             "INSERT INTO stations (station_key, owning_node_id, name, type, identity_kind,
                                    transport_kind, transport_dev, transport_baud)
              VALUES ('roof', x'0193f3c28b207c71ae3f10cc92d4b7aa', 'roof',
@@ -979,9 +982,8 @@ mod tests {
             ],
             "ordered by kind then name then station, and the disabled row is absent"
         );
-        // **One row per pairing**, which is the documented shape of this query and the
-        // input `mw_output::plan`'s arity refusal reads. Ordered by station key, so the
-        // refusal's `first`/`second` are deterministic.
+        // **One row per pairing**, which is the documented shape of this query. Ordered by
+        // station key, so the planner's refusals name `first`/`second` deterministically.
         let paired: Vec<Option<&str>> = rows
             .iter()
             .filter(|r| r.name == "wu-backyard")
@@ -992,16 +994,14 @@ mod tests {
         let aprs = &rows[0];
         assert_eq!(aprs.kind, "aprs");
         assert_eq!(aprs.station_key.as_deref(), Some("backyard"));
-        assert_eq!(aprs.aprs_callsign.as_deref(), Some("N0CALL"));
+        assert_eq!(aprs.remote_station_id.as_deref(), Some("N0CALL"));
         assert_eq!(aprs.latitude, Some(45.1));
         assert_eq!(aprs.longitude, Some(-122.05));
         assert_eq!(aprs.interval_seconds, Some(900));
         assert_eq!(aprs.aprs_transport.as_deref(), Some("kiss-tcp"));
         assert_eq!(aprs.aprs_kiss_tcp_address.as_deref(), Some("tnc.lan:8001"));
         assert_eq!(aprs.aprs_comment.as_deref(), Some("Suncrest WA"));
-        assert_eq!(aprs.aprs_passcode.as_deref(), Some("12345"));
-        // An APRS account carries no `api_key`, which the table's own CHECK requires.
-        assert!(aprs.api_key.is_none());
+        assert!(aprs.remote_station_key.is_none());
 
         let pws = &rows[1];
         assert!(
@@ -1022,7 +1022,7 @@ mod tests {
         assert_eq!(pws.station_enabled, None);
         assert_eq!(pws.station_transport_kind, None);
         assert_eq!(
-            wu.api_key
+            wu.remote_station_key
                 .as_ref()
                 .map(secrecy::ExposeSecret::expose_secret),
             Some("hunter2")
@@ -1031,6 +1031,70 @@ mod tests {
         // join does not know which kind asked.
         assert_eq!(wu.latitude, Some(45.1));
 
+        pool.close().await;
+    }
+
+    /// 20261205120000: the WU/PWS key and the APRS call sign move onto the pairing, and the
+    /// account's own key and passcode are cleared. Applied over rows in the old shape.
+    #[tokio::test]
+    async fn per_station_sharing_moves_key_and_callsign_onto_the_pairing() {
+        const TARGET: i64 = 20261205120000;
+        let scratch = Scratch::new("per-station");
+        let pool = open(&scratch.db()).await.expect("open");
+        for m in MIGRATOR.iter().filter(|m| m.version < TARGET) {
+            sqlx::raw_sql(&m.sql)
+                .execute(&pool)
+                .await
+                .expect("earlier migration");
+        }
+        for sql in [
+            "INSERT INTO stations (station_key, owning_node_id, name, type, identity_kind,
+                                   transport_kind, transport_dev, transport_baud,
+                                   latitude, longitude, aprs_callsign)
+             VALUES ('backyard', x'0193f3c28b207c71ae3f10cc92d4b7aa', 'backyard',
+                     'davis', 'fixed', 'serial', '/dev/ttyUSB0', 19200,
+                     45.1, -122.05, 'NW5W-12')",
+            "INSERT INTO uploader (id, kind, name, enabled, api_key)
+             VALUES (1, 'wunderground', 'wu', 1, 'k1')",
+            "INSERT INTO station_service (station_key, service, uploader_id, remote_station_id)
+             VALUES ('backyard', 'wunderground', 1, 'KWA1')",
+            "INSERT INTO uploader (id, kind, name, enabled, aprs_passcode)
+             VALUES (2, 'aprs', 'aprs', 1, '12345')",
+            "INSERT INTO station_service (station_key, service, uploader_id)
+             VALUES ('backyard', 'aprs', 2)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.expect(sql);
+        }
+        let target = MIGRATOR
+            .iter()
+            .find(|m| m.version == TARGET)
+            .expect("the migration exists");
+        sqlx::raw_sql(&target.sql)
+            .execute(&pool)
+            .await
+            .expect("applies");
+
+        let key: Option<String> = sqlx::query_scalar(
+            "SELECT remote_station_key FROM station_service WHERE service = 'wunderground'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reads");
+        assert_eq!(key.as_deref(), Some("k1"));
+        let call: Option<String> = sqlx::query_scalar(
+            "SELECT remote_station_id FROM station_service WHERE service = 'aprs'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reads");
+        assert_eq!(call.as_deref(), Some("NW5W-12"));
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM uploader WHERE api_key IS NOT NULL OR aprs_passcode IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reads");
+        assert_eq!(left, 0);
         pool.close().await;
     }
 
@@ -1260,9 +1324,9 @@ mod tests {
                     .to_string(),
             ),
             (
-                "a Weather Underground uploader carrying an APRS passcode (D-66)",
-                "INSERT INTO uploader (kind, name, aprs_passcode)
-                 VALUES ('wunderground', 'wrong', '12345')"
+                "a Weather Underground uploader carrying an APRS symbol (D-66)",
+                "INSERT INTO uploader (kind, name, aprs_symbol_table)
+                 VALUES ('wunderground', 'wrong', '/')"
                     .to_string(),
             ),
             (
@@ -1549,13 +1613,6 @@ pub struct StationRow {
     pub wind_dir_correction_degrees: i64,
     /// `presented_key` -- the identifier a non-`fixed` station presents.
     pub presented_key: Option<String>,
-    /// `aprs_callsign` -- public identity, printed on every packet, which is why it is on
-    /// the station row rather than beside the passcode (W7 §6.2).
-    ///
-    /// Read here as well as by [`uploaders`]' join because the **management API** returns it
-    /// (M7-1): a station form that could not prefill it would write `NULL` back on the next
-    /// save, and `mw_output::plan` then refuses the whole configuration while APRS is paired.
-    pub aprs_callsign: Option<String>,
     /// `ingest_secret_hash` -- the protocol secret's hash, where the protocol has one.
     pub ingest_secret_hash: Option<String>,
     /// `transport_kind`. `None` for a station received from a peer.
@@ -1616,7 +1673,7 @@ where
 {
     let rows = sqlx::query(
         "SELECT id, station_key, owning_node_id, name, type, enabled, identity_kind, \
-                presented_key, aprs_callsign, \
+                presented_key, \
                 ingest_secret_hash, latitude, longitude, altitude_m, timezone, \
                 snow_base_distance_mm, snow_season_adjustment_mm, \
                 snow_season_adjustment_set_at, wind_dir_correction_degrees, \
@@ -1644,7 +1701,6 @@ where
                 enabled: flag(&r, "enabled")?,
                 identity_kind: r.get("identity_kind"),
                 presented_key: r.get("presented_key"),
-                aprs_callsign: r.get("aprs_callsign"),
                 ingest_secret_hash: r.get("ingest_secret_hash"),
                 latitude: r.get("latitude"),
                 longitude: r.get("longitude"),
@@ -2055,7 +2111,7 @@ where
 /// **An empty table means "not yet started"**, which the migration says in the comment
 /// above the table and leaves to the boot sequence to handle. It is handled by being a
 /// legitimate state: nothing in the boot sequence needs a node identity to converge, so a
-/// first start with no configuration starts, serves `/metrics` and stops cleanly. What
+/// first start with no configuration starts, serves `/healthz` and stops cleanly. What
 /// *allocates* the identity is W7's enrolment (`node_id` is a UUIDv7 the node mints) and
 /// the row it writes also needs a `spool_path`, which has no default in the schema and no
 /// value in any design document -- so inventing one here would be this work item deciding
@@ -2121,9 +2177,8 @@ fn optional_port(
 // place that join is written.
 //
 // One row per **pairing**, not per uploader. An uploader with two pairings produces two
-// rows with the same `name`, which `mw_output::plan` refuses as W7 D-38's arity rather than
-// silently planning for one of them -- the behaviour the `station_service` table's own
-// comment predicts as `PlanError::UploaderArity`. A `LEFT JOIN`, so an enabled uploader with
+// rows with the same `name`, and `mw_output::plan` declares one component for each. A
+// `LEFT JOIN`, so an enabled uploader with
 // no pairing still arrives: an uploader configured to share nothing is a configuration
 // error that names itself, where an `INNER JOIN` would make it invisible.
 
@@ -2134,7 +2189,7 @@ fn optional_port(
 /// two meet (§1.3 rule 1), which is why `crate::config` copies this into
 /// `mw_output::UploaderRow` field by field.
 ///
-/// No `PartialEq`: `api_key` is a `SecretString`, which deliberately does not implement it
+/// No `PartialEq`: `remote_station_key` is a `SecretString`, which deliberately does not implement it
 /// (the same reason [`StationRow`] has none).
 #[derive(Debug, Clone)]
 pub struct UploaderRow {
@@ -2153,21 +2208,19 @@ pub struct UploaderRow {
     pub interval_seconds: Option<i64>,
     /// `uploader.api_endpoint`. `None` is the kind's default.
     pub api_endpoint: Option<String>,
-    /// `uploader.api_key` -- a credential, so a secret from the moment it is read
-    /// (**D-33**). No endpoint returns it (**D-67**).
-    pub api_key: Option<SecretString>,
 
     /// `station_service.station_key` -- the paired station. `None` is no pairing.
     pub station_key: Option<String>,
-    /// `station_service.remote_station_id` -- this station's identifier at the far end.
+    /// `station_service.remote_station_id` -- the Station ID (WU/PWS) or call sign (APRS)
+    /// at the far end. A call sign is public identity, printed on every packet.
     pub remote_station_id: Option<String>,
+    /// `station_service.remote_station_key` -- this station's WU/PWS key. A secret from the
+    /// moment it is read (**D-33**); no endpoint returns it (**D-67**).
+    pub remote_station_key: Option<SecretString>,
     /// `stations.latitude`.
     pub latitude: Option<f64>,
     /// `stations.longitude`.
     pub longitude: Option<f64>,
-    /// `stations.aprs_callsign` -- public identity, printed on every packet, and therefore
-    /// on the station row rather than beside the passcode.
-    pub aprs_callsign: Option<String>,
     /// `stations.enabled`, for the paired station. `None` is no pairing at all.
     ///
     /// Selected because the registrar has to tell two different causes apart: a station
@@ -2182,14 +2235,6 @@ pub struct UploaderRow {
     /// for. Distinguishable from "no pairing" by [`UploaderRow::station_key`].
     pub station_transport_kind: Option<String>,
 
-    /// `uploader.aprs_passcode`.
-    ///
-    /// A plain `String` rather than a `SecretString`, and `mw_aprs::Passcode` is what wraps
-    /// it: the parse is what decides whether the configured value or the CWOP default is
-    /// used, and that type's `Debug` redacts. Keeping it a `String` here means the
-    /// redaction happens once, where the value is interpreted, rather than being unwrapped
-    /// again at the parse.
-    pub aprs_passcode: Option<String>,
     /// `uploader.aprs_symbol_table`.
     pub aprs_symbol_table: Option<String>,
     /// `uploader.aprs_symbol_code`.
@@ -2244,15 +2289,15 @@ where
     E: Executor<'e, Database = Sqlite>,
 {
     let rows = sqlx::query(
-        "SELECT u.kind, u.name, u.enabled, u.interval_seconds, u.api_endpoint, u.api_key, \
-                u.aprs_passcode, u.aprs_symbol_table, u.aprs_symbol_code, u.aprs_comment, \
+        "SELECT u.kind, u.name, u.enabled, u.interval_seconds, u.api_endpoint, \
+                u.aprs_symbol_table, u.aprs_symbol_code, u.aprs_comment, \
                 u.aprs_server, u.aprs_transport, u.aprs_kiss_serial_device, \
                 u.aprs_kiss_serial_baud, u.aprs_kiss_tcp_address, u.aprs_kiss_path, \
                 u.aprs_kiss_destination, \
                 ss.station_key AS station_key, \
                 ss.remote_station_id AS remote_station_id, \
+                ss.remote_station_key AS remote_station_key, \
                 s.latitude AS latitude, s.longitude AS longitude, \
-                s.aprs_callsign AS aprs_callsign, \
                 s.enabled AS station_enabled, \
                 s.transport_kind AS station_transport_kind \
          FROM uploader u \
@@ -2277,14 +2322,13 @@ where
                 name: r.get("name"),
                 interval_seconds: r.get("interval_seconds"),
                 api_endpoint: r.get("api_endpoint"),
-                api_key: r
-                    .get::<Option<String>, _>("api_key")
-                    .map(SecretString::from),
                 station_key: r.get("station_key"),
                 remote_station_id: r.get("remote_station_id"),
+                remote_station_key: r
+                    .get::<Option<String>, _>("remote_station_key")
+                    .map(SecretString::from),
                 latitude: r.get("latitude"),
                 longitude: r.get("longitude"),
-                aprs_callsign: r.get("aprs_callsign"),
                 // `Option<i64>` into `Option<bool>` by hand: `flag` refuses a NULL, and a NULL
                 // here is the `LEFT JOIN` finding no station rather than a bad column value.
                 station_enabled: match r.get::<Option<i64>, _>("station_enabled") {
@@ -2299,7 +2343,6 @@ where
                     }
                 },
                 station_transport_kind: r.get("station_transport_kind"),
-                aprs_passcode: r.get("aprs_passcode"),
                 aprs_symbol_table: r.get("aprs_symbol_table"),
                 aprs_symbol_code: r.get("aprs_symbol_code"),
                 aprs_comment: r.get("aprs_comment"),

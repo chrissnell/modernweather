@@ -6,7 +6,7 @@
 //! # Why that is the right trust boundary, stated rather than assumed
 //!
 //! If you can run these, you can already read `config.db` — which holds the weather
-//! database's URL and password, the Weather Underground password and the APRS passcode. A
+//! database's URL and password, and each station's Weather Underground and PWS Weather keys. A
 //! recovery path **weaker** than the thing it protects would be a hole; one that is
 //! **stronger** would be theatre. This is exactly as strong, and it is what makes "never
 //! ship a default or backdoor credential" affordable: the locked-out case has an answer that

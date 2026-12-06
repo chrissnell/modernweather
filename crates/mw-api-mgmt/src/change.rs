@@ -166,9 +166,6 @@ pub struct StationInput {
     /// An IANA time-zone name.
     #[serde(default)]
     pub timezone: Option<String>,
-    /// The APRS callsign — public identity, printed on every packet.
-    #[serde(default)]
-    pub aprs_callsign: Option<String>,
     /// The vane's offset from north, in degrees.
     #[serde(default)]
     pub wind_dir_correction_degrees: i64,
@@ -265,13 +262,31 @@ pub struct StorageInput {
 }
 
 /// One station a service is turned on for.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct PairingInput {
     /// Which station.
     pub station_key: String,
-    /// That station's identifier at the far end.
+    /// That station's identifier at the far end: the Station ID (Weather Underground, PWS
+    /// Weather) or the call sign with SSID (APRS).
     #[serde(default)]
     pub remote_station_id: Option<String>,
+    /// This station's Weather Underground or PWS Weather key. Omit to keep the stored one.
+    /// Never returned.
+    #[serde(default)]
+    pub remote_station_key: Option<String>,
+}
+
+impl std::fmt::Debug for PairingInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingInput")
+            .field("station_key", &self.station_key)
+            .field("remote_station_id", &self.remote_station_id)
+            .field(
+                "remote_station_key",
+                &self.remote_station_key.as_ref().map(|_| "<set>"),
+            )
+            .finish()
+    }
 }
 
 /// One upload service, as its page submits it — the account and its stations together.
@@ -288,12 +303,6 @@ pub struct ServiceInput {
     /// An endpoint override.
     #[serde(default)]
     pub api_endpoint: Option<String>,
-    /// A new API key. Omit to keep the stored one.
-    #[serde(default)]
-    pub api_key: Option<String>,
-    /// A new APRS passcode. Omit to keep the stored one.
-    #[serde(default)]
-    pub passcode: Option<String>,
     /// The APRS symbol table character.
     #[serde(default)]
     pub aprs_symbol_table: Option<String>,
@@ -967,13 +976,44 @@ impl ServiceInput {
                 )),
             }
         }
-        // W7 D-38's arity, stated on the field rather than left to `PlanError::UploaderArity`:
-        // the plan's refusal names a component the operator has never seen.
-        if self.stations.len() > 1 {
-            v.push(FieldError::new(
-                "stations",
-                "This service uploads for one station. Add a second account to share another.",
-            ));
+        // D5 and D6, stated on the field rather than left to the plan's refusal, which names
+        // a component the operator has never seen. D6 is also checked across accounts by
+        // the plan; there is only one APRS account per node today.
+        if service == "aprs" {
+            let radio = matches!(
+                self.aprs_transport.as_deref(),
+                Some("kiss-serial" | "kiss-tcp")
+            );
+            if radio && self.stations.len() > 1 {
+                v.push(FieldError::new(
+                    "stations",
+                    "A radio can send one station. Use APRS-IS for more.",
+                ));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for (i, p) in self.stations.iter().enumerate() {
+                let field = format!("stations[{i}].remote_station_id");
+                match p
+                    .remote_station_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    None => v.push(FieldError::new(
+                        field,
+                        "Enter this station's call sign, e.g. NW5W-13.",
+                    )),
+                    Some(text) => match mw_aprs::Callsign::parse(text) {
+                        Err(_) => v.push(FieldError::new(field, "Enter a call sign like NW5W-13.")),
+                        Ok(c) if !seen.insert(c.to_string()) => v.push(FieldError::new(
+                            field,
+                            "Another station already uses this call sign. Give each one its \
+                             own SSID.",
+                        )),
+                        Ok(_) => {}
+                    },
+                }
+            }
         }
         for (i, p) in self.stations.iter().enumerate() {
             if p.station_key.trim().is_empty() {
@@ -1212,12 +1252,88 @@ mod tests {
     /// on every save of the page that holds it.
     #[test]
     fn an_omitted_credential_deserialises_as_absent() {
-        let s: ServiceInput =
-            serde_json::from_str(r#"{"name":"backyard"}"#).expect("the body parses");
-        assert_eq!(s.api_key, None);
-        let s: ServiceInput =
-            serde_json::from_str(r#"{"name":"backyard","api_key":""}"#).expect("the body parses");
-        assert_eq!(s.api_key.as_deref(), Some(""));
+        let p: PairingInput =
+            serde_json::from_str(r#"{"station_key":"backyard"}"#).expect("the body parses");
+        assert_eq!(p.remote_station_key, None);
+        let p: PairingInput =
+            serde_json::from_str(r#"{"station_key":"backyard","remote_station_key":""}"#)
+                .expect("the body parses");
+        assert_eq!(p.remote_station_key.as_deref(), Some(""));
+    }
+
+    fn aprs(transport: &str, stations: &[(&str, &str)]) -> ServiceInput {
+        ServiceInput {
+            name: "aprs".into(),
+            enabled: true,
+            aprs_transport: Some(transport.into()),
+            aprs_kiss_tcp_address: Some("tnc.lan:8001".into()),
+            stations: stations
+                .iter()
+                .map(|(k, c)| PairingInput {
+                    station_key: (*k).into(),
+                    remote_station_id: Some((*c).into()),
+                    remote_station_key: None,
+                })
+                .collect(),
+            ..ServiceInput::default()
+        }
+    }
+
+    #[test]
+    fn two_aprs_is_stations_are_accepted() {
+        let p = aprs("aprs-is", &[("a", "NW5W-12"), ("b", "NW5W-13")]).problems("aprs");
+        assert!(p.is_empty(), "{p:?}");
+    }
+
+    #[test]
+    fn a_radio_with_two_stations_names_the_stations_field() {
+        let p = aprs("kiss-tcp", &[("a", "NW5W-12"), ("b", "NW5W-13")]).problems("aprs");
+        assert!(p.iter().any(|e| e.field == "stations"), "{p:?}");
+    }
+
+    #[test]
+    fn the_same_callsign_twice_names_the_second_row() {
+        let p = aprs("aprs-is", &[("a", "NW5W-12"), ("b", "nw5w-12")]).problems("aprs");
+        assert!(
+            p.iter().any(|e| e.field == "stations[1].remote_station_id"),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn an_aprs_station_needs_a_callsign() {
+        let p = aprs("aprs-is", &[("a", "")]).problems("aprs");
+        assert!(
+            p.iter().any(|e| e.field == "stations[0].remote_station_id"),
+            "{p:?}"
+        );
+        let p = aprs("aprs-is", &[("a", "not a call")]).problems("aprs");
+        assert!(
+            p.iter().any(|e| e.field == "stations[0].remote_station_id"),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn two_wu_stations_on_one_account_are_accepted() {
+        let s = ServiceInput {
+            name: "wu".into(),
+            enabled: true,
+            stations: vec![
+                PairingInput {
+                    station_key: "a".into(),
+                    remote_station_id: Some("KWA1".into()),
+                    remote_station_key: Some("k1".into()),
+                },
+                PairingInput {
+                    station_key: "b".into(),
+                    remote_station_id: Some("KWA2".into()),
+                    remote_station_key: None,
+                },
+            ],
+            ..ServiceInput::default()
+        };
+        assert!(s.problems("wunderground").is_empty());
     }
 
     /// §2.4's own warning, and the thing that makes it a warning: it does not appear among
@@ -1233,6 +1349,7 @@ mod tests {
                 stations: vec![PairingInput {
                     station_key: "backyard".into(),
                     remote_station_id: Some("KSTATION1".into()),
+                    remote_station_key: None,
                 }],
                 ..ServiceInput::default()
             },

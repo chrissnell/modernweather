@@ -17,8 +17,8 @@
 //! the reason there is a [`Command`] at all: a credential store with no backdoor needs a
 //! recovery path, and the right trust boundary for it is local filesystem access. If you can
 //! run `modernweather reset-password`, you can already read the configuration database --
-//! which holds the weather database's password, the Weather Underground password and the
-//! APRS passcode. A recovery path weaker than the thing it protects would be a hole; one
+//! which holds the weather database's password and each station's Weather Underground and
+//! PWS Weather keys. A recovery path weaker than the thing it protects would be a hole; one
 //! that is stronger would be theatre.
 //!
 //! Each of them takes `--config <path>`, which W5 §3.6 does not write. It is required for

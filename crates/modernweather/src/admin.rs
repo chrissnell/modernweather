@@ -541,7 +541,7 @@ impl SqliteConfigAdmin {
         mounted: boot::Mounted,
         mgmt_certs: Option<mw_http::CertStore>,
     ) {
-        let (tables, hosts, certs, registry) = mounted.into_parts();
+        let (tables, hosts, certs, registry, metrics) = mounted.into_parts();
         // The registry first: it is what resolves a frame to a station, and a route that
         // starts answering before the station directory agrees with it would reject the
         // first uploads from a station the operator just added.
@@ -564,6 +564,9 @@ impl SqliteConfigAdmin {
                  are still being served"
             ),
         }
+        // The scrape closure captures this plan's snapshot and collector slots, so it moves
+        // with the tables.
+        w.slots.publish_metrics(metrics);
         // The management API's own certificate, which `http:listener`'s digest covers only
         // as "configured or not". A path that changed without the flag changing would
         // otherwise keep serving the previous certificate for the life of the process.
@@ -846,5 +849,48 @@ impl SqliteConfigAdmin {
             mounted,
             mgmt_certs,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_fields;
+    use mw_output::OutputPlanError;
+
+    /// Each per-station sharing refusal lands on the stations table with a plain message,
+    /// fed the planner's real text so the two cannot drift apart.
+    #[test]
+    fn per_station_sharing_refusals_land_on_the_stations_field() {
+        for (e, message) in [
+            (
+                OutputPlanError::KissOneStation {
+                    name: "aprs".into(),
+                    first: "backyard".into(),
+                    second: "garden".into(),
+                },
+                "A radio can send one station. Use APRS-IS for more.",
+            ),
+            (
+                OutputPlanError::DuplicateCallsign {
+                    callsign: "NW5W-12".into(),
+                    first: "backyard".into(),
+                    second: "garden".into(),
+                },
+                "Two stations have the same call sign. Give each one its own SSID.",
+            ),
+            (
+                OutputPlanError::MissingCredential {
+                    name: "wu".into(),
+                    station: "backyard".into(),
+                    column: "remote_station_key",
+                },
+                "Enter the key this service gave you for each station.",
+            ),
+        ] {
+            let fields = plan_fields(&e.to_string());
+            assert_eq!(fields.len(), 1, "{e}");
+            assert_eq!(fields[0].field, "stations", "{e}");
+            assert_eq!(fields[0].message, message, "{e}");
+        }
     }
 }

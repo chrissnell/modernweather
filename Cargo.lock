@@ -1571,6 +1571,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tonic",
+ "tower",
  "tracing",
 ]
 
@@ -1610,6 +1611,7 @@ dependencies = [
  "argon2",
  "axum",
  "chrono",
+ "mw-aprs",
  "mw-component",
  "mw-types",
  "rust-embed",
@@ -1831,6 +1833,7 @@ dependencies = [
  "arc-swap",
  "argon2",
  "chrono",
+ "mw-aprs",
  "mw-component",
  "mw-types",
  "secrecy",

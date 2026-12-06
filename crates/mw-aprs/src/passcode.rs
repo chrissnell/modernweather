@@ -12,12 +12,11 @@
 //! place for it to be wrong. What it was for is served by [`Passcode::for_callsign`]'s unit
 //! tests, which pin the published vectors rather than narrating an arithmetic.
 //!
-//! **The CWOP rule and the configured override are resolved once, here.** The Go tree
-//! decides between the three sources in two places — `sendReadingToAPRSIS` and
-//! `testAPRSISLogin` — and they disagree: the first honours `device.APRSPasscode` and the
-//! second ignores it, so a station with an assigned passcode is health-checked with a
-//! computed one and reports unhealthy while uploading fine. [`Passcode::resolve`] is the
-//! one answer.
+//! **The CWOP rule is resolved once, here.** The Go tree decides between a configured
+//! passcode, `-1` and the computed value in two places — `sendReadingToAPRSIS` and
+//! `testAPRSISLogin` — and they disagree. Here there is no configured passcode at all: a
+//! stored one could only ever be wrong, and a wrong one shows up as an `unverified` login
+//! with no hint why. [`Passcode::for_station`] is the one answer.
 //!
 //! # Why this is a redacting wrapper and not a `secrecy::SecretString`
 //!
@@ -31,9 +30,8 @@
 //!
 //! The honest part of the redaction, stated because a reader should not over-trust it: a
 //! computed passcode is a **pure function of a public callsign**, so redacting it protects
-//! a log file rather than a secret. What it does protect is the assigned passcode a CWOP or
-//! APRS-IS registration issues, which [`Passcode::parse`] is the path for, and the habit —
-//! a credential type that is sometimes printable is one that gets printed.
+//! a log file rather than a secret. What it does protect is the habit — a credential type
+//! that is sometimes printable is one that gets printed.
 
 use std::fmt;
 
@@ -80,40 +78,13 @@ impl Passcode {
         Passcode(code & MASK)
     }
 
-    /// An assigned passcode, as configured.
-    ///
-    /// `-1` is accepted because it is what a CWOP registration issues; anything else
-    /// outside 15 bits is a typo rather than a credential, and refusing it at plan time is
-    /// the difference between a named configuration error and a login the server rejects
-    /// every five minutes forever.
-    pub fn parse(text: &str) -> Result<Self, PasscodeError> {
-        let text = text.trim();
-        let value = text.parse::<i32>().map_err(|_| PasscodeError::NotANumber {
-            len: text.chars().count(),
-        })?;
-        if value != -1 && !(0..=MASK).contains(&value) {
-            return Err(PasscodeError::OutOfRange);
-        }
-        Ok(Passcode(value))
-    }
-
-    /// The passcode this station logs in with, from the three sources in precedence order.
-    ///
-    /// 1. **A configured passcode**, if there is one. It is the only source that can carry
-    ///    an assignment this program cannot derive, so nothing may override it.
-    /// 2. **[`Passcode::CWOP`]** for a callsign that looks CWOP-issued
-    ///    ([`Callsign::is_cwop`]).
-    /// 3. **The computed passcode** for an amateur callsign.
-    ///
-    /// The Go order is 2, 1, 3 in one call site and 2, 3 in the other. Putting the
-    /// configured value first is the behaviour change, and it is the one that makes the
-    /// column mean something: a CWOP-prefixed callsign with a passcode in the database is
-    /// currently a passcode nothing reads.
-    pub fn resolve(callsign: &Callsign, configured: Option<&str>) -> Result<Self, PasscodeError> {
-        match configured.map(str::trim).filter(|t| !t.is_empty()) {
-            Some(text) => Passcode::parse(text),
-            None if callsign.is_cwop() => Ok(Passcode::CWOP),
-            None => Ok(Passcode::for_callsign(callsign)),
+    /// The passcode this station logs in with. Never configured: `-1` for a CWOP id,
+    /// otherwise worked out from the call sign.
+    pub fn for_station(callsign: &Callsign) -> Self {
+        if callsign.is_cwop() {
+            Passcode::CWOP
+        } else {
+            Passcode::for_callsign(callsign)
         }
     }
 
@@ -127,35 +98,6 @@ impl fmt::Debug for Passcode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Passcode(<redacted>)")
     }
-}
-
-/// Why a configured passcode is not one.
-///
-/// **Neither variant quotes the configured text**, which is the one place a credential
-/// error message has to be less helpful than §5.9 would otherwise ask: an error that echoes
-/// a mistyped passcode puts it in the log, and a mistyped passcode is usually a correct one
-/// with a character wrong.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum PasscodeError {
-    /// Not an integer.
-    #[error(
-        "the configured APRS passcode is not a number ({len} characters). It is the \
-         number APRS-IS or CWOP issued for this callsign; leave the column NULL to have it \
-         computed from the callsign instead. The value is not quoted here on purpose."
-    )]
-    NotANumber {
-        /// How long it was, which is enough to tell a blank-looking value from a long one
-        /// without reproducing it.
-        len: usize,
-    },
-
-    /// A number outside the protocol's range.
-    #[error(
-        "the configured APRS passcode is outside the range APRS-IS issues (0-32767, or -1 \
-         for a CWOP station). Check it against the registration, or leave the column NULL \
-         to have it computed from the callsign."
-    )]
-    OutOfRange,
 }
 
 #[cfg(test)]
@@ -203,90 +145,22 @@ mod tests {
         }
     }
 
-    /// The precedence the Go tree's two call sites disagree about.
     #[test]
-    fn a_configured_passcode_wins_over_the_cwop_default() {
-        let cwop = call("DW1234");
-        assert_eq!(
-            Passcode::resolve(&cwop, None).expect("resolves").expose(),
-            -1
-        );
-        // A blank column is not a configured passcode.
-        assert_eq!(
-            Passcode::resolve(&cwop, Some("  "))
-                .expect("resolves")
-                .expose(),
-            -1
-        );
-        assert_eq!(
-            Passcode::resolve(&cwop, Some("12345"))
-                .expect("resolves")
-                .expose(),
-            12345
-        );
-
-        let ham = call("W1AW");
-        assert_eq!(
-            Passcode::resolve(&ham, None).expect("resolves").expose(),
-            Passcode::for_callsign(&ham).expose()
-        );
-        assert_eq!(
-            Passcode::resolve(&ham, Some("-1"))
-                .expect("resolves")
-                .expose(),
-            -1
-        );
+    fn for_station_computes_an_amateur_passcode() {
+        assert_eq!(Passcode::for_station(&call("NW5W-12")).expose(), 2274);
     }
 
-    /// A typo is a refusal at plan time, not a login the server rejects forever.
     #[test]
-    fn an_unusable_configured_passcode_is_refused() {
-        // `Passcode` has no `PartialEq` on purpose (see the type's documentation), so the
-        // refusals are matched rather than compared.
-        assert_eq!(
-            Passcode::parse("nope").expect_err("refused"),
-            PasscodeError::NotANumber { len: 4 }
-        );
-        assert_eq!(
-            Passcode::parse("32768").expect_err("refused"),
-            PasscodeError::OutOfRange
-        );
-        assert_eq!(
-            Passcode::parse("-2").expect_err("refused"),
-            PasscodeError::OutOfRange
-        );
-        assert_eq!(Passcode::parse("0").expect("in range").expose(), 0);
-        assert_eq!(
-            Passcode::parse(" 32767 ").expect("in range").expose(),
-            32767
-        );
+    fn for_station_answers_minus_one_for_a_cwop_id() {
+        assert_eq!(Passcode::for_station(&call("CW1234")).expose(), -1);
     }
 
-    /// The credential does not reach a log line through `Debug`, and the error messages do
-    /// not carry the value either.
+    /// The credential does not reach a log line through `Debug`.
     #[test]
-    fn the_credential_redacts_and_the_errors_do_not_quote_it() {
+    fn the_credential_redacts() {
         let p = Passcode::for_callsign(&call("W1AW"));
         let rendered = format!("{p:?}");
         assert_eq!(rendered, "Passcode(<redacted>)");
         assert!(!rendered.contains(&p.expose().to_string()));
-        // `Passcode` has no `Display`, so `{}` does not compile; `{:?}` is the only way to
-        // put one in a message and it redacts. The same property for the errors:
-        // The structural property, which is what actually guarantees it: neither variant
-        // has a field that could carry the configured text. `NotANumber` carries a length
-        // and `OutOfRange` carries nothing, so there is no value of the input that could
-        // reach either message -- an assertion over one literal would not say that.
-        for e in [
-            PasscodeError::NotANumber { len: 7 },
-            PasscodeError::OutOfRange,
-        ] {
-            assert!(e.to_string().len() > 60, "{e}");
-            assert!(!e.to_string().contains("passcode is 7"), "{e}");
-        }
-        assert_eq!(
-            Passcode::parse("hunter2").expect_err("refused"),
-            PasscodeError::NotANumber { len: 7 },
-            "the only thing the error carries about the input is how long it was"
-        );
     }
 }

@@ -217,7 +217,7 @@ pub struct Config {
     ///
     /// `None` is a node whose management API has not been built, which is every
     /// `crate::boot` test that plans without one. `http:listener` plans either way --
-    /// `/metrics` is on the one listener and every node has a `listener` row -- so the
+    /// every node serves `/healthz` and has a `listener` row -- so the
     /// absence is a configuration rather than a wiring error.
     pub(crate) mgmt: Option<mw_http::Management>,
 
@@ -1526,15 +1526,13 @@ fn declare_uploader(row: &config_db::UploaderRow) -> mw_output::UploaderRow {
         name: row.name.clone(),
         interval_seconds: row.interval_seconds,
         api_endpoint: row.api_endpoint.clone(),
-        api_key: row.api_key.clone(),
         station_key: row.station_key.clone(),
         remote_station_id: row.remote_station_id.clone(),
+        remote_station_key: row.remote_station_key.clone(),
         latitude: row.latitude,
         longitude: row.longitude,
-        aprs_callsign: row.aprs_callsign.clone(),
         station_enabled: row.station_enabled,
         station_transport_kind: row.station_transport_kind.clone(),
-        aprs_passcode: row.aprs_passcode.clone(),
         aprs_symbol_table: row.aprs_symbol_table.clone(),
         aprs_symbol_code: row.aprs_symbol_code.clone(),
         aprs_comment: row.aprs_comment.clone(),

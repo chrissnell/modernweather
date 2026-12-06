@@ -1,4 +1,4 @@
-//! The listener over real sockets: `/metrics`, the mounted tables, the one 404, the gRPC
+//! The listener over real sockets: the mounted tables, the one 404, the gRPC
 //! socket and the bounded drain.
 //!
 //! A raw HTTP/1.1 exchange rather than a client crate: the assertions are about the status
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use axum::Router;
 use mw_component::{ComponentId, Methods, RouteEntry, RouteManifest, Scope};
-use mw_http::{bind, metrics_table, HostTable, Listen, MetricsRoute, Mount, RouteTable};
+use mw_http::{bind, HostTable, Listen, Mount, RouteTable};
 use mw_types::WebsiteId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -49,8 +49,26 @@ fn id(name: &str) -> ComponentId {
     ComponentId::new(name).expect("a legal component id")
 }
 
-fn metrics(payload: impl Fn() -> String + Send + Sync + 'static) -> RouteTable {
-    metrics_table(MetricsRoute::new(Arc::new(payload), CONTENT_TYPE))
+/// A `Scope::Any` table that renders on every request. It stands in for any listener-owned
+/// route, and it is not `/metrics`, which the public listener no longer serves.
+fn probe(payload: impl Fn() -> String + Send + Sync + 'static) -> RouteTable {
+    let payload = Arc::new(payload);
+    RouteTable::new(
+        id("test:probe"),
+        RouteManifest::new(Scope::Any, vec![RouteEntry::exact("/probe", Methods::READ)]),
+        Router::new().route(
+            "/probe",
+            axum::routing::get(move || {
+                let payload = Arc::clone(&payload);
+                async move {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, CONTENT_TYPE)],
+                        payload(),
+                    )
+                }
+            }),
+        ),
+    )
 }
 
 /// A table shaped like the frozen surface's: `Scope::Any`, one route, no fallback of its
@@ -76,9 +94,9 @@ fn mount(tables: Vec<RouteTable>) -> Mount {
 }
 
 #[tokio::test]
-async fn metrics_and_a_mounted_table_share_the_one_listener() {
+async fn a_listener_table_and_a_component_table_share_the_one_socket() {
     let payload = "mw_readings_ingested_total{station=\"backyard\"} 7\n";
-    let mount = mount(vec![metrics(move || payload.to_string()), frozen_like()]);
+    let mount = mount(vec![probe(move || payload.to_string()), frozen_like()]);
     // Port 0: the kernel chooses, so two tests on one machine cannot collide.
     let bound = bind(&any_port(), mount.router(), None)
         .await
@@ -91,7 +109,7 @@ async fn metrics_and_a_mounted_table_share_the_one_listener() {
         let _ = stopped.await;
     });
     let client = async move {
-        let m = request(addr, "localhost", "/metrics").await;
+        let m = request(addr, "localhost", "/probe").await;
         assert!(m.starts_with("HTTP/1.1 200 OK"), "{m}");
         assert!(
             m.contains(&format!("content-type: {CONTENT_TYPE}")),
@@ -114,7 +132,7 @@ async fn metrics_and_a_mounted_table_share_the_one_listener() {
 /// rather than an HTML index.
 #[tokio::test]
 async fn an_unrouted_path_is_gos_404_byte_for_byte() {
-    let mount = mount(vec![metrics(String::new)]);
+    let mount = mount(vec![probe(String::new)]);
     let bound = bind(&any_port(), mount.router(), None)
         .await
         .expect("bindable");
@@ -147,7 +165,7 @@ async fn an_unrouted_path_is_gos_404_byte_for_byte() {
 /// peer's endpoint changes at upgrade and there is still exactly one route table.
 #[tokio::test]
 async fn the_grpc_socket_serves_the_same_router() {
-    let mount = mount(vec![metrics(|| "mw_up 1\n".to_string()), frozen_like()]);
+    let mount = mount(vec![probe(|| "mw_up 1\n".to_string()), frozen_like()]);
     let bound = bind(&any_port(), mount.router(), None)
         .await
         .expect("bindable");
@@ -172,7 +190,7 @@ async fn the_grpc_socket_serves_the_same_router() {
 /// path).
 #[tokio::test]
 async fn one_signal_stops_every_socket() {
-    let mount = mount(vec![metrics(String::new)]);
+    let mount = mount(vec![probe(String::new)]);
     let bound = bind(&any_port(), mount.router(), None)
         .await
         .expect("bindable");
@@ -204,7 +222,7 @@ async fn one_signal_stops_every_socket() {
 async fn the_payload_is_rendered_per_request_rather_than_once() {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let counter = Arc::clone(&calls);
-    let mount = mount(vec![metrics(move || {
+    let mount = mount(vec![probe(move || {
         let n = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         format!("mw_render_calls_total {n}\n")
     })]);
@@ -217,13 +235,9 @@ async fn the_payload_is_rendered_per_request_rather_than_once() {
         let _ = stopped.await;
     });
     let client = async move {
-        assert!(request(addr, "localhost", "/metrics")
-            .await
-            .ends_with("1\n"));
+        assert!(request(addr, "localhost", "/probe").await.ends_with("1\n"));
         assert!(
-            request(addr, "localhost", "/metrics")
-                .await
-                .ends_with("2\n"),
+            request(addr, "localhost", "/probe").await.ends_with("2\n"),
             "it costs nothing when nobody scrapes, which means it renders on demand"
         );
         stop.send(()).expect("still listening");
@@ -237,10 +251,10 @@ async fn the_payload_is_rendered_per_request_rather_than_once() {
 async fn a_client_that_never_finishes_its_request_cannot_hold_the_drain_open() {
     // `with_graceful_shutdown` on its own waits for every connection with an unfinished
     // request, with no bound -- so a request line with no blank line after it kept the
-    // process alive for as long as the client cared to. `/metrics` is on the
+    // process alive for as long as the client cared to. Every public route is on the
     // unauthenticated main port, which is what made that a remote problem rather than a
     // developer's.
-    let mount = mount(vec![metrics(String::new)]);
+    let mount = mount(vec![probe(String::new)]);
     let bound = bind(&any_port(), mount.router(), None)
         .await
         .expect("bindable");
@@ -259,7 +273,7 @@ async fn a_client_that_never_finishes_its_request_cannot_hold_the_drain_open() {
             .await
             .expect("the listener accepts");
         half_open
-            .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n")
+            .write_all(b"GET /probe HTTP/1.1\r\nHost: localhost\r\n")
             .await
             .expect("the partial request is written");
         // No blank line: the request is never complete.
@@ -275,4 +289,32 @@ async fn a_client_that_never_finishes_its_request_cannot_hold_the_drain_open() {
     .await
     .expect("the listener abandons the drain instead of waiting for the client");
     served.expect("an abandoned drain is a warning, not an error");
+}
+
+/// `/metrics` is the management socket's (it is merged there by the binary). The public
+/// listener answers it with the one 404 for every host, and answers `/healthz` for every
+/// host, which is what the pod's health checks rely on.
+#[tokio::test]
+async fn the_public_listener_serves_healthz_and_not_metrics() {
+    let mount = mount(vec![mw_http::health_table(), frozen_like()]);
+    let bound = bind(&any_port(), mount.router(), None)
+        .await
+        .expect("bindable");
+    let addr = bound.local_addr();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = bound.serve(async move {
+        let _ = stopped.await;
+    });
+    let client = async move {
+        for host in ["localhost", "weather.example.com", "10.0.0.5:8080"] {
+            let r = request(addr, host, "/metrics").await;
+            assert!(r.starts_with("HTTP/1.1 404"), "{host}: {r}");
+            let h = request(addr, host, "/healthz").await;
+            assert!(h.starts_with("HTTP/1.1 200 OK"), "{host}: {h}");
+            assert!(h.ends_with("ok\n"), "{host}: {h}");
+        }
+        stop.send(()).expect("still listening");
+    };
+    let (served, ()) = tokio::join!(server, client);
+    served.expect("clean shutdown");
 }
