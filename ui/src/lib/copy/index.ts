@@ -20,7 +20,7 @@ export { nav, systemNav, appName, common, pages, type NavItem } from './nav';
 export { home, list } from './home';
 export { auth } from './auth';
 export { stations, stationKinds, receivedFromPeer, type StationKindCopy } from './stations';
-export { share, destinations, type DestinationCopy } from './share';
+export { share, destinations, mqtt, type DestinationCopy } from './share';
 export { website } from './website';
 export { storage } from './storage';
 export { system } from './system';

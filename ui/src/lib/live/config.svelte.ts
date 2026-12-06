@@ -35,6 +35,10 @@ class Config {
     return this.value?.forecasts ?? null;
   }
 
+  get mqtt(): Schemas['MqttView'] | null {
+    return this.value?.mqtt ?? null;
+  }
+
   get listener(): Schemas['ListenerView'] | null {
     return this.value?.listener ?? null;
   }
