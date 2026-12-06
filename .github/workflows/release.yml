@@ -354,6 +354,18 @@ jobs:
           pattern: dist-*
           path: artifacts
           merge-multiple: true
+      - name: The Compose files, pinned to this release's image
+        # Pinned so that the compose.yaml attached to a release runs that release, not
+        # whatever `latest` has moved to since. The checksum step below covers them.
+        env:
+          VERSION: ${{ needs.config.outputs.version }}
+        run: |
+          set -euo pipefail
+          for f in compose.yaml compose.database.yaml; do
+            sed "s|ghcr.io/chrissnell/modernweather:latest|ghcr.io/chrissnell/modernweather:${VERSION}|" \
+              "packaging/docker/$f" > "artifacts/$f"
+            grep -q "ghcr.io/chrissnell/modernweather:${VERSION}" "artifacts/$f"
+          done
       - name: One checksum file for the whole release
         run: |
           cd artifacts
