@@ -936,10 +936,9 @@ pub struct Forecast {
 /// are fine" is expressible (W2a **D-33**), which needs the fetch and the store and not a
 /// reader.
 ///
-/// So the trait has exactly the two methods the two components need, and no `alerts(…)`
-/// read. A read method here would be a query set written against no caller — which is the
-/// thing the note above refused to do for a year — and adding one when a surface finally
-/// wants alerts is an edit to this trait and its one implementation.
+/// So the trait has exactly the two methods the two components need. The public weather
+/// page's read is [`AlertReader`], a separate capability, so that `api:legacy` holds a
+/// handle that cannot write.
 pub trait AlertStore: Send + Sync + 'static {
     /// Insert or revise one fetch's worth of alerts for one station.
     ///
@@ -951,9 +950,12 @@ pub trait AlertStore: Send + Sync + 'static {
     /// stops mattering. A `DELETE`-then-`INSERT` here would make a single failed fetch
     /// erase every active warning.
     ///
-    /// An **empty slice is a successful call that writes nothing** — the ordinary case,
-    /// since most stations have no active alert most of the time. It is not an error and it
-    /// is not a reason to delete anything, for the paragraph above's reason.
+    /// An **empty slice is a successful call that deletes nothing** — the ordinary case,
+    /// since most stations have no active alert most of the time. It still records the
+    /// fetch: every call stamps the station's `alert_fetches.fetched_at` in the same
+    /// transaction as the upsert, and [`AlertReader::current_alerts`] shows only the alerts
+    /// the latest fetch contained. That is how an early cancellation leaves the page without
+    /// deleting a row.
     ///
     /// `Ok(n)` is the number of rows written, for the component's log line and its metric.
     fn store_alerts<'a>(
@@ -981,6 +983,30 @@ pub trait AlertStore: Send + Sync + 'static {
 
 impl CapabilityHandle for Arc<dyn AlertStore> {
     const CAPABILITY: Capability = Capability::AlertStore;
+}
+
+/// The alerts the public weather page shows — `Capability::AlertReader`.
+///
+/// `AlertStore` is write-only on purpose and stays so; this is the read its doc comment
+/// anticipated, as a separate trait so that `api:legacy` is handed a handle that cannot
+/// write. It returns [`Alert`]s, the same rows `store_alerts` takes.
+pub trait AlertReader: Send + Sync + 'static {
+    /// The alerts for one station that its most recent successful fetch listed and that
+    /// have not expired by `now` (`expires_at` NULL or later than `now`).
+    ///
+    /// Ordered by `begins_at` (NULL first: no start is already in effect), then
+    /// `expires_at` (NULL last), then `alert_id`. A station that has never been fetched has
+    /// none. Levels are not known here — they live in `data` — so the caller filters and
+    /// sorts by level.
+    fn current_alerts<'a>(
+        &'a self,
+        station: &'a mw_types::StationKey,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> BoxFuture<'a, Result<Vec<Alert>, StoreError>>;
+}
+
+impl CapabilityHandle for Arc<dyn AlertReader> {
+    const CAPABILITY: Capability = Capability::AlertReader;
 }
 
 /// One alert, as [`AlertStore::store_alerts`] takes it.

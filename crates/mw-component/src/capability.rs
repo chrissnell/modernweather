@@ -10,7 +10,7 @@ use std::fmt;
 use crate::id::ComponentId;
 use crate::routes::RouteManifest;
 
-/// The thirteen capabilities of W2a §2.1, each justified by something that exists today.
+/// The fourteen capabilities of W2a §2.1, each justified by something that exists today.
 ///
 /// Twelve were W2a's. [`Capability::AlmanacCache`] is the thirteenth and it is an addition
 /// rather than a reading of that section: §2.1 names `almanac_cache` as a precomputed table
@@ -19,6 +19,8 @@ use crate::routes::RouteManifest;
 /// [`Capability::ReadingStore`] for `AlertStore`'s reason, one table over -- the writer and
 /// the reader are different components with different failure modes, and `api:legacy`
 /// already declares the three cache capabilities `Soft` independently.
+/// [`Capability::AlertReader`] is the fourteenth: the alert read the public weather page
+/// needs, kept apart from the writers' `AlertStore`.
 ///
 /// A closed enum, not a string: a capability is a compile-time fact about this program,
 /// and the capability a component requires is written in that component's crate rather
@@ -50,6 +52,10 @@ pub enum Capability {
     ForecastStore,
     /// Aeris alert rows.
     AlertStore,
+    /// The current alerts the public weather page shows: the read half `AlertStore`
+    /// deliberately lacks, as its own capability because its consumer (`api:legacy`) and
+    /// `AlertStore`'s (the `aeris:alerts:*` components) are different components.
+    AlertReader,
     /// Snow depth / event / smoothing cache rows.
     SnowCache,
     /// The all-time extremes `/almanac` serves. **Write-only**, like
@@ -95,6 +101,7 @@ impl Capability {
         Capability::ReadingStore,
         Capability::ForecastStore,
         Capability::AlertStore,
+        Capability::AlertReader,
         Capability::SnowCache,
         Capability::AlmanacCache,
         Capability::WindowedView,
@@ -114,6 +121,7 @@ impl Capability {
             Capability::ReadingStore => "ReadingStore",
             Capability::ForecastStore => "ForecastStore",
             Capability::AlertStore => "AlertStore",
+            Capability::AlertReader => "AlertReader",
             Capability::SnowCache => "SnowCache",
             Capability::AlmanacCache => "AlmanacCache",
             Capability::WindowedView => "WindowedView",
@@ -301,6 +309,7 @@ mod tests {
                 | Capability::ReadingStore
                 | Capability::ForecastStore
                 | Capability::AlertStore
+                | Capability::AlertReader
                 | Capability::SnowCache
                 | Capability::AlmanacCache
                 | Capability::WindowedView
@@ -308,7 +317,7 @@ mod tests {
                 | Capability::HttpRoutes => {}
             }
         }
-        assert_eq!(Capability::ALL.len(), 13);
+        assert_eq!(Capability::ALL.len(), 14);
     }
 
     #[test]
