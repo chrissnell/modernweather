@@ -1,0 +1,101 @@
+# ModernWeather and its database, on one machine.
+#
+#   docker compose up -d
+#   docker compose logs modernweather     # shows the one-time setup code
+#
+# Then open http://<this machine>:8080/ and enter the code. The full guide, including how to
+# reach the admin page afterwards, is docs/install-docker-compose.md:
+# https://github.com/chrissnell/modernweather/blob/main/docs/install-docker-compose.md
+#
+# The first `up` makes a database password, creates the database and ModernWeather's own
+# login, and starts the daemon. Later `up`s find all of that done and change nothing.
+name: modernweather
+
+x-image: &modernweather-image ${MODERNWEATHER_IMAGE:-ghcr.io/chrissnell/modernweather:latest}
+
+services:
+  # Writes the database's admin password into the `secrets` volume, once. Root so it can
+  # hand the file to the database's user (1000) with ModernWeather's group (65532).
+  secret:
+    image: *modernweather-image
+    user: "0:0"
+    command: [db, _make-secret, --file, /secrets/pg_admin, --owner, "1000:65532"]
+    volumes:
+      - secrets:/secrets
+    restart: "no"
+
+  db:
+    image: timescale/timescaledb-ha:pg17
+    depends_on:
+      secret:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_PASSWORD_FILE: /secrets/pg_admin
+      # The database sizes its memory from these, ONLY when it is first created. 1 GB suits
+      # a home station (docs/install-docker-compose.md, "How much memory"). To give it more
+      # later, raise mem_limit, then run:
+      #   docker compose exec db timescaledb-tune --yes --quiet --memory=2GB \
+      #     --conf-path=/home/postgres/pgdata/data/postgresql.conf
+      #   docker compose restart db
+      TS_TUNE_MEMORY: 1GB
+      TS_TUNE_NUM_CPUS: "2"
+    mem_limit: 1g
+    volumes:
+      - secrets:/secrets:ro
+      - db:/home/postgres/pgdata
+    # No `ports:`. Only the other services here talk to the database.
+    healthcheck:
+      # Over TCP: while it is first being set up, the database answers only on its socket.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+    restart: unless-stopped
+
+  # Creates ModernWeather's database and login and saves the connection, on the first `up`.
+  db-init:
+    image: *modernweather-image
+    depends_on:
+      db:
+        condition: service_healthy
+    command:
+      - db
+      - init
+      - --if-unconfigured
+      - --config
+      - /var/lib/modernweather/config.db
+      - --admin-url
+      - postgres://postgres@db:5432/postgres
+      - --admin-password-file
+      - /secrets/pg_admin
+      - --wait
+      - 2m
+    volumes:
+      - secrets:/secrets:ro
+      - data:/var/lib/modernweather
+    tmpfs:
+      - /tmp
+    restart: "no"
+
+  modernweather:
+    image: *modernweather-image
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    # --setup-listen lets the browser on another machine claim this instance. It stops
+    # applying once claimed; see the guide for the admin page after that.
+    command: [--config, /var/lib/modernweather/config.db, --setup-listen, 0.0.0.0]
+    ports:
+      - "8080:8080"            # the weather website
+      - "127.0.0.1:8081:8081"  # the admin page: this machine only
+    volumes:
+      - data:/var/lib/modernweather
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+
+volumes:
+  secrets:
+  db:
+  data:
