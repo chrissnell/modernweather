@@ -47,6 +47,8 @@ pub struct StatusView {
 #[derive(Debug, Default)]
 struct Inner {
     host: Option<String>,
+    /// Why the output is not running, when it is switched on.
+    idle_reason: Option<String>,
     connected: bool,
     last_sent: Option<DateTime<Utc>>,
     trouble: Option<(Trouble, DateTime<Utc>)>,
@@ -91,6 +93,14 @@ impl Status {
         i.trouble = Some((trouble, since));
     }
 
+    /// No publisher is planned. `reason` says why, when the output is switched on.
+    pub fn idle(&self, reason: Option<&str>) {
+        *self.lock() = Inner {
+            idle_reason: reason.map(str::to_string),
+            ..Inner::default()
+        };
+    }
+
     /// The publisher stopped.
     pub fn stopped(&self) {
         *self.lock() = Inner::default();
@@ -102,7 +112,7 @@ impl Status {
         let Some(host) = i.host.as_deref() else {
             return StatusView {
                 light: Light::Off,
-                sentence: "Off.".to_string(),
+                sentence: i.idle_reason.clone().unwrap_or_else(|| "Off.".to_string()),
                 last_sent: None,
             };
         };

@@ -25,6 +25,9 @@ pub const PUBLISH_ID: &str = "mqtt:publish";
 /// The cleanup component's id.
 pub const RETIRE_ID: &str = "mqtt:retire";
 
+/// The status sentence when the output is on but this server has no readings to send.
+pub const NO_READINGS: &str = "On, but not sending: this server has no station readings to send.";
+
 const FOLD_DEADLINE: Duration = Duration::from_secs(5);
 const RETIRE_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -71,10 +74,17 @@ pub fn register<C: MqttConfig + ?Sized>(
     cfg: &C,
     out: &mut Vec<ComponentSpec>,
 ) -> Result<(), MqttPlanError> {
+    let idle = |reason: Option<&str>| {
+        if let Some(shared) = cfg.mqtt_shared() {
+            shared.status_mut().idle(reason);
+        }
+    };
     let Some(output) = cfg.mqtt_output() else {
+        idle(None);
         return Ok(());
     };
     if !output.enabled {
+        idle(None);
         out.push(retire_spec(output.settings)?);
         return Ok(());
     }
@@ -87,6 +97,7 @@ pub fn register<C: MqttConfig + ?Sized>(
             "the MQTT output is on, but this node has no reading pipeline, so there is \
              nothing to send to Home Assistant"
         );
+        shared.status_mut().idle(Some(NO_READINGS));
         return Ok(());
     }
     let stations = cfg.mqtt_stations();
@@ -319,13 +330,25 @@ mod tests {
     }
 
     #[test]
-    fn no_reading_pipeline_plans_nothing() {
-        assert!(ids(&Fake {
+    fn no_reading_pipeline_plans_nothing_and_says_why() {
+        let shared = Shared::new();
+        let cfg = Fake {
             output: output(true),
-            shared: Some(Shared::new()),
-            stream: false
-        })
-        .is_empty());
+            shared: Some(Arc::clone(&shared)),
+            stream: false,
+        };
+        assert!(ids(&cfg).is_empty());
+        let now = chrono::Utc::now();
+        let v = shared.status(now);
+        assert_eq!(v.light, crate::mqtt::Light::Off);
+        assert_eq!(v.sentence, NO_READINGS);
+
+        let off = Fake {
+            output: output(false),
+            ..cfg
+        };
+        ids(&off);
+        assert_eq!(shared.status(now).sentence, "Off.");
     }
 
     #[test]
