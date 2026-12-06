@@ -34,6 +34,7 @@ mod logctl;
 mod migrate;
 mod notify;
 mod recover;
+mod scrape;
 mod signals;
 mod spool;
 mod view;
