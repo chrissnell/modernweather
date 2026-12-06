@@ -129,6 +129,12 @@ pub enum DbCommand {
     ConfigSave {
         config: PathBuf,
     },
+    /// Hidden: write a random password to `file` if it is missing or empty (Compose, §5.2).
+    MakeSecret {
+        file: PathBuf,
+        /// `uid:gid` to give the file to: the database image's user, and ModernWeather's group.
+        owner: Option<(u32, u32)>,
+    },
 }
 
 /// `db init`.
@@ -557,6 +563,8 @@ const DB_VALUED: &[&str] = &[
     "--sslmode",
     "--wait",
     "--url",
+    "--file",
+    "--owner",
 ];
 const DB_SWITCHES: &[&str] = &["--if-unconfigured", "--no-restart"];
 const SSLMODES: &[&str] = &[
@@ -591,6 +599,7 @@ fn parse_db<I: Iterator<Item = OsString>>(mut args: I) -> Result<Parsed, ArgsErr
         "check" => &["--config", "--url"],
         "_local-provision" => &["--database", "--user", "--port"],
         "_config-read" | "_config-save" => &["--config"],
+        "_make-secret" => &["--file", "--owner"],
         "-h" | "--help" => {
             print!("{USAGE}");
             return Ok(Parsed::Printed);
@@ -657,6 +666,21 @@ fn parse_db<I: Iterator<Item = OsString>>(mut args: I) -> Result<Parsed, ArgsErr
         },
         "_config-read" => DbCommand::ConfigRead { config },
         "_config-save" => DbCommand::ConfigSave { config },
+        "_make-secret" => DbCommand::MakeSecret {
+            file: values.get("--file").map(PathBuf::from).ok_or_else(|| {
+                ArgsError::MissingValue {
+                    flag: "--file".to_string(),
+                }
+            })?,
+            owner: match text("--owner") {
+                None => None,
+                Some(v) => Some(owner(&v).ok_or(ArgsError::BadValue {
+                    flag: "--owner",
+                    value: v,
+                    expected: "a user and group id, such as 1000:65532",
+                })?),
+            },
+        },
         _ => {
             let sslmode = text("--sslmode").unwrap_or_else(|| "prefer".to_string());
             if !SSLMODES.contains(&sslmode.as_str()) {
@@ -690,6 +714,12 @@ fn parse_db<I: Iterator<Item = OsString>>(mut args: I) -> Result<Parsed, ArgsErr
         }
     };
     Ok(Parsed::Db(cmd))
+}
+
+/// `1000:65532`.
+fn owner(text: &str) -> Option<(u32, u32)> {
+    let (uid, gid) = text.split_once(':')?;
+    Some((uid.parse().ok()?, gid.parse().ok()?))
 }
 
 /// `30`, `30s`, `5m`, `1h`.
@@ -1300,6 +1330,42 @@ mod tests {
         );
         assert!(matches!(
             parse_db(&["_config-save", "--url", "postgres://h/d"]),
+            Err(ArgsError::NotAnOption { .. })
+        ));
+    }
+
+    #[test]
+    fn make_secret_takes_a_file_and_an_optional_owner() {
+        assert_eq!(
+            parse_db(&[
+                "_make-secret",
+                "--file",
+                "/secrets/pg_admin",
+                "--owner",
+                "1000:65532"
+            ]),
+            Ok(DbCommand::MakeSecret {
+                file: PathBuf::from("/secrets/pg_admin"),
+                owner: Some((1000, 65532)),
+            })
+        );
+        assert_eq!(
+            parse_db(&["_make-secret", "--file", "/secrets/pg_admin"]),
+            Ok(DbCommand::MakeSecret {
+                file: PathBuf::from("/secrets/pg_admin"),
+                owner: None,
+            })
+        );
+        assert!(matches!(
+            parse_db(&["_make-secret"]),
+            Err(ArgsError::MissingValue { .. })
+        ));
+        assert!(matches!(
+            parse_db(&["_make-secret", "--file", "/s", "--owner", "postgres"]),
+            Err(ArgsError::BadValue { .. })
+        ));
+        assert!(matches!(
+            parse_db(&["init", "--owner", "1:1"]),
             Err(ArgsError::NotAnOption { .. })
         ));
     }
