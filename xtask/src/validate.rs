@@ -37,6 +37,14 @@ pub fn fatal(msgs: Vec<String>) -> Result<(), String> {
     }
 }
 
+fn check_range(errs: &mut Vec<String>, what: &str, [lo, hi]: [f64; 2]) {
+    if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+        errs.push(format!(
+            "FATAL: {what} has range [{lo}, {hi}]; it must be two finite numbers, smaller first."
+        ));
+    }
+}
+
 /// Checks that need only the registry: uniqueness within the file, structural
 /// coherence, and strategies that are legal for the column's type.
 pub fn registry_internal(reg: &Registry) -> Result<(), String> {
@@ -356,6 +364,25 @@ pub fn registry_internal(reg: &Registry) -> Result<(), String> {
         ));
     }
 
+    // Believable ranges (docs/metric-registry.md §1.6).
+    for u in &reg.units {
+        if let Some(r) = u.range {
+            check_range(&mut errs, &format!("unit '{}'", u.name), r);
+        }
+    }
+    for m in &reg.metrics {
+        let numeric = matches!(m.sql_type, SqlType::Float4 | SqlType::Int4 | SqlType::Int8);
+        if let Some(r) = m.range {
+            if !numeric {
+                errs.push(format!(
+                    "FATAL: metric '{}' is {:?} and cannot have a range.",
+                    m.key, m.sql_type
+                ));
+            }
+            check_range(&mut errs, &format!("metric '{}'", m.key), r);
+        }
+    }
+
     // A legacy REST key may be attached to more than one metric only if someone
     // deliberately records a duplicated legacy key. Warn loudly rather than fail:
     // W1 owns the surface and the duplication is already shipped.
@@ -606,6 +633,7 @@ introduced_in = "0.1.0"
 [[unit]]
 name = "degF"
 label = "°F"
+range = [-100.0, 160.0]
 "#;
 
     /// A `metadata` dimension: on the wire, in the reading types, not a column (N-14).
@@ -1426,5 +1454,29 @@ label = "°F"
         // defect C-W2-19 describes, and it cannot render a label that is not there.
         assert!(rust.contains("label: \"\u{b0}F\""), "{rust}");
         assert!(ts.contains("UNIT_LABELS"), "{ts}");
+    }
+
+    #[test]
+    fn a_backwards_range_is_fatal() {
+        let r = reg(&metric("a", "ca", 4, "range = [10.0, 5.0]"));
+        let e = registry_internal(&r).unwrap_err();
+        assert!(e.contains("metric 'a' has range [10, 5]"), "{e}");
+    }
+
+    #[test]
+    fn a_text_metric_cannot_have_a_range() {
+        let text = metric("a", "ca", 4, "range = [0.0, 1.0]")
+            .replace("sql_type = \"float4\"", "sql_type = \"text\"")
+            .replace("proto_type = \"float\"", "proto_type = \"string\"");
+        let e = registry_internal(&reg(&text)).unwrap_err();
+        assert!(e.contains("metric 'a' is Text and cannot have a range"), "{e}");
+    }
+
+    #[test]
+    fn a_metric_range_overrides_its_units() {
+        let r = reg(&metric("a", "ca", 4, "range = [0.0, 1.0]"));
+        assert_eq!(r.range_of(&r.metrics[0]), Some([0.0, 1.0]));
+        let r = reg(&metric("a", "ca", 4, ""));
+        assert_eq!(r.range_of(&r.metrics[0]), Some([-100.0, 160.0]));
     }
 }
