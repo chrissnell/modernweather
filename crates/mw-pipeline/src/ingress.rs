@@ -298,6 +298,7 @@ impl SpoolIngress {
         let me = self.spool.node_id();
         let mut candidates = Vec::with_capacity(batch.len());
         let mut rejected = 0u32;
+        let mut transient = 0u32;
         for envelope in batch {
             // 2. The receive check (W7 D-7). Three of its six clauses are already
             // discharged by the type -- `Provenance::sealed` refuses a path that is empty,
@@ -307,6 +308,7 @@ impl SpoolIngress {
                 m::rejected(reason, 1);
                 self.count(|s| s.rejected += 1);
                 rejected += 1;
+                transient += u32::from(reason.is_transient());
                 continue;
             }
             // 3. `origin ∈ peer.origins`, 4. the clock-skew window and 5. the station's
@@ -420,6 +422,8 @@ impl SpoolIngress {
             accepted: u32::try_from(committed.envelopes.len()).unwrap_or(u32::MAX),
             duplicates: committed.duplicates,
             rejected: rejected + committed.origin_table_full,
+            // The spool's own capacity refusal is a function of this node's state.
+            transient: transient + committed.origin_table_full,
         })
     }
 }

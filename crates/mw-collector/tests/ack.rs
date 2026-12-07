@@ -531,6 +531,39 @@ async fn a_permanent_refusal_does_advance_the_senders_cursor() {
     );
 }
 
+/// A reading whose only value is impossible is empty once ingress drops it: refused for
+/// good, so the cursor moves. An older satellite has not run the range check, so this is
+/// what it sends when a sensor fails.
+#[tokio::test]
+async fn a_reading_emptied_by_the_range_check_does_advance_the_senders_cursor() {
+    let dir = mw_collector::testing::scratch("ack-implausible");
+    let (handlers, spool) = collector(&dir);
+    let mut acked_through = 0u64;
+
+    let mut impossible = batch(&[1], 1);
+    impossible.envelopes[0].reading = Some(mw_proto::wire::Reading {
+        station_id: STATION.to_string(),
+        reading_timestamp: Some(mw_proto::wire::Timestamp {
+            seconds: chrono::Utc::now().timestamp(),
+            nanos: 0,
+        }),
+        barometer: Some(6.148),
+        ..Default::default()
+    });
+
+    let ack = handlers
+        .ingest_batch(&peer(), &impossible, true, &mut acked_through)
+        .await
+        .expect("the batch is answered rather than closing the stream");
+    assert_eq!(ack.status, pb::AckStatus::AckRejected as i32);
+    assert_eq!(
+        ack.through, 1,
+        "`through` advances, or the sender re-sends it for ever"
+    );
+    assert_eq!(ack.rejected, 1);
+    assert!(spooled(&spool).is_empty());
+}
+
 /// `ACK_UNSPECIFIED` is field 0, so it is what a message that sets nothing decodes to — and
 /// it must never be a status this node sends.
 #[test]

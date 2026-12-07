@@ -593,10 +593,11 @@ impl Handlers {
             accepted.accepted,
             accepted.duplicates,
         );
-        // The spool's own capacity refusal is a function of this node's state too, so it
-        // joins the transient count rather than the permanent one.
+        // `accept` says which of its refusals this node's state earned (the spool's
+        // capacity refusal) and which the envelope's own bytes did (a reading left empty
+        // once its impossible values were dropped).
         let rejected = rejected + accepted.rejected;
-        let transient = transient + accepted.rejected;
+        let transient = transient + accepted.transient;
 
         // **The one thing an ack must never do is advance a sender past an envelope this
         // node might have accepted.**
