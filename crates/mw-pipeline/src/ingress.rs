@@ -326,17 +326,35 @@ impl SpoolIngress {
             // `StationMeta::EMPTY` and the three metadata-dependent columns stay `NULL`.
             // That is the right failure: a guessed latitude would put a clear-sky figure
             // in a column for a station nobody has placed.
-            // Derived from the **borrowed** envelope, before anything is cloned: this
-            // envelope's `Arc<Reading>` is shared with the caller's batch, so
-            // `Arc::make_mut` is unconditionally a 216-field deep copy and up to fifteen
-            // allocations. `derive` answers "is there anything to write" exactly and
-            // allocates nothing, so an envelope a satellite already enriched -- the
-            // common case on a collector -- costs six `is_some()` reads and no copy.
+            // Impossible values are dropped first, as on `admit`, because a satellite
+            // running an older build has not checked them. This envelope's
+            // `Arc<Reading>` is shared with the caller's batch, so `Arc::make_mut` is
+            // unconditionally a 216-field deep copy and up to fifteen allocations.
+            // `implausible` and `derive` both only read, so an envelope with nothing to
+            // drop or derive -- the common case on a collector -- is cloned as an `Arc`
+            // and never deep-copied.
+            let dropped = envelope.reading.implausible();
+            let mut candidate = envelope.clone();
+            if !dropped.is_empty() {
+                let reading = std::sync::Arc::make_mut(&mut candidate.reading);
+                for d in &dropped {
+                    reading.clear(d.key);
+                    self.note_implausible(&envelope.station, d);
+                }
+                if !carries_a_metric(reading) {
+                    m::rejected(Reject::EmptyReading, 1);
+                    self.count(|s| {
+                        s.rejected += 1;
+                        s.empty_readings += 1;
+                    });
+                    rejected += 1;
+                    continue;
+                }
+            }
             let derived = crate::enrich::derive(
-                &envelope.reading,
+                &candidate.reading,
                 &self.registry.metadata(&envelope.station),
             );
-            let mut candidate = envelope.clone();
             if !derived.is_empty() {
                 crate::enrich::apply(std::sync::Arc::make_mut(&mut candidate.reading), derived);
                 m::enriched_on_accept(1);

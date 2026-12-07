@@ -908,3 +908,28 @@ async fn a_reading_whose_only_value_is_impossible_is_rejected_as_empty() {
     assert_eq!(ingress.stats().empty_readings, 1);
     assert_eq!(ingress.stats().implausible_values, 1);
 }
+
+#[tokio::test]
+async fn accept_drops_an_impossible_value_a_peer_sent() {
+    let scratch = Scratch::new("implausible-accept");
+    let clock = TestClock::fixed();
+    let s = spool(scratch.spool(), node(1), &clock);
+    let ingress = SpoolIngress::new(
+        Arc::clone(&s),
+        CountingRegistry::resolving("backyard") as Arc<_>,
+    );
+
+    let mut envelope = forwarded(node(7), 1, "remote", clock.now(), &[node(1)]);
+    Arc::make_mut(&mut envelope.reading).out_humidity = Some(140.0);
+    let accepted = ingress
+        .accept(&[envelope], node(7))
+        .await
+        .expect("a well-formed batch from a known peer");
+    assert_eq!(accepted.accepted, 1);
+    assert_eq!(ingress.stats().implausible_values, 1);
+
+    let read = s.read_after(Seq::new(0), 10).expect("readable");
+    let reading = &read.envelopes[0].1.reading;
+    assert_eq!(reading.out_humidity, None);
+    assert_eq!(reading.barometer, Some(29.92), "the rest of the reading is kept");
+}
