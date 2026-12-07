@@ -137,14 +137,14 @@ impl Codec for CampbellAscii {
         if text.is_empty() {
             return Err(CodecError::NoRecords);
         }
-        let packet: Packet =
-            serde_json::from_str(text).map_err(|source| CodecError::Json { source })?;
+        let packet: Packet = serde_json::from_str(&without_non_finite(text))
+            .map_err(|source| CodecError::Json { source })?;
 
         let r = Reading {
             station_battery_voltage: packet.batt_volt,
             out_temp: packet.airtemp_f,
             out_humidity: packet.rh,
-            barometer: packet.baro,
+            barometer: packet.baro.filter(|b| SEA_LEVEL_INHG.contains(b)),
             extra_temp1: packet.baro_temp_f,
             solar_watts: packet.slr_w,
             solar_joules: packet.slr_mj,
@@ -163,6 +163,51 @@ impl Codec for CampbellAscii {
         // `station.go:199` approximates.
         Ok(vec![PartialReading::new(r)])
     }
+}
+
+/// The sea-level pressures a barometer can report, with margin past the recorded extremes
+/// (about 25.7 and 32.1 inHg). The program adds a fixed altitude correction to whatever the
+/// sensor answers, so a sensor answering 0 hPa arrives as ~6.15 inHg rather than as NAN.
+const SEA_LEVEL_INHG: std::ops::RangeInclusive<f32> = 25.0..=32.5;
+
+/// CRBasic writes a sensor that failed to read as a bare `NAN`, `INF`, `+INF` or `-INF`,
+/// none of which is JSON. Each becomes `null`, so one dead sensor costs its own key rather
+/// than the whole packet. Text inside strings is left alone.
+fn without_non_finite(text: &str) -> std::borrow::Cow<'_, str> {
+    const TOKENS: [&str; 4] = ["NAN", "-INF", "+INF", "INF"];
+    if !text.contains("NAN") && !text.contains("INF") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+        } else if let Some(token) = TOKENS.iter().find(|t| {
+            rest.starts_with(**t)
+                && !rest[t.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|n| n.is_ascii_alphanumeric())
+        }) {
+            out.push_str("null");
+            rest = &rest[token.len()..];
+            continue;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -257,6 +302,60 @@ mod tests {
             r#"{"airtemp_f":68.4,"soil_vwc_1":0.31,"tc_string":[1,2,3]}"#,
         );
         assert_eq!(r.out_temp, Some(68.4));
+    }
+
+    /// A sensor that fails to read is written as a bare `NAN` (or `INF`/`-INF`), which is
+    /// not JSON. That one value is absent; the rest of the packet still decodes.
+    #[test]
+    fn a_failed_sensor_is_absent_and_does_not_fail_the_packet() {
+        // Captured from a live datalogger whose barometer had stopped reading.
+        let r = decode(
+            &CampbellAscii::default(),
+            r#"{"batt_volt":12.475384,"airtemp_f":26.387600,"rh":100.000000,"baro":NAN,"baro_temp_f":30.434000,"slr_mj":0.000000,"slr_w":0.000000,"rain_in":0.000000,"wind_s":8.785000,"wind_d":65}"#,
+        );
+        assert_eq!(r.barometer, None);
+        assert_eq!(r.out_temp, Some(26.3876));
+        assert_eq!(r.out_humidity, Some(100.0));
+        assert_eq!(r.wind_speed, Some(8.785));
+        assert_eq!(r.wind_dir, Some(65.0));
+
+        let r = decode(
+            &CampbellAscii::default(),
+            r#"{"slr_w":INF, "wind_s":-INF,"rh":+INF,"airtemp_f":NAN}"#,
+        );
+        assert_eq!(r.solar_watts, None);
+        assert_eq!(r.wind_speed, None);
+        assert_eq!(r.out_humidity, None);
+        assert_eq!(r.out_temp, None);
+    }
+
+    /// A BaroVUE that answers 0 hPa still gets the program's altitude correction added,
+    /// which arrives as ~6.15 inHg. No sea-level pressure is that low, so it is absent.
+    #[test]
+    fn an_impossible_barometer_is_absent() {
+        let codec = CampbellAscii::default();
+        for bad in ["6.148512", "0.0", "40.1", "-3"] {
+            let r = decode(&codec, &format!(r#"{{"baro":{bad},"airtemp_f":30.0}}"#));
+            assert_eq!(r.barometer, None, "{bad}");
+            assert_eq!(r.out_temp, Some(30.0));
+        }
+        for good in ["25.5", "29.92", "32.2"] {
+            let r = decode(&codec, &format!(r#"{{"baro":{good}}}"#));
+            assert!(r.barometer.is_some(), "{good}");
+        }
+    }
+
+    /// Only a bare value is rewritten: the same letters inside a string are left alone.
+    #[test]
+    fn nan_inside_a_string_is_not_rewritten() {
+        assert_eq!(
+            without_non_finite(r#"{"note":"NAN, INF","baro":NAN}"#),
+            r#"{"note":"NAN, INF","baro":null}"#
+        );
+        assert_eq!(
+            without_non_finite(r#"{"q":"a\"NAN","x":1}"#),
+            r#"{"q":"a\"NAN","x":1}"#
+        );
     }
 
     #[test]
