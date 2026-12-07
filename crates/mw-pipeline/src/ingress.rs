@@ -68,7 +68,9 @@ use std::sync::Arc;
 use mw_component::{
     AcceptError, Accepted, AdmitError, Admitted, FrameMeta, Ingress, Reject, StationRegistry,
 };
-use mw_types::{Classify, DisplayChain, Envelope, OriginId, PartialReading, PathSet};
+use mw_types::{
+    Classify, DisplayChain, Envelope, OriginId, PartialReading, PathSet, StationKey,
+};
 use prost::Message as _;
 use tracing::{error, warn};
 
@@ -109,6 +111,8 @@ pub struct IngressStats {
     pub dropped_spool_full: u64,
     /// Envelopes the dedup gate already had.
     pub duplicates: u64,
+    /// Values (not readings) dropped for being outside their metric's believable range.
+    pub implausible_values: u64,
 }
 
 impl std::fmt::Debug for SpoolIngress {
@@ -142,6 +146,19 @@ impl SpoolIngress {
             .stats
             .lock()
             .expect("the ingress counters are not poisoned"));
+    }
+
+    /// Count and log one value dropped for being outside its metric's believable range.
+    fn note_implausible(&self, station: &StationKey, d: &mw_types::Implausible) {
+        m::implausible(d.name);
+        self.count(|s| s.implausible_values += 1);
+        warn!(
+            %station,
+            metric = d.name,
+            value = d.value,
+            range = ?d.range,
+            "a value outside what its metric can be was dropped from a reading"
+        );
     }
 
     /// The spool behind it, for the fan-out and for a test.
@@ -188,6 +205,11 @@ impl SpoolIngress {
             let mut reading = partial.values.clone();
             reading.time = observed_at;
             reading.station_id = station.as_str().to_string();
+            // Before enrich, so no derived value is computed from an impossible input. A
+            // reading left with nothing is refused by the empty-reading check below.
+            for d in reading.drop_implausible() {
+                self.note_implausible(&station, &d);
+            }
             // The enrich stage (**R1**, W3 §2.5): pure, idempotent, writing a metric only
             // where the value is `None`. After this line, storage, the snapshot and every
             // peer see the same enriched reading, which is the whole reason it is here
