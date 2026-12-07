@@ -366,8 +366,23 @@ pub fn registry_internal(reg: &Registry) -> Result<(), String> {
 
     // Believable ranges (docs/metric-registry.md §1.6).
     for u in &reg.units {
-        if let Some(r) = u.range {
-            check_range(&mut errs, &format!("unit '{}'", u.name), r);
+        match (u.range, u.range_exempt.as_deref().map(str::trim)) {
+            (Some(r), None) => check_range(&mut errs, &format!("unit '{}'", u.name), r),
+            (None, Some(why)) if !why.is_empty() => {}
+            (None, Some(_)) => errs.push(format!(
+                "FATAL: unit '{}' has an empty range_exempt. Say why its values are not checked.",
+                u.name
+            )),
+            (None, None) => errs.push(format!(
+                "FATAL: unit '{}' declares neither `range` nor `range_exempt`.\n\
+                 \x20      Every numeric value is range-checked at ingest: give the unit a \
+                 believable [min, max], or say why it has none.",
+                u.name
+            )),
+            (Some(_), Some(_)) => errs.push(format!(
+                "FATAL: unit '{}' declares both `range` and `range_exempt`. Pick one.",
+                u.name
+            )),
         }
     }
     for m in &reg.metrics {
@@ -1354,7 +1369,7 @@ range = [-100.0, 160.0]
     #[test]
     fn two_units_differing_only_in_case_are_fatal() {
         let toml = format!(
-            "{PRELUDE}\n[[unit]]\nname = \"degf\"\nlabel = \"degrees\"\n\n{}",
+            "{PRELUDE}\n[[unit]]\nname = \"degf\"\nlabel = \"degrees\"\nrange_exempt = \"test\"\n\n{}",
             metric("a", "ca", 4, "")
         );
         let r: Registry = toml::from_str(&toml).expect("fixture parses");
@@ -1368,7 +1383,7 @@ range = [-100.0, 160.0]
     #[test]
     fn a_unit_declared_twice_is_fatal() {
         let toml = format!(
-            "{PRELUDE}\n[[unit]]\nname = \"degF\"\nlabel = \"\u{b0}F\"\n\n{}",
+            "{PRELUDE}\n[[unit]]\nname = \"degF\"\nlabel = \"\u{b0}F\"\nrange_exempt = \"test\"\n\n{}",
             metric("a", "ca", 4, "")
         );
         let r: Registry = toml::from_str(&toml).expect("fixture parses");
@@ -1391,7 +1406,7 @@ range = [-100.0, 160.0]
             r#""deg F""#,
         ] {
             let toml = format!(
-                "{PRELUDE}\n[[unit]]\nname = {bad}\nlabel = \"x\"\n\n{}",
+                "{PRELUDE}\n[[unit]]\nname = {bad}\nlabel = \"x\"\nrange_exempt = \"test\"\n\n{}",
                 metric("a", "ca", 4, "")
             );
             let r: Registry = toml::from_str(&toml).expect("fixture parses");
@@ -1415,7 +1430,7 @@ range = [-100.0, 160.0]
     #[test]
     fn an_empty_unit_label_is_allowed() {
         let toml = format!(
-            "{PRELUDE}\n[[unit]]\nname = \"state\"\nlabel = \"\"\n\n{}",
+            "{PRELUDE}\n[[unit]]\nname = \"state\"\nlabel = \"\"\nrange_exempt = \"test\"\n\n{}",
             metric("a", "ca", 4, "").replace("unit = \"degF\"", "unit = \"state\"")
         );
         let r: Registry = toml::from_str(&toml).expect("fixture parses");
@@ -1478,5 +1493,29 @@ range = [-100.0, 160.0]
         assert_eq!(r.range_of(&r.metrics[0]), Some([0.0, 1.0]));
         let r = reg(&metric("a", "ca", 4, ""));
         assert_eq!(r.range_of(&r.metrics[0]), Some([-100.0, 160.0]));
+    }
+
+    #[test]
+    fn a_unit_with_neither_range_nor_exemption_is_fatal() {
+        let bare = PRELUDE.replace("range = [-100.0, 160.0]\n", "");
+        let r: Registry =
+            toml::from_str(&format!("{bare}\n{}", metric("a", "ca", 4, ""))).expect("parses");
+        let e = registry_internal(&r).unwrap_err();
+        assert!(
+            e.contains("unit 'degF' declares neither `range` nor `range_exempt`"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_unit_with_both_range_and_exemption_is_fatal() {
+        let both = PRELUDE.replace(
+            "range = [-100.0, 160.0]\n",
+            "range = [-100.0, 160.0]\nrange_exempt = \"why\"\n",
+        );
+        let r: Registry =
+            toml::from_str(&format!("{both}\n{}", metric("a", "ca", 4, ""))).expect("parses");
+        let e = registry_internal(&r).unwrap_err();
+        assert!(e.contains("unit 'degF' declares both"), "{e}");
     }
 }
