@@ -670,9 +670,10 @@ fn rust_metrics(reg: &Registry) -> String {
             .iter()
             .map(|k| format!("\"{k}\""))
             .collect();
-        let range = reg
-            .range_of(m)
-            .map_or_else(|| "None".to_string(), |[lo, hi]| format!("Some(({lo:?}, {hi:?}))"));
+        let range = reg.range_of(m).map_or_else(
+            || "None".to_string(),
+            |[lo, hi]| format!("Some(({lo:?}, {hi:?}))"),
+        );
         let _ = writeln!(
             s,
             "    MetricMeta {{ key: MetricKey::{}, name: \"{}\", column: \"{}\", \

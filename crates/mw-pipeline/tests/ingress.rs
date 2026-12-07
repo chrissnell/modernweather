@@ -900,7 +900,10 @@ async fn a_reading_whose_only_value_is_impossible_is_rejected_as_empty() {
     );
 
     let admitted = ingress
-        .admit(&[partial(clock.now(), 6.148)], &frame("station:campbell", clock.now()))
+        .admit(
+            &[partial(clock.now(), 6.148)],
+            &frame("station:campbell", clock.now()),
+        )
         .await
         .expect("the frame resolved");
     assert_eq!(admitted.accepted, 0);
@@ -931,5 +934,9 @@ async fn accept_drops_an_impossible_value_a_peer_sent() {
     let read = s.read_after(Seq::new(0), 10).expect("readable");
     let reading = &read.envelopes[0].1.reading;
     assert_eq!(reading.out_humidity, None);
-    assert_eq!(reading.barometer, Some(29.92), "the rest of the reading is kept");
+    assert_eq!(
+        reading.barometer,
+        Some(29.92),
+        "the rest of the reading is kept"
+    );
 }

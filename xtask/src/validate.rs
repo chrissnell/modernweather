@@ -1484,7 +1484,10 @@ range = [-100.0, 160.0]
             .replace("sql_type = \"float4\"", "sql_type = \"text\"")
             .replace("proto_type = \"float\"", "proto_type = \"string\"");
         let e = registry_internal(&reg(&text)).unwrap_err();
-        assert!(e.contains("metric 'a' is Text and cannot have a range"), "{e}");
+        assert!(
+            e.contains("metric 'a' is Text and cannot have a range"),
+            "{e}"
+        );
     }
 
     #[test]

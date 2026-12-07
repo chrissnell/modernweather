@@ -68,9 +68,7 @@ use std::sync::Arc;
 use mw_component::{
     AcceptError, Accepted, AdmitError, Admitted, FrameMeta, Ingress, Reject, StationRegistry,
 };
-use mw_types::{
-    Classify, DisplayChain, Envelope, OriginId, PartialReading, PathSet, StationKey,
-};
+use mw_types::{Classify, DisplayChain, Envelope, OriginId, PartialReading, PathSet, StationKey};
 use prost::Message as _;
 use tracing::{error, warn};
 

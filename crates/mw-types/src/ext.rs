@@ -22,8 +22,8 @@ impl Reading {
             .iter()
             .filter_map(|m| {
                 let value = self.get(m.key)?;
-                let believable = value.is_finite()
-                    && m.range.is_none_or(|(lo, hi)| (lo..=hi).contains(&value));
+                let believable =
+                    value.is_finite() && m.range.is_none_or(|(lo, hi)| (lo..=hi).contains(&value));
                 (!believable).then_some(Implausible {
                     key: m.key,
                     name: m.name,
