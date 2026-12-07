@@ -579,7 +579,21 @@ fn rust_reading(reg: &Registry) -> String {
     // enumerating. `return false` rather than falling through, so the `true` below is
     // reached only by an arm that actually wrote something.
     s.push_str("            _ => return false,\n");
-    s.push_str("        }\n        true\n    }\n}\n");
+    s.push_str("        }\n        true\n    }\n\n");
+    s.push_str(
+        "    /// Remove one metric's value, as if the station had not reported it.\n\
+         \x20   pub fn clear(&mut self, key: MetricKey) {\n\
+         \x20       match key {\n",
+    );
+    for m in reg.live_metrics() {
+        let _ = writeln!(
+            s,
+            "            MetricKey::{} => self.{} = None,",
+            pascal(&m.key),
+            rust_ident(&m.key)
+        );
+    }
+    s.push_str("        }\n    }\n}\n");
     s
 }
 
@@ -640,6 +654,9 @@ fn rust_metrics(reg: &Registry) -> String {
          \x20   /// JSON keys the frozen legacy REST surface uses for this metric. Plural\n\
          \x20   /// because the shipped surface duplicates two of them.\n\
          \x20   pub legacy_rest_keys: &'static [&'static str],\n\
+         \x20   /// Believable values, inclusive (metrics/registry.toml). `None` for a metric\n\
+         \x20   /// whose unit is `range_exempt`. A value outside it is dropped at ingest.\n\
+         \x20   pub range: Option<(f64, f64)>,\n\
          }\n\n",
     );
     let _ = writeln!(
@@ -653,11 +670,14 @@ fn rust_metrics(reg: &Registry) -> String {
             .iter()
             .map(|k| format!("\"{k}\""))
             .collect();
+        let range = reg
+            .range_of(m)
+            .map_or_else(|| "None".to_string(), |[lo, hi]| format!("Some(({lo:?}, {hi:?}))"));
         let _ = writeln!(
             s,
             "    MetricMeta {{ key: MetricKey::{}, name: \"{}\", column: \"{}\", \
              label: \"{}\", unit: \"{}\", tier: Tier::{}, sql_type: SqlType::{:?}, \
-             field_number: {}, legacy_rest_keys: &[{}] }},",
+             field_number: {}, legacy_rest_keys: &[{}], range: {} }},",
             pascal(&m.key),
             m.key,
             m.column,
@@ -669,7 +689,8 @@ fn rust_metrics(reg: &Registry) -> String {
             },
             m.sql_type,
             m.field_number,
-            keys.join(", ")
+            keys.join(", "),
+            range
         );
     }
     s.push_str("];\n\n");
