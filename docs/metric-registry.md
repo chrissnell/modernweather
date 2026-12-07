@@ -279,7 +279,8 @@ not have one. At ingest, `mw-pipeline` drops any value outside its range, and an
 infinity, before enrich — on both `admit` and `accept` — keeping the rest of the reading.
 Each drop is a warning and a `mw_implausible_values_total{metric}` increment. Ranges are
 wide on purpose: they catch a failing sensor, not unusual weather. Ranges are not allocated
-identifiers, so changing one is not a snapshot change.
+identifiers, so changing one is not a snapshot change. A collector re-checks what its satellites
+send, so a widened range takes effect across a fleet only once the collectors run it.
 
 ---
 

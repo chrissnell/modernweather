@@ -940,3 +940,33 @@ async fn accept_drops_an_impossible_value_a_peer_sent() {
         "the rest of the reading is kept"
     );
 }
+
+/// The snow gauge reports an overshoot below its base as a negative depth, and the owner
+/// asked for it to be kept (see `mw_codec::snowgauge`): frost heave and a drifting
+/// calibration show up there.
+#[tokio::test]
+async fn a_negative_snow_depth_is_kept() {
+    let scratch = Scratch::new("negative-snow");
+    let clock = TestClock::fixed();
+    let s = spool(scratch.spool(), node(1), &clock);
+    let ingress = SpoolIngress::new(
+        Arc::clone(&s),
+        CountingRegistry::resolving("backyard") as Arc<_>,
+    );
+
+    let batch = vec![PartialReading::at(
+        clock.now(),
+        mw_types::Reading {
+            snow_depth: Some(-12.0),
+            ..mw_types::Reading::default()
+        },
+    )];
+    let admitted = ingress
+        .admit(&batch, &frame("station:snow", clock.now()))
+        .await
+        .expect("the frame resolved");
+    assert_eq!(admitted.accepted, 1);
+    assert_eq!(ingress.stats().implausible_values, 0);
+    let stored = s.read_after(Seq::new(0), 10).expect("readable");
+    assert_eq!(stored.envelopes[0].1.reading.snow_depth, Some(-12.0));
+}

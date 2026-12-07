@@ -1496,6 +1496,9 @@ proto_name = "snowDepth"
 proto_type = "float"
 label = "Snow depth"
 unit = "mm"
+# Negative is an overshoot below the gauge's base, kept by the owner's decision
+# (2026-11-21): it shows frost heave and calibration drift.
+range = [-10000.0, 10000.0]
 tier = "core"
 aggregates = ["mean", "min", "max"]
 levels = ["1m", "5m", "1h", "1d"]
