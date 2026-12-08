@@ -314,11 +314,17 @@ reconcile() {
   # compared nothing -- the shape docs/reconciliation.md G-1 names.
   local raw_list tbl_list compared=0
   raw_list="$WORK/reconcile.raw"; tbl_list="$WORK/reconcile.tables"
+  # Only the years restored are compared: MW_REHEARSAL_YEARS bounds the restore, and a year
+  # left out of it is empty here by design, not a mismatch.
+  local years="${MW_REHEARSAL_YEARS:-}"
   python3 -c '
 import json, sys
 m = json.load(open(sys.argv[1]))
+want = set(sys.argv[2].split())
 for y, e in sorted(m["objects"]["raw"].items()):
-    print("|".join([y, ",".join(e["columns"]), e["sha256"] or "", str(e["rows"])]))' "$man" >"$raw_list" \
+    if want and y not in want:
+        continue
+    print("|".join([y, ",".join(e["columns"]), e["sha256"] or "", str(e["rows"])]))' "$man" "$years" >"$raw_list" \
     || no_verdict "the manifest's raw section could not be read, so nothing was compared"
   python3 -c '
 import json, sys
@@ -372,6 +378,15 @@ for t, e in sorted(m["objects"]["tables"].items()):
   # count the manifest itself declares.
   local raw_want tbl_want raw_got tbl_got
   raw_want="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["objects"]["raw"]))' "$man")"
+  if [ -n "$years" ]; then
+    # Every requested year must be in the manifest: one that is not was restored from nothing.
+    local y_req
+    for y_req in $years; do
+      grep -q "^$y_req|" "$raw_list" || no_verdict "MW_REHEARSAL_YEARS asks for $y_req and the
+      manifest declares no raw object for it, so that year was not compared."
+    done
+    raw_want="$(wc -w <<<"$years" | tr -d ' ')"
+  fi
   tbl_want="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["objects"]["tables"]))' "$man")"
   raw_got="$(wc -l <"$raw_list")"; tbl_got="$(wc -l <"$tbl_list")"
   [ "$raw_want" -gt 0 ] || no_verdict "the manifest declares no raw year, so there is nothing
