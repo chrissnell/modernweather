@@ -186,10 +186,16 @@ backup:
   # `latest.json` is never pruned; this bounds only the timestamped manifests beside it.
   manifestRetentionDays: 90
 
-  # The daemon's config.db is on the DAEMON's volume, which this job does not mount, so
-  # there is nothing here for it to dump. §7.5 does count config.db as irreplaceable -- it
-  # is backed up where it lives.
-  allowNoConfigDb: true
+  # The daemon's config.db: station calibration, certificates and website configuration,
+  # none of which a human can re-derive (§7.5). The job mounts the daemon's volume
+  # read-only and copies the file from it.
+  configDb:
+    enabled: true
+    # The daemon's claim. Empty means the name the parent chart gives it when
+    # `persistence.existingClaim` is not set.
+    claimName: ""
+    # The file's path inside that volume: `configPath` relative to the daemon's mount.
+    file: config.db
 
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3

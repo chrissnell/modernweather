@@ -36,3 +36,17 @@ chart documents was the one the guard skipped.
 */ -}}
 {{- fail "ingress.enabled is true with no ingress.className: the default IngressClass is a cluster-wide setting this chart cannot see, so an Ingress with no class silently takes whatever it happens to be. Name the class." -}}
 {{- end -}}
+
+{{- $db := .Values.timescaledb -}}
+{{- if and $db.enabled $db.backup.enabled $db.backup.configDb.enabled -}}
+{{- /*
+The weekly backup copies config.db off the daemon's volume, and the database subchart
+cannot see this chart's values to find it.
+*/ -}}
+{{- if not .Values.persistence.enabled -}}
+{{- fail "persistence.enabled is false, so config.db is on a scratch volume the weekly backup cannot reach. Enable persistence, or set timescaledb.backup.configDb.enabled=false to back up without the station settings." -}}
+{{- end -}}
+{{- if and .Values.persistence.existingClaim (ne .Values.persistence.existingClaim $db.backup.configDb.claimName) -}}
+{{- fail (printf "persistence.existingClaim is %q: set timescaledb.backup.configDb.claimName to the same name so the weekly backup can copy config.db from it." .Values.persistence.existingClaim) -}}
+{{- end -}}
+{{- end -}}

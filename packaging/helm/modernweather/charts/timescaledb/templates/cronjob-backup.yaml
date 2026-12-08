@@ -72,6 +72,29 @@ spec:
                   # environment and libpq uses it whenever the URL carries no password, so
                   # the secret never reaches a URL parser at all.
                   export DATABASE_URL="postgresql://{{ .Values.auth.username }}@{{ include "timescaledb.rwHost" . }}/{{ .Values.auth.database }}"
+                  {{- if .Values.backup.configDb.enabled }}
+                  # The daemon keeps config.db open in WAL mode, so committed changes can sit
+                  # in config.db-wal until a checkpoint. Copy both, then let SQLite fold the
+                  # WAL into one self-contained file. The file changes rarely, so a copy
+                  # taken while the daemon runs is a consistent one.
+                  mkdir -p /tmp/config
+                  for f in {{ .Values.backup.configDb.file | quote }} {{ printf "%s-wal" .Values.backup.configDb.file | quote }}; do
+                    if [ -f "/daemon-data/$f" ]; then cp "/daemon-data/$f" /tmp/config/; fi
+                  done
+                  if [ -f /tmp/config/{{ .Values.backup.configDb.file | base | quote }} ]; then
+                    python3 -I - /tmp/config/{{ .Values.backup.configDb.file | base | quote }} /tmp/config.db <<'PY'
+                  import sqlite3, sys
+                  src = sqlite3.connect(sys.argv[1])
+                  check = src.execute("PRAGMA integrity_check").fetchone()[0]
+                  if check != "ok":
+                      sys.exit("config.db fails integrity_check: " + check)
+                  src.execute("VACUUM INTO ?", (sys.argv[2],))
+                  PY
+                  fi
+                  # A missing file stops the run: offsite-backup.sh refuses an archive
+                  # without config.db unless told otherwise.
+                  export MW_CONFIG_DB=/tmp/config.db
+                  {{- end }}
                   echo "layout version $(/backup/offsite-backup.sh layout-version)"
                   /backup/offsite-backup.sh plan
                   /backup/offsite-backup.sh dump
@@ -79,13 +102,7 @@ spec:
                 {{- include "timescaledb.backupEnv" . | nindent 16 }}
                 - name: MW_BACKUP_MANIFEST_RETENTION_DAYS
                   value: {{ .Values.backup.manifestRetentionDays | quote }}
-                {{- if .Values.backup.allowNoConfigDb }}
-                {{- /*
-                The daemon's SQLite configuration database lives on the DAEMON's volume,
-                which this job does not mount, so there is nothing here to dump. §7.5
-                does list config.db as irreplaceable; it is backed up where it lives, not
-                from the database's job.
-                */}}
+                {{- if not .Values.backup.configDb.enabled }}
                 - name: MW_BACKUP_ALLOW_NO_CONFIG_DB
                   value: "1"
                 {{- end }}
@@ -109,6 +126,11 @@ spec:
                   readOnly: true
                 - name: tmp
                   mountPath: /tmp
+                {{- if .Values.backup.configDb.enabled }}
+                - name: daemon-data
+                  mountPath: /daemon-data
+                  readOnly: true
+                {{- end }}
           volumes:
             - name: shared
               emptyDir: {}
@@ -124,6 +146,12 @@ spec:
                 sizeLimit: {{ . | quote }}
                 {{- else }} {}
                 {{- end }}
+            {{- if .Values.backup.configDb.enabled }}
+            - name: daemon-data
+              persistentVolumeClaim:
+                claimName: {{ include "timescaledb.configDbClaim" . }}
+                readOnly: true
+            {{- end }}
             - name: backup-scripts
               configMap:
                 name: {{ printf "%s-backup-scripts" (include "timescaledb.fullname" .) }}

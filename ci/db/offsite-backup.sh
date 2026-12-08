@@ -134,6 +134,7 @@ RELATIONS=(
   "snow_totals_cache|copy|cache, same reasoning"
   "forecasts|copy|the read side of the frozen forecast endpoint"
   "alerts|copy|the rows the aeris:alerts:* components write. Small, updated in place, and a past alert cannot be re-fetched -- the Aeris endpoint serves current ones. Included on almanac_cache's reasoning: excluding it is not worth the thought (7.5)"
+  "alert_fetches|copy|each station's last successful aeris:alerts fetch. /api/alerts shows only the alerts that fetch contained, so alerts restored without it would show none"
   "snow_depth_estimates|copy|snow:smoothing's output, and snowlast24 is max-min over THIS smoothed series rather than over the raw gauge distance. A hypertable, not a continuous aggregate, so A-W9-2 does not apply and it loads back. Not rebuildable by a refresh either: rate_limit carries each estimate forward into the next, so the series is recursive over its own output and no CREATE MATERIALIZED VIEW can express it"
   "snow_events|copy|snow:events' output, detected by changepoint detection over a median-filtered series. Same reasoning as the estimates, and the website's accumulation bands read it"
   "observations_1m|skip|aggregate level: disposable (D-15), rebuilt on restore, and A-W9-2 makes loading it impossible anyway"
@@ -332,24 +333,25 @@ MANIFEST_PARTS=()
 STAMP=""
 METER_SHA=""
 METER_BYTES=""
+METER_ROWS=""
 UPLOADED_BYTES=""
 
-# Passes stdin through to stdout, recording sha256 and byte count. One process rather than
+# Passes stdin through to stdout, recording sha256, byte count and line count. One process rather than
 # two `tee >(...)`: process substitutions are not reaped by the pipeline, so their output
 # files can still be empty when rclone returns, and a manifest with a blank digest in it is
 # worse than no manifest.
 meter_file=""
 meter() { python3 -c '
 import sys, hashlib
-h = hashlib.sha256(); n = 0
+h = hashlib.sha256(); n = 0; lines = 0
 out = sys.stdout.buffer
 while True:
     b = sys.stdin.buffer.read(1 << 20)
     if not b:
         break
-    h.update(b); n += len(b); out.write(b)
+    h.update(b); n += len(b); lines += b.count(b"\n"); out.write(b)
 out.flush()
-open(sys.argv[1], "w").write(h.hexdigest() + " " + str(n))' "$meter_file"; }
+open(sys.argv[1], "w").write(h.hexdigest() + " " + str(n) + " " + str(lines))' "$meter_file"; }
 
 # The digest recorded is of the data as the PRODUCER emitted it, before gzip: gzip output is
 # not byte-stable across versions and implementations, and the COPY stream is. That is also
@@ -359,6 +361,8 @@ begin_meter() { meter_file="$(mktemp)"; }
 end_meter() {
   METER_SHA="$(cut -d' ' -f1 "$meter_file")"
   METER_BYTES="$(cut -d' ' -f2 "$meter_file")"
+  # Lines are rows only for a COPY text stream, which escapes newlines inside values.
+  METER_ROWS="$(cut -d' ' -f3 "$meter_file")"
   rm -f "$meter_file"
 }
 stored_bytes() {
@@ -478,7 +482,6 @@ cmd_dump() {
       fi
     fi
     if [ "$want" = "1" ]; then
-      [ -n "$rows" ] || rows="$(year_rows "$y")"
       begin_meter
       psql_ -c "COPY (SELECT $raw_cols FROM observations
                        WHERE time >= '$y-01-01 00:00:00+00'::timestamptz
@@ -486,6 +489,9 @@ cmd_dump() {
                        ORDER BY station_id, time) TO STDOUT" \
         | meter | gzip -6 | rclone_ rcat "$(obj_raw "$y")"
       end_meter
+      # Counted from the stream, not by a count(*) beside it: readings keep arriving during
+      # a dump, and a count taken a moment earlier disagrees with the object it describes.
+      rows="$METER_ROWS"
       stored_bytes "$(obj_raw "$y")"
       printf '  %s  %s rows  %s uncompressed  %s stored  sha256 %s\n' \
              "$y" "$rows" "$(human "$METER_BYTES")" "$(human "$UPLOADED_BYTES")" "${METER_SHA:0:16}"
@@ -512,8 +518,8 @@ cmd_dump() {
       printf '  %-24s ABSENT     not in this database yet\n' "$r"
       MANIFEST_PARTS+=("absent|$r|-|-|-|-|-|-|0"); continue
     fi
-    rows="$(psqlv_ -c "SELECT count(*) FROM public.$r")"
     if [ "$mode" = "pgdump" ]; then
+      rows="$(psqlv_ -c "SELECT count(*) FROM public.$r")"
       begin_meter
       dump_pgdump "$r" | meter | rclone_ rcat "$(obj_pgdump "$r")"
       end_meter
@@ -537,6 +543,7 @@ cmd_dump() {
       psql_ -c "COPY (SELECT $cols FROM public.$r ORDER BY $cols) TO STDOUT" \
         | meter | gzip -6 | rclone_ rcat "$(obj_table "$r")"
       end_meter
+      rows="$METER_ROWS"
       stored_bytes "$(obj_table "$r")"
       printf '  %-24s copy       %s rows  %s  sha256 %s\n' \
              "$r" "$rows" "$(human "$METER_BYTES")" "${METER_SHA:0:16}"

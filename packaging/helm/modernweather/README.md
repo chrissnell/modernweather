@@ -85,6 +85,7 @@ because "set the database up the way we like it" includes them.
 | Mechanism | `ci/db/offsite-backup.sh` — `pg_dump` plus an aggregate refresh on restore, per D-6. No bespoke tool |
 | The script | `files/offsite-backup.sh` is a **symlink** to `ci/db/offsite-backup.sh`. Helm follows it and inlines the content when packaging, so the repository holds one copy and there is no second to drift |
 | Backup job | Mounts that script from a ConfigMap, because it must not depend on GitHub being up at 04:00 on a Sunday |
+| Station settings | The backup job mounts the daemon's volume read-only and copies `config.db` (with its `-wal`, folded in) into the archive. It finds the volume by the name this chart gives it; with `persistence.existingClaim`, set `timescaledb.backup.configDb.claimName` to the same name. `timescaledb.backup.configDb.enabled: false` backs up without it |
 | Rehearsal job | **Fetches `main` at run time, deliberately.** Its question is whether *today's* restore path can read the archive you have; a pinned script freezes that question |
 | Required | `backup.bucket` and `backup.credentials.existingSecret` (keys `accessKeyId`, `secretAccessKey`, `endpoint` — the endpoint is in the Secret because it contains the account id) |
 
