@@ -87,7 +87,10 @@ spec:
                   # hand-built `<repo>-<ref>` missed it -- failing with a bare `No such
                   # file or directory` before the NO VERDICT guard below, which exists to
                   # prevent exactly that message. Asking tar what it wrote cannot drift.
-                  src="$(tar tzf src.tar.gz | head -1 | cut -d/ -f1)"
+                  # sed, not head: head exits after one line, tar takes SIGPIPE on a
+                  # listing larger than the pipe buffer, and pipefail turns that into
+                  # exit 141 before anything is printed.
+                  src="$(tar tzf src.tar.gz | sed -n '1s|/.*||p')"
                   tar xzf src.tar.gz
                   cd "$src"
 
