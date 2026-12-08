@@ -341,6 +341,9 @@ pub struct Accepted {
     pub duplicates: u32,
     /// How many failed a per-envelope check.
     pub rejected: u32,
+    /// Of `rejected`, how many were refused for a reason this node's state earned
+    /// ([`Reject::is_transient`]), so the sender must re-send them rather than move past.
+    pub transient: u32,
 }
 
 /// Why a frame could not be admitted.

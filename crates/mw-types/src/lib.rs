@@ -24,6 +24,7 @@
 
 mod envelope;
 mod error;
+mod ext;
 mod generated;
 mod id;
 mod partial;
@@ -41,6 +42,7 @@ pub use generated::reading::{MetricValue, Reading};
 
 pub use envelope::{Envelope, ForwardRefused, PathProblem, PathSet, Provenance};
 pub use error::{Class, Classify, DisplayChain};
+pub use ext::Implausible;
 pub use id::{OriginId, Seq, StationId, StationKey, WebsiteId};
 pub use partial::PartialReading;
 pub use window::{Agg, Window};

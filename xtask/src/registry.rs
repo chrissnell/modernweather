@@ -34,6 +34,13 @@ pub struct Registry {
 pub struct Unit {
     pub name: String,
     pub label: String,
+    /// Believable values for every metric in this unit, `[min, max]` inclusive. A value
+    /// outside it is dropped at ingest.
+    #[serde(default)]
+    pub range: Option<[f64; 2]>,
+    /// Why this unit's values are not range-checked. Exactly one of this and `range`.
+    #[serde(default)]
+    pub range_exempt: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,6 +129,9 @@ pub struct Metric {
     pub mean_representation: Option<MeanRepr>,
     #[serde(default)]
     pub note: Option<String>,
+    /// Overrides the unit's `range` for this metric alone.
+    #[serde(default)]
+    pub range: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -480,6 +490,16 @@ pub fn agg_columns_for(
 }
 
 impl Registry {
+    /// The believable range for `m`: its own, else its unit's.
+    pub fn range_of(&self, m: &Metric) -> Option<[f64; 2]> {
+        m.range.or_else(|| {
+            self.units
+                .iter()
+                .find(|u| u.name == m.unit)
+                .and_then(|u| u.range)
+        })
+    }
+
     pub fn load(path: &Path) -> Result<Registry, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))

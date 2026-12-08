@@ -48,6 +48,10 @@ use crate::spool::CursorState;
 /// rather than as the first increment.
 pub fn register() {
     metrics::describe_counter!(
+        "mw_implausible_values_total",
+        "Values dropped at ingest for being outside their metric's believable range, by metric"
+    );
+    metrics::describe_counter!(
         "mw_readings_ingested_total",
         "Readings sealed into an envelope and durably appended"
     );
@@ -198,6 +202,11 @@ const DROPPED_REASONS: &[&str] = &["spool_full", "lagged", "out_of_range"];
 /// A frame or an envelope refused before anything was stored.
 pub fn rejected(reason: Reject, n: u64) {
     metrics::counter!("mw_readings_rejected_total", "reason" => reason.as_str()).increment(n);
+}
+
+/// One value dropped at ingest for being outside its metric's believable range.
+pub fn implausible(metric: &'static str) {
+    metrics::counter!("mw_implausible_values_total", "metric" => metric).increment(1);
 }
 
 /// Readings lost at the spool's ceiling (W3 §2.7).

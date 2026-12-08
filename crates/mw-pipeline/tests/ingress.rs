@@ -854,3 +854,119 @@ fn an_already_enriched_envelope_is_not_deep_copied_on_the_accept_path() {
     assert!(!mw_pipeline::enrich::derive(&mine, &meta).is_empty());
     assert!(!Arc::ptr_eq(&mine, &enriched));
 }
+
+#[tokio::test]
+async fn an_impossible_value_is_dropped_and_the_rest_of_the_reading_is_stored() {
+    let scratch = Scratch::new("implausible");
+    let clock = TestClock::fixed();
+    let s = spool(scratch.spool(), node(1), &clock);
+    let ingress = SpoolIngress::new(
+        Arc::clone(&s),
+        CountingRegistry::resolving("backyard") as Arc<_>,
+    );
+
+    // The CSI datalogger's BaroVUE answering 0 hPa, plus the program's altitude correction.
+    let batch = vec![PartialReading::at(
+        clock.now(),
+        mw_types::Reading {
+            barometer: Some(6.148),
+            out_temp: Some(26.4),
+            out_humidity: Some(100.0),
+            ..mw_types::Reading::default()
+        },
+    )];
+    let admitted = ingress
+        .admit(&batch, &frame("station:campbell", clock.now()))
+        .await
+        .expect("the frame resolved");
+    assert_eq!(admitted.accepted, 1);
+    assert_eq!(ingress.stats().implausible_values, 1);
+
+    let stored = s.read_after(Seq::new(0), 10).expect("readable");
+    let reading = &stored.envelopes[0].1.reading;
+    assert_eq!(reading.barometer, None);
+    assert_eq!(reading.out_temp, Some(26.4));
+    assert_eq!(reading.out_humidity, Some(100.0));
+}
+
+#[tokio::test]
+async fn a_reading_whose_only_value_is_impossible_is_rejected_as_empty() {
+    let scratch = Scratch::new("implausible-empty");
+    let clock = TestClock::fixed();
+    let s = spool(scratch.spool(), node(1), &clock);
+    let ingress = SpoolIngress::new(
+        Arc::clone(&s),
+        CountingRegistry::resolving("backyard") as Arc<_>,
+    );
+
+    let admitted = ingress
+        .admit(
+            &[partial(clock.now(), 6.148)],
+            &frame("station:campbell", clock.now()),
+        )
+        .await
+        .expect("the frame resolved");
+    assert_eq!(admitted.accepted, 0);
+    assert_eq!(admitted.rejected, 1);
+    assert_eq!(ingress.stats().empty_readings, 1);
+    assert_eq!(ingress.stats().implausible_values, 1);
+}
+
+#[tokio::test]
+async fn accept_drops_an_impossible_value_a_peer_sent() {
+    let scratch = Scratch::new("implausible-accept");
+    let clock = TestClock::fixed();
+    let s = spool(scratch.spool(), node(1), &clock);
+    let ingress = SpoolIngress::new(
+        Arc::clone(&s),
+        CountingRegistry::resolving("backyard") as Arc<_>,
+    );
+
+    let mut envelope = forwarded(node(7), 1, "remote", clock.now(), &[node(1)]);
+    Arc::make_mut(&mut envelope.reading).out_humidity = Some(140.0);
+    let accepted = ingress
+        .accept(&[envelope], node(7))
+        .await
+        .expect("a well-formed batch from a known peer");
+    assert_eq!(accepted.accepted, 1);
+    assert_eq!(ingress.stats().implausible_values, 1);
+
+    let read = s.read_after(Seq::new(0), 10).expect("readable");
+    let reading = &read.envelopes[0].1.reading;
+    assert_eq!(reading.out_humidity, None);
+    assert_eq!(
+        reading.barometer,
+        Some(29.92),
+        "the rest of the reading is kept"
+    );
+}
+
+/// The snow gauge reports an overshoot below its base as a negative depth, and the owner
+/// asked for it to be kept (see `mw_codec::snowgauge`): frost heave and a drifting
+/// calibration show up there.
+#[tokio::test]
+async fn a_negative_snow_depth_is_kept() {
+    let scratch = Scratch::new("negative-snow");
+    let clock = TestClock::fixed();
+    let s = spool(scratch.spool(), node(1), &clock);
+    let ingress = SpoolIngress::new(
+        Arc::clone(&s),
+        CountingRegistry::resolving("backyard") as Arc<_>,
+    );
+
+    let batch = vec![PartialReading::at(
+        clock.now(),
+        mw_types::Reading {
+            snow_depth: Some(-12.0),
+            ..mw_types::Reading::default()
+        },
+    )];
+    let admitted = ingress
+        .admit(&batch, &frame("station:snow", clock.now()))
+        .await
+        .expect("the frame resolved");
+    assert_eq!(admitted.accepted, 1);
+    assert_eq!(ingress.stats().implausible_values, 0);
+    let stored = s.read_after(Seq::new(0), 10).expect("readable");
+    assert_eq!(stored.envelopes[0].1.reading.snow_depth, Some(-12.0));
+}

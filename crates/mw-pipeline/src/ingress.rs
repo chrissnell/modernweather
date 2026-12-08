@@ -68,7 +68,7 @@ use std::sync::Arc;
 use mw_component::{
     AcceptError, Accepted, AdmitError, Admitted, FrameMeta, Ingress, Reject, StationRegistry,
 };
-use mw_types::{Classify, DisplayChain, Envelope, OriginId, PartialReading, PathSet};
+use mw_types::{Classify, DisplayChain, Envelope, OriginId, PartialReading, PathSet, StationKey};
 use prost::Message as _;
 use tracing::{error, warn};
 
@@ -109,6 +109,8 @@ pub struct IngressStats {
     pub dropped_spool_full: u64,
     /// Envelopes the dedup gate already had.
     pub duplicates: u64,
+    /// Values (not readings) dropped for being outside their metric's believable range.
+    pub implausible_values: u64,
 }
 
 impl std::fmt::Debug for SpoolIngress {
@@ -142,6 +144,19 @@ impl SpoolIngress {
             .stats
             .lock()
             .expect("the ingress counters are not poisoned"));
+    }
+
+    /// Count and log one value dropped for being outside its metric's believable range.
+    fn note_implausible(&self, station: &StationKey, d: &mw_types::Implausible) {
+        m::implausible(d.name);
+        self.count(|s| s.implausible_values += 1);
+        warn!(
+            %station,
+            metric = d.name,
+            value = d.value,
+            range = ?d.range,
+            "a value outside what its metric can be was dropped from a reading"
+        );
     }
 
     /// The spool behind it, for the fan-out and for a test.
@@ -188,6 +203,11 @@ impl SpoolIngress {
             let mut reading = partial.values.clone();
             reading.time = observed_at;
             reading.station_id = station.as_str().to_string();
+            // Before enrich, so no derived value is computed from an impossible input. A
+            // reading left with nothing is refused by the empty-reading check below.
+            for d in reading.drop_implausible() {
+                self.note_implausible(&station, &d);
+            }
             // The enrich stage (**R1**, W3 §2.5): pure, idempotent, writing a metric only
             // where the value is `None`. After this line, storage, the snapshot and every
             // peer see the same enriched reading, which is the whole reason it is here
@@ -278,6 +298,7 @@ impl SpoolIngress {
         let me = self.spool.node_id();
         let mut candidates = Vec::with_capacity(batch.len());
         let mut rejected = 0u32;
+        let mut transient = 0u32;
         for envelope in batch {
             // 2. The receive check (W7 D-7). Three of its six clauses are already
             // discharged by the type -- `Provenance::sealed` refuses a path that is empty,
@@ -287,6 +308,7 @@ impl SpoolIngress {
                 m::rejected(reason, 1);
                 self.count(|s| s.rejected += 1);
                 rejected += 1;
+                transient += u32::from(reason.is_transient());
                 continue;
             }
             // 3. `origin ∈ peer.origins`, 4. the clock-skew window and 5. the station's
@@ -304,17 +326,35 @@ impl SpoolIngress {
             // `StationMeta::EMPTY` and the three metadata-dependent columns stay `NULL`.
             // That is the right failure: a guessed latitude would put a clear-sky figure
             // in a column for a station nobody has placed.
-            // Derived from the **borrowed** envelope, before anything is cloned: this
-            // envelope's `Arc<Reading>` is shared with the caller's batch, so
-            // `Arc::make_mut` is unconditionally a 216-field deep copy and up to fifteen
-            // allocations. `derive` answers "is there anything to write" exactly and
-            // allocates nothing, so an envelope a satellite already enriched -- the
-            // common case on a collector -- costs six `is_some()` reads and no copy.
+            // Impossible values are dropped first, as on `admit`, because a satellite
+            // running an older build has not checked them. This envelope's
+            // `Arc<Reading>` is shared with the caller's batch, so `Arc::make_mut` is
+            // unconditionally a 216-field deep copy and up to fifteen allocations.
+            // `implausible` and `derive` both only read, so an envelope with nothing to
+            // drop or derive -- the common case on a collector -- is cloned as an `Arc`
+            // and never deep-copied.
+            let dropped = envelope.reading.implausible();
+            let mut candidate = envelope.clone();
+            if !dropped.is_empty() {
+                let reading = std::sync::Arc::make_mut(&mut candidate.reading);
+                for d in &dropped {
+                    reading.clear(d.key);
+                    self.note_implausible(&envelope.station, d);
+                }
+                if !carries_a_metric(reading) {
+                    m::rejected(Reject::EmptyReading, 1);
+                    self.count(|s| {
+                        s.rejected += 1;
+                        s.empty_readings += 1;
+                    });
+                    rejected += 1;
+                    continue;
+                }
+            }
             let derived = crate::enrich::derive(
-                &envelope.reading,
+                &candidate.reading,
                 &self.registry.metadata(&envelope.station),
             );
-            let mut candidate = envelope.clone();
             if !derived.is_empty() {
                 crate::enrich::apply(std::sync::Arc::make_mut(&mut candidate.reading), derived);
                 m::enriched_on_accept(1);
@@ -382,6 +422,8 @@ impl SpoolIngress {
             accepted: u32::try_from(committed.envelopes.len()).unwrap_or(u32::MAX),
             duplicates: committed.duplicates,
             rejected: rejected + committed.origin_table_full,
+            // The spool's own capacity refusal is a function of this node's state.
+            transient: transient + committed.origin_table_full,
         })
     }
 }

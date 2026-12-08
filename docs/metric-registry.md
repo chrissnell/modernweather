@@ -255,6 +255,33 @@ and `generated/ts/metrics.ts` carry the table (`UNITS`, plus `UNIT_LABELS` in Ty
 there is somewhere to render it from. An empty label is a real answer and means "no suffix":
 a state, a code, a bare index and a timestamp all have none.
 
+```toml
+[[unit]]
+name = "inHg"
+label = "inHg"
+range = [25.0, 32.5]        # believable values, inclusive
+
+[[unit]]
+name = "state"
+label = ""
+range_exempt = "an on/off or status code"
+
+[[metric]]
+key = "barom_abs_in"
+# …
+range = [10.0, 32.5]        # overrides the unit's range for this metric
+```
+
+**Believable ranges.** Every unit declares exactly one of `range` or `range_exempt` (a
+reason), and the validator makes a unit that declares neither fatal, so a new unit cannot
+skip the decision. A metric may override its unit's range; a text or timestamp metric may
+not have one. At ingest, `mw-pipeline` drops any value outside its range, and any `NaN` or
+infinity, before enrich — on both `admit` and `accept` — keeping the rest of the reading.
+Each drop is a warning and a `mw_implausible_values_total{metric}` increment. Ranges are
+wide on purpose: they catch a failing sensor, not unusual weather. Ranges are not allocated
+identifiers, so changing one is not a snapshot change. A collector re-checks what its satellites
+send, so a widened range takes effect across a fleet only once the collectors run it.
+
 ---
 
 ## 2. The committed snapshot, and what is fatal

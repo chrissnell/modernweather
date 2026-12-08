@@ -144,7 +144,7 @@ impl Codec for CampbellAscii {
             station_battery_voltage: packet.batt_volt,
             out_temp: packet.airtemp_f,
             out_humidity: packet.rh,
-            barometer: packet.baro.filter(|b| SEA_LEVEL_INHG.contains(b)),
+            barometer: packet.baro,
             extra_temp1: packet.baro_temp_f,
             solar_watts: packet.slr_w,
             solar_joules: packet.slr_mj,
@@ -164,11 +164,6 @@ impl Codec for CampbellAscii {
         Ok(vec![PartialReading::new(r)])
     }
 }
-
-/// The sea-level pressures a barometer can report, with margin past the recorded extremes
-/// (about 25.7 and 32.1 inHg). The program adds a fixed altitude correction to whatever the
-/// sensor answers, so a sensor answering 0 hPa arrives as ~6.15 inHg rather than as NAN.
-const SEA_LEVEL_INHG: std::ops::RangeInclusive<f32> = 25.0..=32.5;
 
 /// CRBasic writes a sensor that failed to read as a bare `NAN`, `INF`, `+INF` or `-INF`,
 /// none of which is JSON. Each becomes `null`, so one dead sensor costs its own key rather
@@ -327,22 +322,6 @@ mod tests {
         assert_eq!(r.wind_speed, None);
         assert_eq!(r.out_humidity, None);
         assert_eq!(r.out_temp, None);
-    }
-
-    /// A BaroVUE that answers 0 hPa still gets the program's altitude correction added,
-    /// which arrives as ~6.15 inHg. No sea-level pressure is that low, so it is absent.
-    #[test]
-    fn an_impossible_barometer_is_absent() {
-        let codec = CampbellAscii::default();
-        for bad in ["6.148512", "0.0", "40.1", "-3"] {
-            let r = decode(&codec, &format!(r#"{{"baro":{bad},"airtemp_f":30.0}}"#));
-            assert_eq!(r.barometer, None, "{bad}");
-            assert_eq!(r.out_temp, Some(30.0));
-        }
-        for good in ["25.5", "29.92", "32.2"] {
-            let r = decode(&codec, &format!(r#"{{"baro":{good}}}"#));
-            assert!(r.barometer.is_some(), "{good}");
-        }
     }
 
     /// Only a bare value is rewritten: the same letters inside a string are left alone.

@@ -540,7 +540,7 @@ mod tests {
              [[dimension]]\nkey = \"station_id\"\ncolumn = \"station_id\"\nsql_type = \"text\"\n\
              role = \"partition\"\nfield_number = 221\nproto_name = \"s\"\n\
              proto_type = \"string\"\nlabel = \"Station\"\nintroduced_in = \"0.1.0\"\n\
-             [[unit]]\nname = \"degF\"\nlabel = \"F\"\n",
+             [[unit]]\nname = \"degF\"\nlabel = \"F\"\nrange = [-100.0, 160.0]\n",
         );
         let carried: Vec<String> = carried.iter().map(|l| format!("\"{l}\"")).collect();
         let aggs = if carried.is_empty() { "" } else { "\"mean\"" };
