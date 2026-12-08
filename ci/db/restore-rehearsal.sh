@@ -514,20 +514,18 @@ phase_1_and_assert_the_bands() {
   # restore can break and there is no honest tolerance for "a reading went missing".
   #
   # The SUM is compared to a relative tolerance of 1e-4, and the reason is float4 rather
-  # than slack. `observations.outtemp` is `real`, so `sum(outtemp)` accumulates in single
-  # precision over a thousand-odd values while the aggregate's `outtemp_sum` was
-  # accumulated in double from the same inputs -- the level is the MORE accurate of the
-  # two, and the gap is ~2e-6 relative, which is float4's ~7 significant digits spread
-  # over the row count. D-12's "bit-identical to a direct scan" is about the roll-up
-  # between LEVELS, each of which carries sum and count in the same type; it does not
-  # claim a float8 roll-up equals a float4 scan, and asserting that it does would be
-  # asserting something false.
+  # than slack. `observations.outtemp` is `real`, and `sum(real)` accumulates in single
+  # precision, so the raw side casts to float8 to match the aggregate's `outtemp_sum`.
+  # Without the cast the error grows with the row count: over the 1d band's ~15M readings
+  # a float4 sum was 1.5% high while the float8 sum matched the level to 0.1. What is
+  # left is ordering noise. D-12's "bit-identical to a direct scan" is about the roll-up
+  # between LEVELS, each of which carries sum and count in the same type.
   for i in "${!LEVELS[@]}"; do
     level="${LEVELS[$i]}"; band="${BANDS[$i]}"; grain="${GRAINS[$i]}"
     read -r raw_n agg_n raw_s agg_s rel <<<"$(onv "$db" -c "
       WITH w AS (SELECT time_bucket(INTERVAL '$grain', ($anchor) - INTERVAL '$band') AS lo,
                         time_bucket(INTERVAL '$grain', ($anchor))                    AS hi),
-           r AS (SELECT count(outtemp) AS n, coalesce(sum(outtemp), 0)::numeric AS s
+           r AS (SELECT count(outtemp) AS n, coalesce(sum(outtemp::float8), 0)::numeric AS s
                    FROM observations, w WHERE time >= w.lo AND time < w.hi),
            a AS (SELECT coalesce(sum(outtemp_count), 0) AS n,
                         coalesce(sum(outtemp_sum), 0)::numeric AS s
