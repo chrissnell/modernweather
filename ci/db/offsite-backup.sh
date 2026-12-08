@@ -134,6 +134,7 @@ RELATIONS=(
   "snow_totals_cache|copy|cache, same reasoning"
   "forecasts|copy|the read side of the frozen forecast endpoint"
   "alerts|copy|the rows the aeris:alerts:* components write. Small, updated in place, and a past alert cannot be re-fetched -- the Aeris endpoint serves current ones. Included on almanac_cache's reasoning: excluding it is not worth the thought (7.5)"
+  "alert_fetches|copy|each station's last successful aeris:alerts fetch. /api/alerts shows only the alerts that fetch contained, so alerts restored without it would show none"
   "snow_depth_estimates|copy|snow:smoothing's output, and snowlast24 is max-min over THIS smoothed series rather than over the raw gauge distance. A hypertable, not a continuous aggregate, so A-W9-2 does not apply and it loads back. Not rebuildable by a refresh either: rate_limit carries each estimate forward into the next, so the series is recursive over its own output and no CREATE MATERIALIZED VIEW can express it"
   "snow_events|copy|snow:events' output, detected by changepoint detection over a median-filtered series. Same reasoning as the estimates, and the website's accumulation bands read it"
   "observations_1m|skip|aggregate level: disposable (D-15), rebuilt on restore, and A-W9-2 makes loading it impossible anyway"

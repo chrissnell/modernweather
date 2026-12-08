@@ -71,3 +71,18 @@ exec:
     - -d
     - {{ .Values.auth.database | quote }}
 {{- end -}}
+
+{{/*
+The daemon's claim, for the backup's read-only copy of config.db. This is the parent
+chart's `modernweather.fullname` idiom with the parent's chart name, because a subchart
+cannot call its parent's helpers.
+*/}}
+{{- define "timescaledb.configDbClaim" -}}
+{{- if .Values.backup.configDb.claimName -}}
+{{- .Values.backup.configDb.claimName -}}
+{{- else if contains "modernweather" .Release.Name -}}
+{{- .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-modernweather" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}

@@ -277,6 +277,11 @@ seed() {
            ('reh-b', 'UPSTREAM-2', NULL, NULL, NULL, 'Special Weather Statement', '',
             '', '', '{\"details\": {}}'::jsonb);
 
+    -- alert_fetches is keyed by station alone, so one row per station is the whole table.
+    INSERT INTO alert_fetches (station_id, fetched_at)
+    VALUES ('reh-a', now() - INTERVAL '90 minutes'),
+           ('reh-b', now() - INTERVAL '3 days');
+
     INSERT INTO snow_depth_estimates (station_id, bucket, depth_in)
     SELECT 'reh-a', b, (extract(epoch from b)::int % 97) / 10.0
       FROM generate_series(date_trunc('year', now()) - INTERVAL '1 day',
@@ -694,10 +699,36 @@ else
       server whose volume also holds production that can exhaust it; see the note in this
       script at the restore step."
   fi
-  DATABASE_URL="$BASE_URL/$DST" ci/db/offsite-backup.sh restore --into "$DST" "${years[@]}" 2>&1 | sed 's/^/  /'
+  DATABASE_URL="$BASE_URL/$DST" MW_RESTORE_CONFIG_DB="$WORK/config.restored.db" \
+    ci/db/offsite-backup.sh restore --into "$DST" "${years[@]}" 2>&1 | sed 's/^/  /'
 fi
 
 reconcile "$MANIFEST" "$DST"
+
+if [ "$MODE" = "from-archive" ]; then
+  step "the configuration database, against the manifest"
+  cfg_state="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["config_db"]["state"])' "$MANIFEST")"
+  if [ "$cfg_state" != "present" ]; then
+    warn "this archive holds no configuration database (state: $cfg_state), so there is
+      nothing to check. Station calibration, certificates and website configuration are
+      not backed up."
+  else
+    [ -f "$WORK/config.restored.db" ] || verdict "the manifest says the archive holds a
+      configuration database and the restore did not write one."
+    cfg_want="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["config_db"]["sha256"])' "$MANIFEST")"
+    cfg_got="$(sha256sum "$WORK/config.restored.db" | cut -d' ' -f1)"
+    [ "$cfg_got" = "$cfg_want" ] || verdict "the restored configuration database has sha256
+      ${cfg_got:0:16} and the manifest says ${cfg_want:0:16}."
+    # The bytes matching proves the archive kept what was dumped; this proves what was
+    # dumped is a database SQLite can open.
+    cfg_check="$(python3 -I -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("PRAGMA integrity_check").fetchone()[0])' "$WORK/config.restored.db")" \
+      || verdict "the restored configuration database could not be opened by SQLite."
+    [ "$cfg_check" = "ok" ] || verdict "the restored configuration database fails PRAGMA
+      integrity_check: $cfg_check"
+    printf '  %s bytes   sha256 %s   match, integrity_check ok\n' \
+           "$(wc -c <"$WORK/config.restored.db" | tr -d ' ')" "${cfg_got:0:16}"
+  fi
+fi
 
 # An archive with no raw readings in it reconciles trivially and has nothing to rebuild, so
 # everything below would be vacuous. That is a fact about the archive -- and it is the state
