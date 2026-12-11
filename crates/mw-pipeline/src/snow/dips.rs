@@ -306,4 +306,84 @@ mod tests {
         let filled = depths(&fill(&points));
         assert!(filled[0].abs() < 1e-9 && (filled[filled.len() - 1] - 5.0 * IN).abs() < 1e-6);
     }
+
+    /// The owner's gauge, 2026-12-05 to 12-11: one 11.9" storm, then six days of melt with
+    /// a dip most afternoons. The arithmetic this replaced read 1.1" / 2.1" / 0.7" for
+    /// 24 h / 72 h / storm on the morning of the 11th.
+    fn history(with_temps: bool) -> Vec<Point> {
+        let rows: Vec<(DateTime<Utc>, Option<f64>, Option<f64>)> =
+            include_str!("testdata/suncrest-2026-12.csv")
+                .lines()
+                .filter(|l| !l.starts_with('#') && !l.is_empty())
+                .map(|l| {
+                    let mut f = l.split(',');
+                    let at = f.next().and_then(|s| s.parse::<i64>().ok()).expect("epoch");
+                    let depth = f.next().and_then(|s| s.parse::<f64>().ok());
+                    let temp = f.next().and_then(|s| s.parse::<f64>().ok());
+                    (DateTime::from_timestamp(at, 0).expect("valid"), depth, temp)
+                })
+                .collect();
+        let pairs: Vec<(DateTime<Utc>, Option<f64>)> =
+            rows.iter().map(|&(at, depth, _)| (at, depth)).collect();
+        let temps: std::collections::BTreeMap<_, _> = rows
+            .iter()
+            .filter_map(|&(at, _, t)| t.map(|t| (at, t)))
+            .collect();
+        crate::snow::threshold::depths_from(&pairs, None)
+            .into_iter()
+            .map(|(at, depth_mm)| Point {
+                at,
+                depth_mm,
+                temp_f: if with_temps {
+                    temps.get(&at).copied()
+                } else {
+                    None
+                },
+            })
+            .collect()
+    }
+
+    fn counted(points: &[Point]) -> Vec<(DateTime<Utc>, f64)> {
+        let series: Vec<_> = fill(points)
+            .into_iter()
+            .map(|f| (f.at, f.depth_mm, f.not_snow))
+            .collect();
+        crate::snow::threshold::increments(&series)
+    }
+
+    #[test]
+    fn the_real_history_counts_the_storm_and_none_of_the_dips() {
+        // 2026-12-05 23:00 local (UTC-7): the storm is over.
+        let storm_over = DateTime::from_timestamp(1_796_536_800, 0).expect("valid");
+        for with_temps in [true, false] {
+            let points = history(with_temps);
+            // With everything known.
+            let all = counted(&points);
+            let total: f64 = all.iter().map(|&(_, mm)| mm).sum();
+            assert!((290.0..=315.0).contains(&total), "storm total {total} mm");
+            assert!(
+                all.iter().all(|&(at, _)| at < storm_over),
+                "counted after the storm"
+            );
+            // And as it would have looked live: at every sample after the storm, the
+            // trailing 32 hours alone must count nothing in their last 24.
+            for now in points
+                .iter()
+                .map(|p| p.at)
+                .filter(|&at| at > storm_over + Duration::hours(24))
+            {
+                let window: Vec<Point> = points
+                    .iter()
+                    .copied()
+                    .filter(|p| p.at > now - Duration::hours(32) && p.at <= now)
+                    .collect();
+                let false_snow: f64 = counted(&window)
+                    .iter()
+                    .filter(|&&(at, _)| at >= now - Duration::hours(24))
+                    .map(|&(_, mm)| mm)
+                    .sum();
+                assert_eq!(false_snow, 0.0, "at {now} (temps: {with_temps})");
+            }
+        }
+    }
 }
