@@ -86,6 +86,7 @@ pub mod dips;
 pub mod pelt;
 pub mod smoothing;
 pub mod threshold;
+pub mod totals;
 pub mod units;
 
 use std::sync::Arc;
