@@ -82,6 +82,7 @@
 //! it had a unit test. `super::threshold`, `super::smoothing`, `super::pelt` and
 //! `super::units` are the arithmetic, each tested against a constructed series.
 
+pub mod dips;
 pub mod pelt;
 pub mod smoothing;
 pub mod threshold;
