@@ -118,7 +118,7 @@ const DECLARED: &[&str] = &[
     "the_almanac_extremes_are_the_argmax_of_the_history",
     "the_almanac_cache_replaces_rows_and_accepts_every_permitted_record_name",
     // A just-added snow gauge's totals before its first reading: skipped, not a foreign-key
-    // failure that faults `snow:season` until its next daily occurrence.
+    // failure that faults `snow:depth`.
     "snow_totals_for_a_station_with_no_reading_yet_are_skipped",
     // `snow_increments` and its watermark: the delete's `>=`, the foreign key, and the
     // `None` a gauge never derived answers.

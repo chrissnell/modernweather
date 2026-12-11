@@ -62,7 +62,7 @@ pub fn serving_inches(mm: f64) -> f32 {
 /// the operator's season adjustment: thresholding it here and again in
 /// [`serving_from_inches`] would apply the tenth-of-an-inch floor twice, and let a
 /// hundredth of an inch of correction survive where a hundredth of an inch of measured snow
-/// does not. One sum, one threshold — `mw_pipeline::snow::season_total` is where the sum
+/// does not. One sum, one threshold — `snow:depth`'s season total is where the sum
 /// happens.
 ///
 /// `f64` throughout, unlike [`serving_inches`]: this value never reaches the wire on its

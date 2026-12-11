@@ -41,8 +41,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use mw_component::{
     Alert, AlertReader, AlertStore, AlmanacCache, AlmanacRecord, BoxFuture, DepthEstimate,
-    EstimateWindow, Forecast, ForecastQuery, ForecastStore, SnowCache, SnowEvent, SnowIncrement,
-    SnowPatch, SnowTotals, StoreError,
+    Forecast, ForecastQuery, ForecastStore, SnowCache, SnowEvent, SnowIncrement, SnowPatch,
+    SnowTotals, StoreError,
 };
 use mw_types::StationKey;
 use sqlx::{PgPool, Row};
@@ -458,10 +458,8 @@ impl SnowCache for FrozenReads {
             // **No `stations` row yet is not a failure.** The row is created by the
             // station's first stored reading, and a gauge just added can be asked for its
             // season total (the operator's adjustment alone) before that lands. The foreign
-            // key used to refuse it, and `snow:season` then reported a fault until its next
-            // daily occurrence. Skipping is not a catch-up: the row is next created by
-            // `snow:depth` or `snow:smoothing`, whose insert writes `snowseason` as 0, and the
-            // season total arrives at `snow:season`'s next occurrence -- as it did before.
+            // key used to refuse it, and the component then reported a fault. Skipping loses
+            // nothing: `snow:depth` writes the same total again on its next tick.
             if done.rows_affected() == 0 {
                 tracing::info!(
                     station = %station,
@@ -634,56 +632,6 @@ impl SnowCache for FrozenReads {
                 .into_iter()
                 .map(|(at, amount_mm)| SnowIncrement { at, amount_mm })
                 .collect())
-        })
-    }
-
-    fn estimate_window<'a>(
-        &'a self,
-        station: &'a StationKey,
-        from: DateTime<Utc>,
-    ) -> BoxFuture<'a, Result<Option<EstimateWindow>, StoreError>> {
-        Box::pin(async move {
-            // The first depth is a correlated `ORDER BY bucket LIMIT 1` rather than
-            // `min(depth_in)`: the season total is "the maximum, less the depth we started
-            // the season at", and on a season that began with snow on the ground those two
-            // are different numbers -- taking the minimum would count the existing pack as
-            // having fallen this season.
-            let row = sqlx::query(
-                "SELECT min(bucket), min(depth_in), max(depth_in), \
-                        (SELECT depth_in FROM snow_depth_estimates \
-                         WHERE station_id = $1 AND bucket >= $2 ORDER BY bucket LIMIT 1) \
-                 FROM snow_depth_estimates WHERE station_id = $1 AND bucket >= $2",
-            )
-            .bind(station.as_str())
-            .bind(from)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(classify)?;
-            // An aggregate over no rows is one row of NULLs, so the emptiness is read off
-            // `min(bucket)` rather than off `fetch_optional`.
-            let Some(first_at): Option<DateTime<Utc>> =
-                row.try_get(0).map_err(StoreError::rejected)?
-            else {
-                return Ok(None);
-            };
-            let min_in: Option<f32> = row.try_get(1).map_err(StoreError::rejected)?;
-            let max_in: Option<f32> = row.try_get(2).map_err(StoreError::rejected)?;
-            let first_in: Option<f32> = row.try_get(3).map_err(StoreError::rejected)?;
-            // `depth_in` is `NOT NULL`, so a bucket exists and these do not: the three
-            // are `Some` whenever the first is, and a `None` here means this build and its
-            // schema disagree about the column's nullability.
-            match (min_in, max_in, first_in) {
-                (Some(min_in), Some(max_in), Some(first_in)) => Ok(Some(EstimateWindow {
-                    first_at,
-                    first_in,
-                    min_in,
-                    max_in,
-                })),
-                _ => Err(StoreError::rejected(std::io::Error::other(
-                    "snow_depth_estimates.depth_in answered NULL for a bucket that exists, \
-                     so this build and the schema disagree about that column being NOT NULL",
-                ))),
-            }
         })
     }
 

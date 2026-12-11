@@ -1,4 +1,4 @@
-//! The plan, and the four bodies against a recording store.
+//! The plan, and the three bodies against a recording store.
 //!
 //! The seams are the two capability handle traits, which is what `ci/layers.toml`'s ban on
 //! `sqlx` and `mw-store` in this crate buys: every one of the seven numbers is asserted
@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use mw_component::{Access, DepthEstimate, EstimateWindow, SnowIncrement, SnowTotals, Strength};
+use mw_component::{Access, DepthEstimate, SnowIncrement, SnowTotals, Strength};
 
 use super::*;
 use crate::clock::TestClock;
@@ -80,6 +80,8 @@ fn midnight() -> DateTime<Utc> {
 #[derive(Debug, Default)]
 struct Series {
     by_level: BTreeMap<&'static str, Vec<MeanBucket>>,
+    /// Another station's reading, by `(station, metric)`, answered at every level.
+    readings: BTreeMap<(String, String), Vec<MeanBucket>>,
     asked: Mutex<Vec<String>>,
     broken: bool,
 }
@@ -87,6 +89,12 @@ struct Series {
 impl Series {
     fn with(mut self, level: BucketLevel, buckets: Vec<MeanBucket>) -> Self {
         self.by_level.insert(level.as_str(), buckets);
+        self
+    }
+
+    fn with_reading(mut self, station: &str, metric: MetricKey, buckets: Vec<MeanBucket>) -> Self {
+        self.readings
+            .insert((station.to_string(), format!("{metric:?}")), buckets);
         self
     }
 
@@ -142,7 +150,13 @@ impl ReadingStore for Series {
         // spelling outright in `mw-pipeline` -- a defaulted `Option<f32>` is §1.7's
         // zero-fill with a different name. Naming the emptiness is what both are asking
         // for.
-        let Some(buckets) = self.by_level.get(q.level.as_str()) else {
+        let seeded = if q.metric == MetricKey::SnowDepth {
+            self.by_level.get(q.level.as_str())
+        } else {
+            self.readings
+                .get(&(q.station.to_string(), format!("{:?}", q.metric)))
+        };
+        let Some(buckets) = seeded else {
             // A level this test did not seed: no buckets, which is what a station that has
             // never reported at that cadence looks like.
             return Box::pin(async { Ok(Vec::new()) });
@@ -203,6 +217,7 @@ struct Cache {
     replacements: Mutex<Vec<Replacement>>,
     increments: Mutex<BTreeMap<DateTime<Utc>, f32>>,
     through: Mutex<Option<DateTime<Utc>>>,
+    derivations: Mutex<usize>,
 }
 
 impl Cache {
@@ -214,6 +229,29 @@ impl Cache {
         let patches = self.patches();
         assert_eq!(patches.len(), 1, "expected exactly one write: {patches:?}");
         patches[0]
+    }
+
+    /// The counted snowfall the cache holds, in millimetres.
+    fn counted_mm(&self) -> f64 {
+        self.increments
+            .lock()
+            .expect("not poisoned")
+            .values()
+            .map(|&mm| f64::from(mm))
+            .sum()
+    }
+
+    /// Counted snowfall as an earlier derivation left it, `through` included.
+    fn counted(&self, through: DateTime<Utc>, rows: &[(DateTime<Utc>, f32)]) {
+        self.increments
+            .lock()
+            .expect("not poisoned")
+            .extend(rows.iter().copied());
+        *self.through.lock().expect("not poisoned") = Some(through);
+    }
+
+    fn derivations(&self) -> usize {
+        *self.derivations.lock().expect("not poisoned")
     }
 
     fn seed(&self, from: DateTime<Utc>, count: usize, depth_in: f32) {
@@ -306,6 +344,7 @@ impl SnowCache for Cache {
         through: DateTime<Utc>,
         rows: &'a [SnowIncrement],
     ) -> BoxFuture<'a, Result<(), StoreError>> {
+        *self.derivations.lock().expect("not poisoned") += 1;
         let mut increments = self.increments.lock().expect("not poisoned");
         increments.retain(|&at, _| at < from);
         for row in rows {
@@ -328,34 +367,6 @@ impl SnowCache for Cache {
             .map(|(&at, &amount_mm)| SnowIncrement { at, amount_mm })
             .collect();
         Box::pin(async move { Ok(rows) })
-    }
-
-    fn estimate_window<'a>(
-        &'a self,
-        _station: &'a StationKey,
-        from: DateTime<Utc>,
-    ) -> BoxFuture<'a, Result<Option<EstimateWindow>, StoreError>> {
-        let estimates = self.estimates.lock().expect("not poisoned");
-        let window =
-            estimates
-                .range(from..)
-                .fold(
-                    None::<EstimateWindow>,
-                    |acc, (&bucket, &depth_in)| match acc {
-                        None => Some(EstimateWindow {
-                            first_at: bucket,
-                            first_in: depth_in,
-                            min_in: depth_in,
-                            max_in: depth_in,
-                        }),
-                        Some(mut w) => {
-                            w.min_in = w.min_in.min(depth_in);
-                            w.max_in = w.max_in.max(depth_in);
-                            Some(w)
-                        }
-                    },
-                );
-        Box::pin(async move { Ok(window) })
     }
 
     fn replace_events<'a>(
@@ -399,48 +410,47 @@ fn buckets(
         .collect()
 }
 
+/// Five-minute depth buckets through `(hours, mm)` knots, linearly interpolated. The last
+/// knot's bucket is the one that closed at `ends`.
+fn ramp(ends: DateTime<Utc>, knots: &[(f64, f64)]) -> Vec<MeanBucket> {
+    let five = chrono::Duration::minutes(5);
+    let (last, _) = knots[knots.len() - 1];
+    let from = ends - five - chrono::Duration::minutes((last * 60.0).round() as i64);
+    let mut values = Vec::new();
+    for pair in knots.windows(2) {
+        let ((h0, d0), (h1, d1)) = (pair[0], pair[1]);
+        let steps = ((h1 - h0) * 12.0).round() as usize;
+        for i in 0..steps {
+            values.push(Some(d0 + (d1 - d0) * i as f64 / steps as f64));
+        }
+    }
+    values.push(Some(knots[knots.len() - 1].1));
+    buckets(from, five, &values)
+}
+
+/// Bare ground for two hours, a rise to 150 mm over six, flat for two.
+const STORM: [(f64, f64); 4] = [(0.0, 0.0), (2.0, 0.0), (8.0, 150.0), (10.0, 150.0)];
+
 // ---------------------------------------------------------------------------------------
 // The plan.
 
-/// Three shared components and one season total per gauge — §4.3's four rows, with the
-/// `Calendar` one per-station because a station's zone is.
+/// Three shared components, whatever the number of gauges: each iterates every gauge inside
+/// one tick, which is `window:rollup`'s shape.
 #[test]
-fn one_gauge_is_three_shared_components_and_one_season_total() {
-    let mut out = Vec::new();
-    register(&Cfg::default(), &mut out).expect("a plannable configuration");
-    let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        vec![
-            "snow:depth",
-            "snow:smoothing",
-            "snow:events",
-            "snow:season:snowgauge",
-        ]
-    );
-}
-
-/// Two gauges share the three iterating components and get one season total each — which is
-/// `window:rollup`'s shape, with `rain:rollover:<station>`'s exception for the `Calendar`.
-#[test]
-fn two_gauges_share_three_components_and_have_two_season_totals() {
-    let cfg = Cfg {
-        stations: vec![gauge_row("snowgauge"), gauge_row("summit")],
-        ..Cfg::default()
-    };
-    let mut out = Vec::new();
-    register(&cfg, &mut out).expect("a plannable configuration");
-    let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        vec![
-            "snow:depth",
-            "snow:smoothing",
-            "snow:events",
-            "snow:season:snowgauge",
-            "snow:season:summit",
-        ]
-    );
+fn any_number_of_gauges_is_three_shared_components() {
+    for stations in [
+        vec![gauge_row("snowgauge")],
+        vec![gauge_row("snowgauge"), gauge_row("summit")],
+    ] {
+        let cfg = Cfg {
+            stations,
+            ..Cfg::default()
+        };
+        let mut out = Vec::new();
+        register(&cfg, &mut out).expect("a plannable configuration");
+        let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["snow:depth", "snow:smoothing", "snow:events"]);
+    }
 }
 
 #[test]
@@ -481,17 +491,7 @@ fn every_gauge_is_planned_whatever_the_configuration_says_about_a_base_distance(
     let mut out = Vec::new();
     register(&cfg, &mut out).expect("not an error");
     let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        vec![
-            "snow:depth",
-            "snow:smoothing",
-            "snow:events",
-            "snow:season:uncalibrated",
-            "snow:season:snowgauge",
-        ],
-        "a season total for each, in the order the stations are configured"
-    );
+    assert_eq!(ids, vec!["snow:depth", "snow:smoothing", "snow:events"]);
 }
 
 /// A gauge with no usable zone is a refusal naming the station: "today" and "this season"
@@ -544,31 +544,11 @@ fn the_triggers_are_the_tables() {
             "{id}"
         );
     }
-    let Trigger::Calendar {
-        spec,
-        tz,
-        misfire,
-        deadline,
-    } = trigger("snow:season:snowgauge")
-    else {
-        panic!("the season total is not a Calendar");
-    };
-    assert_eq!(spec, CronSpec::daily_at(SEASON_AT));
-    assert_eq!(
-        tz,
-        TzSource::Station {
-            station: StationKey::new("snowgauge"),
-            zone: Some(denver()),
-        }
-    );
-    assert_eq!(misfire, Misfire::DEFAULT);
-    assert_eq!(deadline, SEASON_DEADLINE);
 }
 
-/// `SnowCache` **H W** and `ReadingStore` **H** — §4.3's table. The season total declares
-/// only the first, because it is the only handle it resolves.
+/// `SnowCache` **H W** and `ReadingStore` **H** — §4.3's table.
 #[test]
-fn the_needs_are_the_tables_and_the_season_total_declares_only_what_it_uses() {
+fn the_needs_are_the_tables() {
     let mut out = Vec::new();
     register(&Cfg::default(), &mut out).expect("a plannable configuration");
     for spec in &out {
@@ -580,20 +560,14 @@ fn the_needs_are_the_tables_and_the_season_total_declares_only_what_it_uses() {
             .unwrap_or_else(|| panic!("{} requires SnowCache", spec.id));
         assert_eq!(cache.strength, Strength::Hard, "{}", spec.id);
         assert_eq!(cache.access, Access::Write, "{}", spec.id);
-        let reads_store = spec
-            .requires
-            .iter()
-            .any(|n| n.capability == Capability::ReadingStore);
-        if spec.id.as_str().starts_with(SEASON_PREFIX) {
-            assert!(
-                !reads_store,
-                "the season total reads the estimate series through SnowCache alone"
-            );
-            assert_eq!(spec.requires.len(), 1);
-        } else {
-            assert!(reads_store, "{} reads buckets", spec.id);
-            assert_eq!(spec.requires.len(), 2);
-        }
+        assert!(
+            spec.requires
+                .iter()
+                .any(|n| n.capability == Capability::ReadingStore),
+            "{} reads buckets",
+            spec.id
+        );
+        assert_eq!(spec.requires.len(), 2);
     }
 }
 
@@ -732,12 +706,6 @@ fn smoothing_body(series: Series, cache: Arc<Cache>) -> Smoothing {
 }
 
 // ---------------------------------------------------------------------------------------
-// snow:events.
-
-// ---------------------------------------------------------------------------------------
-// snow:season.
-
-// ---------------------------------------------------------------------------------------
 // The tables.
 
 /// The four chart ranges are the four the `snow_events.hours` `CHECK` permits, and every
@@ -860,7 +828,7 @@ fn the_event_classes_are_the_migrations_four() {
 /// carry the same guard for the same reason, and `.github/workflows/pr.yml`'s loom job
 /// explains the flag's reach in full.
 ///
-/// **Nothing excluded here is a concurrency model.** These four components hold no
+/// **Nothing excluded here is a concurrency model.** These three components hold no
 /// lock-free state of their own: each tick reads a bucket series and writes a cache row
 /// through a capability handle, and every shared datum is behind the store's own pool. What
 /// they are is `async` because the handles are, which is a property of the seam and not of
@@ -871,9 +839,9 @@ fn the_event_classes_are_the_migrations_four() {
 mod driven {
     use super::*;
 
-    /// The four columns `snow:depth` owns, and only those four.
+    /// `snow:depth` writes every column of the totals row.
     #[tokio::test]
-    async fn the_depth_refresh_writes_its_four_columns_and_no_others() {
+    async fn the_depth_refresh_writes_every_column() {
         // Stored **depth** buckets, where this used to seed distances against a 1500 mm
         // configured base: currently 254 mm of snow, which is ten inches.
         let minutes = buckets(
@@ -898,17 +866,232 @@ mod driven {
 
         let patch = cache.only_patch();
         assert_eq!(patch.depth, Some(10.0), "254 mm is ten inches");
-        assert_eq!(patch.today, Some(2.4), "60 mm since midnight");
-        assert_eq!(
-            patch.storm, None,
-            "no hourly buckets were seeded, so the storm total is unknown rather than zero"
-        );
         assert!(patch.fall_rate.is_some(), "both rate samples were present");
         assert!(patch.source_through.is_some());
-        // The columns the other three components own are untouched.
-        assert_eq!(patch.last24, None);
-        assert_eq!(patch.last72, None);
-        assert_eq!(patch.season, None);
+        // 60 mm since midnight, thirteen hours ago: the same snow in every total.
+        assert_eq!(patch.today, Some(2.4));
+        assert_eq!(patch.storm, Some(2.4));
+        assert_eq!(patch.last24, Some(2.4));
+        assert_eq!(patch.last72, Some(2.4));
+        assert_eq!(patch.season, Some(2.4));
+    }
+
+    fn depth_for(gauge: Gauge, series: Series, cache: &Arc<Cache>, clock: &TestClock) -> Depth {
+        Depth {
+            gauges: Arc::from(vec![gauge]),
+            cache: Arc::clone(cache) as Arc<dyn SnowCache>,
+            store: Arc::new(series) as Arc<dyn ReadingStore>,
+            clock: Arc::new(clock.clone()),
+        }
+    }
+
+    fn inches(mm: f64) -> Option<f32> {
+        Some(units::serving_inches(mm))
+    }
+
+    /// One storm is the same number in all five totals, because all five are sums over the
+    /// one list of counted snowfall.
+    #[tokio::test]
+    async fn a_storm_is_counted_in_all_five_totals() {
+        let cache = Arc::new(Cache::default());
+        let series = Series::default().with(BucketLevel::FiveMinute, ramp(now(), &STORM));
+        let mut body = depth_body(series, Arc::clone(&cache));
+        body.tick(&cx()).await.expect("a successful occurrence");
+
+        let patch = cache.only_patch();
+        assert_eq!(inches(150.0), Some(5.9));
+        assert_eq!(patch.today, Some(5.9), "it fell after local midnight");
+        assert_eq!(patch.last24, Some(5.9));
+        assert_eq!(patch.last72, Some(5.9));
+        assert_eq!(patch.storm, Some(5.9));
+        assert_eq!(patch.season, Some(5.9));
+        assert!(
+            (cache.counted_mm() - 150.0).abs() < 0.01,
+            "the whole rise from bare ground: {}",
+            cache.counted_mm()
+        );
+    }
+
+    /// The gauge's afternoon dip: down 20 mm in an hour, back in two. Nothing fell.
+    #[tokio::test]
+    async fn a_dip_that_recovers_adds_nothing_to_any_total() {
+        let cache = Arc::new(Cache::default());
+        let dip = [
+            (0.0, 190.0),
+            (12.0, 190.0),
+            (13.0, 170.0),
+            (15.0, 190.0),
+            (21.0, 190.0),
+        ];
+        let series = Series::default().with(BucketLevel::FiveMinute, ramp(now(), &dip));
+        let mut body = depth_body(series, Arc::clone(&cache));
+        body.tick(&cx()).await.expect("a successful occurrence");
+
+        let patch = cache.only_patch();
+        assert_eq!(patch.today, Some(0.0));
+        assert_eq!(patch.last24, Some(0.0));
+        assert_eq!(patch.last72, Some(0.0));
+        assert_eq!(patch.storm, Some(0.0));
+        assert_eq!(patch.season, Some(0.0));
+        assert_eq!(cache.derivations(), 1, "derived, and nothing was counted");
+        assert!(cache.counted_mm().abs() < 1e-9);
+    }
+
+    /// Two storms with a melt between them: the season is both, where `max - first` counted
+    /// the second only by what it added over the first's peak.
+    #[tokio::test]
+    async fn two_storms_separated_by_a_melt_add_up_for_the_season() {
+        let cache = Arc::new(Cache::default());
+        // The first storm, a 48-hour decline to 60 mm, then 80 mm more over six hours.
+        let mut knots = STORM.to_vec();
+        knots.extend([(58.0, 60.0), (64.0, 140.0)]);
+        let series = Series::default().with(BucketLevel::FiveMinute, ramp(now(), &knots));
+        // The first tick is at the end of the first storm's flat.
+        let clock = TestClock::new(now() - chrono::Duration::hours(54));
+        let mut body = depth_for(gauge("snowgauge"), series, &cache, &clock);
+        body.tick(&cx()).await.expect("a successful occurrence");
+        let first = cache.only_patch();
+        assert_eq!(first.season, Some(5.9));
+        assert_eq!(first.storm, Some(5.9));
+        assert_eq!(first.last24, Some(5.9));
+
+        clock.advance(chrono::Duration::hours(54));
+        body.tick(&cx()).await.expect("a successful occurrence");
+        let second = cache.patches()[1];
+        // The second storm counts from the level the melt rule left the baseline at, which
+        // trails the pack down in `MELT_MM` steps: within that of the 80 mm that fell.
+        let fell = cache.counted_mm() - 150.0;
+        assert!(
+            (80.0 - threshold::MELT_MM..=80.0).contains(&fell),
+            "the second storm, from the new lower level: {fell} mm"
+        );
+        assert_eq!(second.storm, inches(fell), "the second storm alone");
+        assert_eq!(second.last24, second.storm);
+        assert_eq!(second.today, second.storm);
+        assert_eq!(
+            second.last72,
+            inches(150.0 + fell),
+            "both are inside three days"
+        );
+        assert_eq!(
+            second.season,
+            inches(150.0 + fell),
+            "and both are this season's"
+        );
+    }
+
+    /// The operator's missed-storm correction is added to what was counted, once.
+    #[tokio::test]
+    async fn the_season_adjustment_is_added_once() {
+        let cache = Arc::new(Cache::default());
+        let series = Series::default().with(BucketLevel::FiveMinute, ramp(now(), &STORM));
+        let corrected = Gauge {
+            season_adjustment: Some(SeasonAdjustment {
+                amount_mm: 100.0,
+                set_at: now() - chrono::Duration::days(1),
+            }),
+            ..gauge("snowgauge")
+        };
+        let clock = TestClock::new(now());
+        let mut body = depth_for(corrected, series, &cache, &clock);
+        body.tick(&cx()).await.expect("a successful occurrence");
+        // A second tick does not add it again.
+        clock.advance(chrono::Duration::minutes(10));
+        body.tick(&cx()).await.expect("a successful occurrence");
+
+        for patch in cache.patches() {
+            assert_eq!(patch.season, inches(250.0));
+            assert_eq!(patch.season, Some(9.8));
+            assert_eq!(
+                patch.last72,
+                Some(5.9),
+                "the correction is the season's alone"
+            );
+            assert_eq!(patch.storm, Some(5.9));
+        }
+    }
+
+    /// The reference thermometer decides the one case the depth cannot: a drop that comes
+    /// back and goes on well above where it was.
+    #[tokio::test]
+    async fn the_reference_thermometer_is_read() {
+        let depth = ramp(
+            now(),
+            &[
+                (0.0, 188.0),
+                (12.0, 188.0),
+                (13.0, 168.0),
+                (14.0, 170.5),
+                (18.0, 239.0),
+                (30.0, 239.0),
+            ],
+        );
+        let referenced = || Gauge {
+            reference_temp: Some(ReferenceTemp {
+                station: StationKey::new("wx"),
+                metric: MetricKey::OutTemp,
+            }),
+            ..gauge("snowgauge")
+        };
+        let last24_at = |temp_f: Option<f64>| {
+            let depth = depth.clone();
+            async move {
+                let cache = Arc::new(Cache::default());
+                let mut series = Series::default().with(BucketLevel::FiveMinute, depth.clone());
+                if let Some(temp_f) = temp_f {
+                    let temps = depth
+                        .iter()
+                        .map(|b| MeanBucket {
+                            bucket: b.bucket,
+                            mean: Some(temp_f),
+                        })
+                        .collect();
+                    series = series.with_reading("wx", MetricKey::OutTemp, temps);
+                }
+                let mut body = depth_for(referenced(), series, &cache, &TestClock::new(now()));
+                body.tick(&cx()).await.expect("a successful occurrence");
+                (cache.only_patch().last24, cache.counted_mm())
+            }
+        };
+        assert_eq!(
+            last24_at(Some(40.0)).await.0,
+            Some(0.0),
+            "too warm to snow, so the rise is not snowfall"
+        );
+        assert_eq!(
+            last24_at(Some(25.0)).await.0,
+            inches(239.0 - 188.0),
+            "too cold to melt, so the drop was the sensor and the snow counts from the old level"
+        );
+        assert_eq!(inches(239.0 - 188.0), Some(2.0));
+        // No temperature for that station: assume melt, and count from the bottom -- or,
+        // as the walk has it, from within `MELT_MM` of the bottom.
+        let (last24, counted) = last24_at(None).await;
+        let from_the_bottom = 239.0 - 168.0;
+        assert!(
+            (from_the_bottom - threshold::MELT_MM..=from_the_bottom).contains(&counted),
+            "{counted} mm"
+        );
+        assert_eq!(last24, inches(counted));
+    }
+
+    /// The increments are derived once per 5-minute bucket, not once per 30-second tick.
+    #[tokio::test]
+    async fn a_second_tick_inside_five_minutes_does_not_re_derive() {
+        let cache = Arc::new(Cache::default());
+        let series = Series::default().with(BucketLevel::FiveMinute, ramp(now(), &STORM));
+        let clock = TestClock::new(now());
+        let mut body = depth_for(gauge("snowgauge"), series, &cache, &clock);
+        body.tick(&cx()).await.expect("a successful occurrence");
+        clock.advance(chrono::Duration::seconds(30));
+        body.tick(&cx()).await.expect("a successful occurrence");
+        assert_eq!(cache.derivations(), 1);
+        assert_eq!(cache.patches().len(), 2, "the totals are still written");
+        assert_eq!(cache.patches()[1].last24, Some(5.9));
+
+        clock.advance(chrono::Duration::minutes(5));
+        body.tick(&cx()).await.expect("a successful occurrence");
+        assert_eq!(cache.derivations(), 2, "the next bucket");
     }
 
     /// **`/snow` has no recency filter and must not acquire one.** A tick that finds no reading
@@ -956,71 +1139,101 @@ mod driven {
         assert!(cache.patches().is_empty());
     }
 
-    /// Snow that fell on bare ground while the gauge was offline counts in the storm total
+    /// Snow that fell on bare ground while the gauge was offline is counted
     /// (2026-12-05: bare at 08:17, 94 mm when readings resumed at 17:44).
     #[tokio::test]
-    async fn the_storm_total_counts_snow_that_fell_on_bare_ground() {
-        let hourly = buckets(
+    async fn snow_that_fell_on_bare_ground_while_the_gauge_was_offline_is_counted() {
+        let mut values = vec![Some(-2.0), Some(-3.0)];
+        // Nine hours with no reading: longer than the dip filter's memory.
+        values.extend([None; 108]);
+        values.extend([Some(94.0), Some(94.0)]);
+        let five = buckets(
             now() - chrono::Duration::hours(12),
-            chrono::Duration::hours(1),
-            &[
-                Some(-2.0),
-                Some(-3.0),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(94.0),
-            ],
+            chrono::Duration::minutes(5),
+            &values,
         );
         let cache = Arc::new(Cache::default());
         let mut body = depth_body(
-            Series::default().with(BucketLevel::Hour, hourly),
+            Series::default().with(BucketLevel::FiveMinute, five),
             Arc::clone(&cache),
         );
         body.tick(&cx()).await.expect("a successful occurrence");
-        assert_eq!(cache.only_patch().storm, Some(3.7));
+        let patch = cache.only_patch();
+        assert_eq!(patch.storm, Some(3.7));
+        assert_eq!(patch.last24, Some(3.7));
+        assert_eq!(patch.season, Some(3.7));
     }
 
-    /// An hour-long dropout under snow becomes the storm window's first bucket a day later.
-    /// The bucket before the window says snow was on the ground, so nothing is counted.
+    /// The same history, derived a second time once the bare ground has left the context:
+    /// the gauge's first reading is then the walk's baseline, and the increment counted
+    /// there on the first pass must survive the replace.
     #[tokio::test]
-    async fn a_dropout_at_the_start_of_the_storm_window_counts_nothing() {
-        let hourly = buckets(
+    async fn a_re_derivation_keeps_what_was_counted_at_the_first_reading_after_a_gap() {
+        // Bare ground, then nothing for two days, then 94 mm.
+        let mut values = vec![Some(0.0), Some(0.0)];
+        values.extend([None; 576]);
+        values.extend([Some(94.0); 12]);
+        let five = buckets(
+            now() - chrono::Duration::hours(49) - chrono::Duration::minutes(10),
+            chrono::Duration::minutes(5),
+            &values,
+        );
+        let cache = Arc::new(Cache::default());
+        let clock = TestClock::new(now());
+        let mut body = depth_for(
+            gauge("snowgauge"),
+            Series::default().with(BucketLevel::FiveMinute, five),
+            &cache,
+            &clock,
+        );
+        body.tick(&cx()).await.expect("a successful occurrence");
+        assert_eq!(cache.only_patch().season, Some(3.7));
+
+        // Thirty-three hours on, the re-derived day and its context begin after the gap.
+        clock.advance(chrono::Duration::hours(33));
+        body.tick(&cx()).await.expect("a successful occurrence");
+        assert_eq!(cache.derivations(), 2);
+        let patch = cache.patches()[1];
+        assert_eq!(patch.season, Some(3.7), "still counted");
+        assert_eq!(patch.last72, Some(3.7));
+        assert_eq!(patch.last24, Some(0.0), "and it has left the last day");
+    }
+
+    /// A reading of bare ground under a real pack is a dropout: it is dropped, so the
+    /// reading after it is not a rise.
+    #[tokio::test]
+    async fn a_dropout_under_snow_counts_nothing() {
+        let five = buckets(
             now() - chrono::Duration::hours(25),
-            chrono::Duration::hours(1),
+            chrono::Duration::minutes(5),
             &[Some(300.0), Some(1.0), Some(300.0), Some(300.0)],
         );
         let cache = Arc::new(Cache::default());
         let mut body = depth_body(
-            Series::default().with(BucketLevel::Hour, hourly),
+            Series::default().with(BucketLevel::FiveMinute, five),
             Arc::clone(&cache),
         );
         body.tick(&cx()).await.expect("a successful occurrence");
-        assert_eq!(cache.only_patch().storm, Some(0.0));
+        let patch = cache.only_patch();
+        assert_eq!(patch.storm, Some(0.0));
+        assert_eq!(patch.last72, Some(0.0));
     }
 
-    /// The storm total is the stored depth series, walked by the quick rule.
+    /// The totals are the stored depth series, walked by the quick rule.
     ///
     /// **What this test used to be about.** `calculate_storm_snowfall` carries
     /// `base_dist := 1798.0; -- TODO: Pass this as parameter from application`, so under Go
     /// every station's storm total was computed against the owner's own gauge height; this
     /// asserted that the *station's* base distance was used instead. There is no base
     /// distance in this path any more -- the gauge subtracts its own, in NVRAM -- so what is
-    /// left to assert is the walk itself over the depths the column holds, and the bucket
-    /// that used to prove the station's number was read now proves the bare-ground filter
-    /// still drops a dropout under snow.
+    /// left to assert is the walk itself over the depths the column holds.
     #[tokio::test]
     async fn the_storm_total_is_computed_from_the_stored_depth() {
-        // Hourly buckets of **stored depth**, where this used to seed distances and subtract a
-        // configured base: flat at 200 mm, then a step to 300 -- a hundred millimetres, which
-        // the quick rule counts whole.
-        let hourly = buckets(
+        // Flat at 200 mm, then a step to 300 -- a hundred millimetres, which the quick
+        // rule counts whole.
+        let five = buckets(
             now() - chrono::Duration::hours(23),
-            chrono::Duration::hours(1),
+            chrono::Duration::minutes(5),
             &[
                 Some(200.0),
                 // 1 mm under 200 mm of snow is a dropout, so it is dropped rather than
@@ -1037,7 +1250,7 @@ mod driven {
         );
         let mut body = depth_body(
             Series::default()
-                .with(BucketLevel::Hour, hourly)
+                .with(BucketLevel::FiveMinute, five)
                 .with(BucketLevel::Minute, minutes),
             Arc::clone(&cache),
         );
@@ -1047,9 +1260,10 @@ mod driven {
         assert_eq!(patch.storm, Some(3.9));
     }
 
-    /// The reads are the three levels and nothing else, each bounded.
+    /// A gauge never derived reads the minute level, then the whole season banded by
+    /// level, oldest first, each read bounded.
     #[tokio::test]
-    async fn the_depth_refresh_reads_three_levels_with_bounded_limits() {
+    async fn the_depth_refresh_reads_the_minute_level_and_then_the_season_by_level() {
         let series = Series::default();
         let store = Arc::new(series);
         let mut body = Depth {
@@ -1062,8 +1276,16 @@ mod driven {
         let asked = store.asked();
         assert_eq!(asked.len(), 3, "{asked:#?}");
         assert!(asked[0].starts_with("1m "), "{}", asked[0]);
-        assert!(asked[1].starts_with("5m "), "{}", asked[1]);
-        assert!(asked[2].starts_with("1h "), "{}", asked[2]);
+        assert!(asked[1].starts_with("1h "), "{}", asked[1]);
+        assert!(asked[2].starts_with("5m "), "{}", asked[2]);
+        // The dip filter's memory before the season's first instant, as context.
+        let season = units::season_start(now(), denver()).expect("a real boundary");
+        let context = season - chrono::Duration::hours(dips::MEMORY_HOURS);
+        assert!(
+            asked[1].contains(&format!("since={context} ")),
+            "{}",
+            asked[1]
+        );
         for query in &asked {
             // **The stored depth, not the distance.** This is the assertion that would
             // have caught the read path being switched without the backfill behind it.
@@ -1073,13 +1295,37 @@ mod driven {
                 .next()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(usize::MAX);
-            // 25 hours of 5-minute buckets, plus the six read before the window as context.
-            assert!(limit > 0 && limit <= 301 + 6, "{query}");
+            assert!(limit > 0 && limit <= PASS_BUCKETS, "{query}");
         }
     }
 
+    /// Once derived, a tick reads the trailing day and the filter's memory before it, at
+    /// the 5-minute level alone.
+    #[tokio::test]
+    async fn a_derived_gauge_re_reads_only_the_trailing_day() {
+        let cache = Arc::new(Cache::default());
+        let through = now() - chrono::Duration::minutes(5);
+        cache.counted(through, &[]);
+        let store = Arc::new(Series::default());
+        let mut body = Depth {
+            gauges: Arc::from(vec![gauge("snowgauge")]),
+            cache: Arc::clone(&cache) as Arc<dyn SnowCache>,
+            store: Arc::clone(&store) as Arc<dyn ReadingStore>,
+            clock: Arc::new(TestClock::new(now())),
+        };
+        body.tick(&cx()).await.expect("a successful occurrence");
+        let asked = store.asked();
+        assert_eq!(asked.len(), 2, "{asked:#?}");
+        let since = through - chrono::Duration::hours(24 + dips::MEMORY_HOURS);
+        assert!(
+            asked[1].starts_with(&format!("5m SnowDepth since={since} ")),
+            "{}",
+            asked[1]
+        );
+    }
+
     /// The first pass for a gauge backfills from the season's first instant and writes the
-    /// estimate series, then reads the totals off it.
+    /// estimate series, and no total.
     #[tokio::test]
     async fn the_first_smoothing_pass_backfills_from_the_season_start() {
         // Twelve hours of five-minute buckets ending now: a hundred millimetres accumulating.
@@ -1129,15 +1375,11 @@ mod driven {
             .collect();
         assert_eq!(levels, vec!["1h", "5m"], "{:?}", store.asked());
 
-        let patch = cache.only_patch();
-        assert!(patch.last24.is_some(), "a 24-hour total");
-        assert!(patch.last72.is_some());
-        assert!(patch.season.is_some(), "§2a.7's re-derivation");
-        // The columns `snow:depth` owns are untouched.
-        assert_eq!(patch.depth, None);
-        assert_eq!(patch.today, None);
-        assert_eq!(patch.storm, None);
-        assert_eq!(patch.fall_rate, None);
+        assert!(
+            cache.patches().is_empty(),
+            "every total is `snow:depth`'s: {:?}",
+            cache.patches()
+        );
     }
 
     /// An incremental pass starts six hours behind the newest estimate, not at the season.
@@ -1163,37 +1405,6 @@ mod driven {
             replacements[0].0,
             newest - chrono::Duration::hours(6),
             "six hours behind the newest estimate, which is the smoothing overlap"
-        );
-    }
-
-    /// `snowlast24` is `max - min` over the estimates, and an empty window leaves the stored
-    /// total alone rather than zeroing it.
-    #[tokio::test]
-    async fn the_totals_are_the_spread_of_the_estimates_and_absent_when_there_are_none() {
-        let cache = Arc::new(Cache::default());
-        let body = smoothing_body(Series::default(), Arc::clone(&cache));
-        // Nothing stored: every total is absent.
-        let patch = body
-            .totals(&gauge("snowgauge"), now())
-            .await
-            .expect("a successful read");
-        assert_eq!(patch.last24, None);
-        assert_eq!(patch.last72, None);
-        assert_eq!(patch.season, None);
-        // Four inches at the season's start, rising to ten over the last day.
-        let season = units::season_start(now(), denver()).expect("a real boundary");
-        cache.seed(season, 10, 4.0);
-        cache.seed(now() - chrono::Duration::hours(2), 10, 10.0);
-        let patch = body
-            .totals(&gauge("snowgauge"), now())
-            .await
-            .expect("a successful read");
-        assert_eq!(patch.last24, Some(0.0), "the last day is flat at ten");
-        assert_eq!(patch.last72, Some(0.0));
-        assert_eq!(
-            patch.season,
-            Some(6.0),
-            "ten at the peak, less four at the start"
         );
     }
 
@@ -1275,89 +1486,14 @@ mod driven {
         }
     }
 
-    /// The season total is `max - first` since 1 October in the **station's** zone, and it
-    /// writes exactly one column.
-    #[tokio::test]
-    async fn the_season_total_writes_one_column() {
+    /// The totals a gauge with these increments, derived through [`now`], is served.
+    async fn snowfall_of(gauge: Gauge, rows: &[(DateTime<Utc>, f32)]) -> SnowPatch {
         let cache = Arc::new(Cache::default());
-        let season = units::season_start(now(), denver()).expect("a real boundary");
-        cache.seed(season, 5, 2.0);
-        cache.seed(season + chrono::Duration::days(20), 5, 30.0);
-        let mut body = Season {
-            gauge: gauge("snowgauge"),
-            cache: Arc::clone(&cache) as Arc<dyn SnowCache>,
-            clock: Arc::new(TestClock::new(now())),
-        };
-        body.tick(&cx()).await.expect("a successful occurrence");
-        let patch = cache.only_patch();
-        assert_eq!(patch.season, Some(28.0), "thirty at the peak, less two");
-        assert_eq!(patch.depth, None);
-        assert_eq!(patch.last24, None);
-        assert_eq!(patch.last72, None);
-        assert_eq!(patch.today, None);
-    }
-
-    /// A gauge with no estimates writes nothing at all, which is the same "leave it alone"
-    /// rule the depth refresh follows.
-    #[tokio::test]
-    async fn a_season_with_no_estimates_leaves_the_row_alone() {
-        let cache = Arc::new(Cache::default());
-        let mut body = Season {
-            gauge: gauge("snowgauge"),
-            cache: Arc::clone(&cache) as Arc<dyn SnowCache>,
-            clock: Arc::new(TestClock::new(now())),
-        };
-        body.tick(&cx()).await.expect("a successful occurrence");
-        assert!(cache.patches().is_empty());
-    }
-
-    /// A season that began with snow on the ground does not count that pack as having fallen
-    /// during it — which is why the subtrahend is the **first** estimate and not the smallest.
-    #[tokio::test]
-    async fn the_season_subtracts_the_first_estimate_and_not_the_smallest() {
-        let cache = Arc::new(Cache::default());
-        let season = units::season_start(now(), denver()).expect("a real boundary");
-        // Ten inches on the ground at the season's start, melting to one, then thirty.
-        cache.seed(season, 2, 10.0);
-        cache.seed(season + chrono::Duration::days(5), 2, 1.0);
-        cache.seed(season + chrono::Duration::days(20), 2, 30.0);
-        let total = season_total(
-            &(Arc::clone(&cache) as Arc<dyn SnowCache>),
-            &StationKey::new("snowgauge"),
-            season,
-            None,
-        )
-        .await
-        .expect("a successful read");
-        assert_eq!(total, Some(20.0), "thirty less the ten it started with");
-    }
-
-    /// **The owner's missed-storm correction** (2026-11-21): snowfall the gauge never
-    /// measured, added to the season total.
-    ///
-    /// Ten inches measured plus a twelve-inch correction is twenty-two. The amount is
-    /// stored in millimetres and the total is served in inches, so this also pins the one
-    /// conversion.
-    #[tokio::test]
-    async fn an_operators_adjustment_is_added_to_the_measured_season_total() {
-        let cache = Arc::new(Cache::default());
-        let season = units::season_start(now(), denver()).expect("a real boundary");
-        cache.seed(season, 2, 0.0);
-        cache.seed(season + chrono::Duration::days(20), 2, 10.0);
-        let adjustment = SeasonAdjustment {
-            amount_mm: 12.0 * units::MM_PER_INCH,
-            // Entered during the season it corrects, which is the ordinary case.
-            set_at: season + chrono::Duration::days(30),
-        };
-        let total = season_total(
-            &(Arc::clone(&cache) as Arc<dyn SnowCache>),
-            &StationKey::new("snowgauge"),
-            season,
-            Some(adjustment),
-        )
-        .await
-        .expect("a successful read");
-        assert_eq!(total, Some(22.0), "ten measured plus twelve added");
+        cache.counted(now(), rows);
+        depth_body(Series::default(), cache)
+            .snowfall(&gauge, now())
+            .await
+            .expect("a successful read")
     }
 
     /// **It stops at the season boundary**, which is the whole reason the amount carries an
@@ -1366,10 +1502,7 @@ mod driven {
     /// after it until somebody remembered the setting existed.
     #[tokio::test]
     async fn an_adjustment_from_a_previous_season_is_not_counted() {
-        let cache = Arc::new(Cache::default());
         let season = units::season_start(now(), denver()).expect("a real boundary");
-        cache.seed(season, 2, 0.0);
-        cache.seed(season + chrono::Duration::days(20), 2, 10.0);
         let stale = SeasonAdjustment {
             amount_mm: 12.0 * units::MM_PER_INCH,
             // One day before this season began: last season's correction.
@@ -1380,15 +1513,15 @@ mod driven {
             None,
             "outside the season being totalled"
         );
-        let total = season_total(
-            &(Arc::clone(&cache) as Arc<dyn SnowCache>),
-            &StationKey::new("snowgauge"),
-            season,
-            Some(stale),
+        let patch = snowfall_of(
+            Gauge {
+                season_adjustment: Some(stale),
+                ..gauge("snowgauge")
+            },
+            &[(season + chrono::Duration::days(20), 254.0)],
         )
-        .await
-        .expect("a successful read");
-        assert_eq!(total, Some(10.0), "the measured total, untouched");
+        .await;
+        assert_eq!(patch.season, Some(10.0), "the measured total, untouched");
     }
 
     /// **The boundary itself belongs to the season it opens.** `within` is `>=`, and the
@@ -1417,92 +1550,70 @@ mod driven {
         );
     }
 
-    /// A gauge deployed late has **no measured series in this season at all** — which is
+    /// A gauge deployed late has **nothing counted in this season at all** — which is
     /// exactly the case the correction exists for, so it must be the whole of the total
     /// rather than discarded beside a zero.
     #[tokio::test]
     async fn an_adjustment_is_the_total_when_nothing_has_been_measured_yet() {
-        let cache = Arc::new(Cache::default());
         let season = units::season_start(now(), denver()).expect("a real boundary");
-        // A series exists, and all of it predates this season.
-        cache.seed(season - chrono::Duration::days(40), 2, 5.0);
-        let adjustment = SeasonAdjustment {
-            amount_mm: 12.0 * units::MM_PER_INCH,
-            set_at: season + chrono::Duration::days(3),
+        let corrected = Gauge {
+            season_adjustment: Some(SeasonAdjustment {
+                amount_mm: 12.0 * units::MM_PER_INCH,
+                set_at: season + chrono::Duration::days(3),
+            }),
+            ..gauge("snowgauge")
         };
-        let total = season_total(
-            &(Arc::clone(&cache) as Arc<dyn SnowCache>),
-            &StationKey::new("snowgauge"),
-            season,
-            Some(adjustment),
+        // Snowfall was counted, and all of it predates this season.
+        let patch = snowfall_of(
+            corrected.clone(),
+            &[(season - chrono::Duration::days(40), 127.0)],
         )
-        .await
-        .expect("a successful read");
-        assert_eq!(total, Some(12.0));
+        .await;
+        assert_eq!(patch.season, Some(12.0));
 
-        // And with no series whatsoever — a gauge the smoother has never run for — the
-        // adjustment is still an answer, because it does not depend on the sensor. That is
-        // the one place this changes the meaning of `None`, and it is the deployed-late
-        // case: the correction is entered before the gauge has produced anything.
+        // And for a gauge that has never been derived the adjustment is still an answer,
+        // because it does not depend on the sensor: the correction is entered before the
+        // gauge has produced anything. It is the only column written.
         let empty = Arc::new(Cache::default());
-        let total = season_total(
-            &(empty as Arc<dyn SnowCache>),
-            &StationKey::new("snowgauge"),
-            season,
-            Some(adjustment),
-        )
-        .await
-        .expect("a successful read");
-        assert_eq!(total, Some(12.0));
+        let patch = depth_body(Series::default(), empty)
+            .snowfall(&corrected, now())
+            .await
+            .expect("a successful read");
+        assert_eq!(
+            patch,
+            SnowPatch {
+                season: Some(12.0),
+                ..SnowPatch::NOTHING
+            }
+        );
     }
 
-    /// The tenth-of-an-inch serving floor applies **once, to the sum**. Two hundredths of
-    /// an inch of correction on top of two hundredths measured is still nothing; a tenth
-    /// either way is a tenth.
+    /// The tenth-of-an-inch serving floor applies **once, to the sum**.
     #[tokio::test]
     async fn the_serving_threshold_applies_to_the_sum_and_not_to_each_half() {
-        let cache = Arc::new(Cache::default());
         let season = units::season_start(now(), denver()).expect("a real boundary");
-        // **The discriminating case**, which the first version of this test did not have:
-        // two sub-threshold halves that sum ABOVE the threshold. At 0.02 + 0.02 both
-        // orders of operation answer zero, so that fixture could not tell the
-        // implementation from the bug it is named after.
-        cache.seed(season, 2, 0.0);
-        cache.seed(season + chrono::Duration::days(1), 2, 0.06);
-        let tiny = SeasonAdjustment {
-            amount_mm: 0.06 * units::MM_PER_INCH,
-            set_at: season + chrono::Duration::days(2),
+        let with = |inches: f64| Gauge {
+            season_adjustment: Some(SeasonAdjustment {
+                amount_mm: inches * units::MM_PER_INCH,
+                set_at: season + chrono::Duration::days(2),
+            }),
+            ..gauge("snowgauge")
         };
-        let total = season_total(
-            &(Arc::clone(&cache) as Arc<dyn SnowCache>),
-            &StationKey::new("snowgauge"),
-            season,
-            Some(tiny),
-        )
-        .await
-        .expect("a successful read");
-        // One sum, one threshold: 0.12 in rounds to 0.1. Thresholding each half first
-        // would zero both and answer 0.0.
-        assert_eq!(total, Some(0.1));
+        let counted = |inches: f64| {
+            [(
+                season + chrono::Duration::days(1),
+                (inches * units::MM_PER_INCH) as f32,
+            )]
+        };
+        // **The discriminating case**: two sub-threshold halves that sum ABOVE the
+        // threshold. One sum, one threshold: 0.12 in rounds to 0.1. Thresholding each half
+        // first would zero both and answer 0.0.
+        let patch = snowfall_of(with(0.06), &counted(0.06)).await;
+        assert_eq!(patch.season, Some(0.1));
 
-        // And genuinely-negligible halves are still nothing, which is the other half of
-        // the property.
-        let cache = Arc::new(Cache::default());
-        cache.seed(season, 2, 0.0);
-        cache.seed(season + chrono::Duration::days(1), 2, 0.02);
-        let negligible = SeasonAdjustment {
-            amount_mm: 0.02 * units::MM_PER_INCH,
-            set_at: season + chrono::Duration::days(2),
-        };
-        let total = season_total(
-            &(Arc::clone(&cache) as Arc<dyn SnowCache>),
-            &StationKey::new("snowgauge"),
-            season,
-            Some(negligible),
-        )
-        .await
-        .expect("a successful read");
-        assert_eq!(total, Some(0.0), "0.04 in is under the threshold");
+        // And genuinely-negligible halves are still nothing.
+        let patch = snowfall_of(with(0.02), &counted(0.02)).await;
+        assert_eq!(patch.season, Some(0.0), "0.04 in is under the threshold");
     }
 
     /// An edited amount restarts the components that serve the number, so an operator who
@@ -1553,15 +1664,15 @@ mod driven {
     }
 
     /// **The Critical the review found.** A gauge whose history is older than the 5-minute
-    /// level's 14-day retention still gets a season total, because the backfill reads the
+    /// level's 14-day retention still gets a season total, because the cold start reads the
     /// hour level for that part.
     ///
-    /// Without the phases, a node commissioned in February reads `observations_5m` from
-    /// 1 October, finds nothing before the retention horizon, writes no estimate for it, and
+    /// Without the bands, a node commissioned in February reads `observations_5m` from
+    /// 1 October, finds nothing before the retention horizon, counts nothing there, and
     /// `snowseason` reports the newest fortnight -- 3" instead of 60" -- until the next
-    /// October, because the incremental path never looks back past the overlap again.
+    /// October, because the incremental path never looks back past a day again.
     #[tokio::test]
-    async fn a_season_older_than_the_five_minute_retention_is_still_backfilled() {
+    async fn a_season_older_than_the_five_minute_retention_is_still_counted() {
         let season = units::season_start(now(), denver()).expect("a real boundary");
         // Hourly buckets from the season's start to a fortnight ago: a hundred millimetres
         // accumulating. Nothing at the 5-minute level at all, which is what retention
@@ -1575,21 +1686,18 @@ mod driven {
                 .collect::<Vec<_>>(),
         );
         let cache = Arc::new(Cache::default());
-        let mut body = smoothing_body(
+        let mut body = depth_body(
             Series::default().with(BucketLevel::Hour, hourly),
             Arc::clone(&cache),
         );
         body.tick(&cx()).await.expect("a successful occurrence");
         let patch = cache.only_patch();
-        let season_total = patch.season.expect("a season total");
-        assert!(
-            season_total > 3.0,
-            "the whole season, not the retained fortnight: {season_total}"
+        assert_eq!(
+            patch.season,
+            Some(3.9),
+            "the whole season, not the retained fortnight"
         );
-        assert!(
-            !cache.estimates.lock().expect("not poisoned").is_empty(),
-            "the hourly history reached the estimate series"
-        );
+        assert_eq!(patch.last72, Some(0.0), "and none of it lately");
     }
 
     /// **`snowtoday` must fall back to zero on a snow-free day.** A gauge reporting bare
@@ -1640,34 +1748,25 @@ mod driven {
         );
     }
 
-    /// **`snowseason` must fall back to zero on 1 October.** Every estimate is suddenly
-    /// older than the new season's boundary, and an unconditional "unknown" leaves last
+    /// **`snowseason` must fall back to zero on 1 October.** Every increment is suddenly
+    /// older than the new season's boundary, and an unconditional "unknown" would leave last
     /// season's total on a frozen response for the whole of October.
     #[tokio::test]
     async fn the_first_day_of_a_season_reports_no_snow_rather_than_last_seasons() {
-        let cache = Arc::new(Cache::default());
         let season = units::season_start(now(), denver()).expect("a real boundary");
-        // A series that is entirely in the PREVIOUS season.
-        cache.seed(season - chrono::Duration::days(30), 10, 48.0);
-        let total = season_total(
-            &(Arc::clone(&cache) as Arc<dyn SnowCache>),
-            &StationKey::new("snowgauge"),
-            season,
-            None,
+        // Snowfall that is entirely in the PREVIOUS season.
+        let patch = snowfall_of(
+            gauge("snowgauge"),
+            &[(season - chrono::Duration::days(30), 1219.2)],
         )
-        .await
-        .expect("a successful read");
-        assert_eq!(total, Some(0.0), "a new season has had no snow yet");
-        // And the contrast: a gauge the smoother has never run for is still unknown.
+        .await;
+        assert_eq!(patch.season, Some(0.0), "a new season has had no snow yet");
+        // And the contrast: a gauge never derived is still unknown.
         let fresh = Arc::new(Cache::default());
-        let total = season_total(
-            &(fresh as Arc<dyn SnowCache>),
-            &StationKey::new("snowgauge"),
-            season,
-            None,
-        )
-        .await
-        .expect("a successful read");
-        assert_eq!(total, None);
+        let patch = depth_body(Series::default(), fresh)
+            .snowfall(&gauge("snowgauge"), now())
+            .await
+            .expect("a successful read");
+        assert_eq!(patch, SnowPatch::NOTHING);
     }
 }

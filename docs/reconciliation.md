@@ -4340,6 +4340,29 @@ Rolling this out needs the gauge's `snow_depth_estimates` cleared. Otherwise the
 estimate stays the first snowy bucket instead of the zero before it, and `snowseason` stays
 short until the next season.
 
+### A-SNOW-2 — every snowfall total is a sum over counted snowfall, and `snow:depth` writes all five
+
+*Proposed by docs/superpowers/specs/2026-12-11-snowfall-dip-correction-design.md, 2026-12-11.
+Supersedes A-M6-3-3's second resolution and A-SNOW-1's six context buckets.*
+
+*What was found.* The gauge's depth sags and recovers most afternoons, and three totals counted
+the climb back: `snowlast24` and `snowlast72` were `max - min` of the smoothed estimates,
+`snowtoday` and `snowstorm` re-based at the bottom of the dip, and `snowseason` was `max - first`,
+which missed a second storm on a part-melted pack.
+
+*What was chosen.* `snow:depth` erases every drop that recovers within eight hours
+(`snow::dips`), walks what is left (`snow::threshold`) and stores each counted rise in
+`snow_increments`, re-deriving the trailing day once per 5-minute bucket. All five totals are sums
+over that list (`snow::totals`) and `snow:depth` writes them all. `snow:season:<station>` is
+removed, `snow:smoothing` writes no total, and `SnowCache::estimate_window` is gone. The dip
+filter reads eight hours before the range it derives, which is what the six context buckets were
+for.
+
+*What that leaves.* `snowstorm` is the most recent run of increments with no 12-hour gap, shown
+for 24 hours after its last, where it was a walk over the last 24 hourly buckets. A gauge that
+stops reporting keeps having its totals written, and they fall to zero as their windows pass; they
+used to be left at their last value.
+
 ### A-MQTT-1 — The MQTT output lives in `mw-output`, and D-32 gains `rumqttc`
 
 *Proposed by docs/superpowers/plans/2026-12-05-mqtt-home-assistant.md, 2026-12-05.*

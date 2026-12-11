@@ -3495,8 +3495,8 @@ async fn db_check_passes_a_set_up_database_and_fails_one_with_unmanaged_tables()
 ///
 /// `snow_totals_cache` references `stations`, whose row the first stored reading creates.
 /// A gauge just added is asked for its season total (the operator's adjustment alone) as
-/// soon as `snow:season` starts, which can be before that reading lands; the write used to
-/// fail the foreign key and leave `snow:season` faulted until its next daily occurrence.
+/// soon as `snow:depth` starts, which can be before that reading lands; the write used to
+/// fail the foreign key and fault the component.
 #[tokio::test]
 #[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
 async fn snow_totals_for_a_station_with_no_reading_yet_are_skipped() {

@@ -56,7 +56,7 @@ use super::ring::{ColumnPlan, Ring, RING_SPAN};
 ///
 /// **R2's list, less the snow totals.** `window:rollup` keeps wind gust and the rain rate
 /// in the ring (ten minutes of buckets) and these seven as sums; the snow tiers are
-/// `snow:events`, `snow:smoothing`, `snow:storm` and `snow:season` over
+/// `snow:depth`, `snow:smoothing` and `snow:events` over
 /// `Capability::SnowCache` (W3 §2a.7, `docs/component-model.md` §4.3), which `db:postgres`
 /// does not publish yet and `implementation-plan.md` M6-3 builds.
 ///

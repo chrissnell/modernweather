@@ -826,10 +826,12 @@ becomes the plan diff in §2.5.
 | `aeris:forecast:<device>:<span>` | `aerisweather`, `refreshForecastPeriodically` | `Every { span/4, ≥1h }` | `ForecastStore` H W, `ConfigStore` H | — | One Aeris API call; upsert the forecast row. |
 | `aeris:alerts:<device>` | `aerisweather`, `refreshAlertsPeriodically` | `Every { 15m }` | `AlertStore` H W, `ConfigStore` H | — | One Aeris alerts call; upsert alert rows. |
 | `aeris:alerts:gc` | `aerisweather`, `cleanupExpiredAlerts` | `Calendar { daily 03:00, Deployment }` | `AlertStore` H W | — | Delete alerts that expired more than 24 h ago. |
-| `snow:depth` | `snowcache`, 30 s ticker | `Every { 30s }` | `SnowCache` H W, `ReadingStore` H, `StationRegistry` H | — | Refresh depth totals per snow station. |
-| `snow:events` | `snowcache`, 15 min ticker | `Every { 15m }` | same | — | Cache accumulation events for visualisation. |
-| `snow:smoothing` | `snowcache`, 15 min ticker | `Every { 15m }` | same | — | Update smoothed depth estimates. |
-| `snow:season` | `calculate_total_season_snowfall()` | `Calendar { daily 00:10, Station }` | `SnowCache` H W, `ReadingStore` H | — | Recompute the season total, which currently scans months on every `/snow` request. |
+| `snow:depth` | `snowcache`, 30 s ticker | `Every { 30s }` | `SnowCache` H W, `ReadingStore` H, `StationRegistry` H | — | Refresh the depth and the rate; once per 5-minute bucket, derive the counted snowfall (`snow_increments`) and write all five totals as sums over it. Writes every column of the totals row. |
+| `snow:events` | `snowcache`, 15 min ticker | `Every { 15m }` | same | — | Cache accumulation events for visualisation. Writes `snow_events`, no total. |
+| `snow:smoothing` | `snowcache`, 15 min ticker | `Every { 15m }` | same | — | Update smoothed depth estimates. Writes `snow_depth_estimates`, no total. |
+
+There is no `snow:season`: the season total is a sum over the same counted snowfall as the other
+four, so `snow:depth` writes it (`docs/reconciliation.md` **A-SNOW-2**).
 
 **Aeris: separate components, not one component with multiple triggers.** The rule is **one component,
 one trigger**, and Aeris is the case that proves it. Measured, the Go Aeris controller runs four

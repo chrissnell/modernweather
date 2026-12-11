@@ -332,16 +332,6 @@ impl SnowCache for DeadPool {
     > {
         Self::gone()
     }
-    fn estimate_window<'a>(
-        &'a self,
-        _station: &'a StationKey,
-        _from: chrono::DateTime<chrono::Utc>,
-    ) -> mw_component::BoxFuture<
-        'a,
-        Result<Option<mw_component::EstimateWindow>, mw_component::StoreError>,
-    > {
-        Self::gone()
-    }
     fn replace_events<'a>(
         &'a self,
         _station: &'a StationKey,

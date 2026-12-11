@@ -1065,16 +1065,11 @@ pub trait SnowCache: Send + Sync + 'static {
 
     /// Write the columns one component owns, leaving every other column alone.
     ///
-    /// **A patch and not a row, because four components write this table.**
-    /// `docs/component-model.md` §4.3 gives `snow:depth`, `snow:events`, `snow:smoothing`
-    /// and `snow:season` one row each, with different periods and independent failures —
-    /// which is W2a **D-33** ("one component, one trigger") applied to the snow cache. If
-    /// the handle took a whole [`SnowTotals`], each of the four would have to read the
-    /// other three's columns and write them back, and a tick that raced another would
-    /// silently revert it. A `None` field here is "not mine", and the implementation
-    /// coalesces it against the stored value.
+    /// **A patch and not a row**: a `None` field is "leave it", and the implementation
+    /// coalesces it against the stored value. That is what lets a tick that found no
+    /// reading leave the stored depth alone while it writes the totals.
     ///
-    /// Which component owns which column is [`SnowPatch`]'s documentation.
+    /// Which component writes the row is [`SnowPatch`]'s documentation.
     ///
     /// `source_through` is the newest bucket the computation consumed, or `None` to leave
     /// it. It is **not** a recency filter and must never become one: `/snow` has none and
@@ -1089,11 +1084,9 @@ pub trait SnowCache: Send + Sync + 'static {
     /// The newest smoothed depth estimate for one station, if there is one.
     ///
     /// `None` is a station the smoother has never run for, which is what makes the next
-    /// pass a **backfill from the season start** rather than an incremental update. The
-    /// distinction is the whole of why this is its own method and not an
-    /// [`SnowCache::estimate_window`] with a one-bucket range: the answer "there is nothing
-    /// at all" selects a different algorithm, and a `max()` that returned the epoch would
-    /// hide it.
+    /// pass a **backfill from the season start** rather than an incremental update: the
+    /// answer "there is nothing at all" selects a different algorithm, and a `max()` that
+    /// returned the epoch would hide it.
     fn newest_estimate<'a>(
         &'a self,
         station: &'a mw_types::StationKey,
@@ -1160,26 +1153,6 @@ pub trait SnowCache: Send + Sync + 'static {
         station: &'a mw_types::StationKey,
         from: chrono::DateTime<chrono::Utc>,
     ) -> BoxFuture<'a, Result<Vec<SnowIncrement>, StoreError>>;
-
-    /// The first, smallest and largest estimate at or after `from`, in one statement.
-    ///
-    /// Four numbers because three different totals are three different combinations of
-    /// them, and asking for them separately would be three round trips against a window
-    /// that is advancing underneath:
-    ///
-    /// | Total | Expression |
-    /// |---|---|
-    /// | `snowlast24`, `snowlast72` | `max - min` over the window |
-    /// | `snowseason` | `max - first` since the season's start |
-    ///
-    /// `None` is a window with no estimates in it, which the caller renders as zero
-    /// *without writing* — see [`SnowPatch`]. An empty window and a flat one are different
-    /// facts and collapsing them here would make the first unobservable.
-    fn estimate_window<'a>(
-        &'a self,
-        station: &'a mw_types::StationKey,
-        from: chrono::DateTime<chrono::Utc>,
-    ) -> BoxFuture<'a, Result<Option<EstimateWindow>, StoreError>>;
 
     /// Replace one `(station, hours)` window's classified events, in one transaction.
     ///
@@ -1253,24 +1226,19 @@ impl CapabilityHandle for Arc<dyn AlmanacCache> {
     const CAPABILITY: Capability = Capability::AlmanacCache;
 }
 
-/// The columns of one `snow_totals_cache` row that one component owns.
+/// The columns of one `snow_totals_cache` row that one write carries.
 ///
 /// Every field is `None` by default ([`SnowPatch::NOTHING`]) and a `Some` is a column this
-/// write owns. Which component owns which, from `docs/component-model.md` §4.3 as
-/// reconciled with `docs/service-architecture.md` §2a.7:
+/// write sets. Which component writes which, from `docs/component-model.md` §4.3:
 ///
 /// | Component | Trigger | Columns |
 /// |---|---|---|
-/// | `snow:depth` | `Every { 30 s }` | `depth`, `today`, `storm`, `fall_rate` |
-/// | `snow:smoothing` | `Every { 15 min }` | `last24`, `last72` |
-/// | `snow:season` | `Calendar { daily 00:10, Station }` | `season` |
+/// | `snow:depth` | `Every { 30 s }` | every column |
+/// | `snow:smoothing` | `Every { 15 min }` | *none* — it writes `snow_depth_estimates` |
 /// | `snow:events` | `Every { 15 min }` | *none* — it writes `snow_events` |
 ///
-/// `source_through` is **`snow:depth`'s alone**, and that is a choice rather than an
-/// omission from the table: it is one column with one meaning — "the newest bucket this
-/// row's numbers were computed from" — and two components whose newest buckets are at two
-/// cadences would write two different answers to it every half-minute, which is worse than
-/// one approximate answer. The fastest tier's is the one a staleness display wants.
+/// The five snowfall totals are sums over one list of counted snowfall (`snow_increments`),
+/// which is why one component writes them all: they cannot then disagree with each other.
 ///
 /// **A `None` is "leave it", which is also how a failed sub-computation is reported.** The
 /// Go cache refresh reads its own previous row and writes the old value back when a
@@ -1361,19 +1329,6 @@ pub struct SnowIncrement {
     pub at: chrono::DateTime<chrono::Utc>,
     /// Millimetres.
     pub amount_mm: f32,
-}
-
-/// What [`SnowCache::estimate_window`] answers: a window's first, smallest and largest.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct EstimateWindow {
-    /// The oldest bucket in the window.
-    pub first_at: chrono::DateTime<chrono::Utc>,
-    /// The depth at `first_at` — the season total's subtrahend.
-    pub first_in: f32,
-    /// The smallest depth in the window.
-    pub min_in: f32,
-    /// The largest depth in the window.
-    pub max_in: f32,
 }
 
 /// One classified segment of the depth series — a `snow_events` row.
