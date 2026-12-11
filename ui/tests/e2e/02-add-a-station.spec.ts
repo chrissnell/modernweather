@@ -116,6 +116,22 @@ test('a type whose transport the plan validates differently also saves', async (
   page
 }) => {
   expect(signedIn.url).toContain('127.0.0.1');
+  // A weather station for the gauge to borrow a thermometer from. Not collecting: nothing
+  // answers at that address, and this flow is about the gauge.
+  await page.request.post('/api/v1/stations', {
+    headers: { 'X-MW-Request': '1' },
+    data: {
+      name: 'Backyard',
+      key: 'backyard',
+      kind: 'campbellscientific',
+      identity_kind: 'fixed',
+      collecting: false,
+      wind_dir_correction_degrees: 0,
+      transport: { kind: 'tcp_out', host: '127.0.0.1', port: 7001 }
+    }
+  });
+  await waitUntilReady(signedIn);
+
   await page.goto('/stations/new');
   await page.getByRole('radio', { name: /Snow depth sensor/ }).click();
 
@@ -134,6 +150,17 @@ test('a type whose transport the plan validates differently also saves', async (
   await page.getByLabel('Latitude').fill('40.47571');
   await page.getByLabel('Longitude').fill('-111.84543');
   await page.getByLabel('Altitude').fill('1902');
+
+  // The nearby thermometer starts on "None", and only asks which reading once a station
+  // is chosen.
+  const thermometer = page.getByLabel('Nearby thermometer');
+  await expect(thermometer).toHaveValue('');
+  await expect(thermometer.locator('option:checked')).toHaveText('None');
+  await expect(page.getByLabel('Which reading')).toHaveCount(0);
+  await thermometer.selectOption({ label: 'Backyard' });
+  await expect(page.getByLabel('Which reading').locator('option:checked')).toHaveText(
+    'Temperature'
+  );
 
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/stations\/driveway\/status$/);
@@ -156,6 +183,37 @@ test('a type whose transport the plan validates differently also saves', async (
   // store at all; this assertion used to read `true`, when the gauge was the one
   // `grpc_out` kind.
   expect(station.transport.streaming ?? null).toBeNull();
+  expect(station.snow_reference_temp_station).toBe('backyard');
+  expect(station.snow_reference_temp_metric).toBe('out_temp');
+
+  // Back on the form it is still chosen, the gauge itself is not offered, and choosing
+  // "None" again removes both.
+  await page.goto('/stations/driveway');
+  const storedChoice = page.getByLabel('Nearby thermometer');
+  await expect(storedChoice).toHaveValue('backyard');
+  await expect(storedChoice.locator('option')).toHaveText(['None', 'Backyard']);
+  await page.getByLabel('Which reading').selectOption({ label: 'Extra temperature 2' });
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect
+    .poll(async () => {
+      const after = await readJson(page.request, signedIn, '/api/v1/stations/driveway');
+      return after.snow_reference_temp_metric;
+    })
+    .toBe('extra_temp2');
+
+  await waitUntilReady(signedIn);
+  await page.goto('/stations/driveway');
+  await page.getByLabel('Nearby thermometer').selectOption({ label: 'None' });
+  await expect(page.getByLabel('Which reading')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect
+    .poll(async () => {
+      const after = await readJson(page.request, signedIn, '/api/v1/stations/driveway');
+      return [after.snow_reference_temp_station ?? null, after.snow_reference_temp_metric ?? null];
+    })
+    .toEqual([null, null]);
 });
 
 /**

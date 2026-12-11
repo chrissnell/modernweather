@@ -53,6 +53,24 @@ export const receivedFromPeer = {
   note: 'Set up under Storage. Its stations then appear here on their own.'
 } as const;
 
+/** `Extra temperature 1` .. `Extra temperature 7`, and the like. */
+const numbered = (name: string, label: string, count: number) =>
+  Array.from({ length: count }, (_, i) => ({ name: `${name}${i + 1}`, label: `${label} ${i + 1}` }));
+
+/**
+ * The readings a snow gauge may use as its nearby thermometer, the outdoor one first.
+ *
+ * The same list the save accepts (`is_reference_temperature` in `mw-api-mgmt`), with the
+ * metric registry's labels. Written out rather than imported from `generated/ts/metrics.ts`
+ * because that would ship the whole registry in the bundle; a unit test holds the two
+ * together.
+ */
+export const referenceTemperatures: readonly { name: string; label: string }[] = [
+  { name: 'out_temp', label: 'Temperature' },
+  ...numbered('extra_temp', 'Extra temperature', 7),
+  ...numbered('temp', 'Temperature sensor', 10)
+];
+
 export const stations = {
   list: {
     title: 'Weather stations',
@@ -128,6 +146,9 @@ export const stations = {
     checkActivity: 'Open the activity log',
     lastReading: (ago: string) => `Last reading ${ago}`,
     counters: 'Activity'
+  },
+  thermometer: {
+    none: 'None'
   },
   diagnostics: {
     title: 'Diagnostics',
@@ -215,6 +236,15 @@ export const stations = {
       label: 'Snow missed by the sensor',
       hint: 'Inches to add to this season’s total.',
       more: 'For snow that fell before the sensor was measuring. It is added to the season total only, not to today or the current depth. Seasons end on 1 October; type it again to carry it into a new season.'
+    }),
+    snowReferenceStation: field({
+      label: 'Nearby thermometer',
+      hint: 'A station with an outdoor thermometer near the snow sensor.',
+      more: 'Snow sensors sometimes read low for a few hours and then recover. When the depth drops and then climbs well past where it was, the temperature tells melting followed by new snow apart from a sensor glitch. Without a thermometer, that climb is counted as new snow from the lowest point.'
+    }),
+    snowReferenceMetric: field({
+      label: 'Which reading',
+      hint: 'Leave it on Temperature unless that station uses another sensor for outdoor air.'
     }),
     sensorMapping: field({
       label: 'Which sensor is which',
