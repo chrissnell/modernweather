@@ -5008,6 +5008,20 @@
             "format": "double",
             "description": "The distance a snow gauge reads with no snow under it, in millimetres."
           },
+          "snow_reference_temp_metric": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which of that station's readings, as a registry name. `out_temp` when a station is\ngiven without one."
+          },
+          "snow_reference_temp_station": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The station whose thermometer a snow gauge's totals consult, as its key.\n\n**Three states**, for the reason the adjustment above has them: a body that does not\nmention the setting must not clear it.\n\n* **absent** -- not supplied. The stored thermometer is left alone.\n* **`null`** or `\"\"` -- none.\n* **a key** -- that station, with the reading named below."
+          },
           "snow_season_adjustment_in": {
             "type": [
               "number",
@@ -5144,6 +5158,20 @@
             ],
             "format": "double",
             "description": "The distance a snow gauge reads with no snow under it, in millimetres."
+          },
+          "snow_reference_temp_metric": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which of that station's readings, as a registry name."
+          },
+          "snow_reference_temp_station": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The station whose thermometer this snow gauge's totals consult, as its key."
           },
           "snow_season_adjustment_in": {
             "type": [

@@ -72,8 +72,8 @@ use std::fmt::Write as _;
 use sqlx::{Row, SqliteConnection};
 
 use crate::config_admin::{
-    self, AerisWrite, Change, ListenerWrite, Pairing, SeasonAdjustmentWrite, ServiceWrite,
-    StationWrite, WebsiteWrite,
+    self, AerisWrite, Change, ListenerWrite, Pairing, ReferenceTempWrite, SeasonAdjustmentWrite,
+    ServiceWrite, StationWrite, WebsiteWrite,
 };
 
 /// The RF beacon floor, in seconds: **O-8**, answered 600 s by the owner.
@@ -2436,7 +2436,9 @@ pub fn translate(
             // `Keep` rather than `Clear`, because an import re-run over a database an
             // operator has already corrected a season total in should not undo that.
             season_adjustment: SeasonAdjustmentWrite::Keep,
-            snow_reference_temp: None,
+            // The same, for the same reason: a re-run must not clear a thermometer picked
+            // since the first import.
+            snow_reference_temp: ReferenceTempWrite::Keep,
             transport_kind: Some(w.kind.to_string()),
             transport_dev: w.dev,
             transport_baud: w.baud,

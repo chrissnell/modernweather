@@ -147,9 +147,9 @@ pub struct StationWrite {
     /// `snow_season_adjustment_mm` and `snow_season_adjustment_set_at`, as the one decision
     /// a write makes about them. [`SeasonAdjustmentWrite`] has the three cases.
     pub season_adjustment: SeasonAdjustmentWrite,
-    /// `snow_reference_temp_station` and `snow_reference_temp_metric`: the station key and
-    /// the reading's registry name. Written as both columns, or both NULL for `None`.
-    pub snow_reference_temp: Option<(String, String)>,
+    /// `snow_reference_temp_station` and `snow_reference_temp_metric`, as the one decision
+    /// a write makes about them. [`ReferenceTempWrite`] has the two cases.
+    pub snow_reference_temp: ReferenceTempWrite,
     /// `transport_kind`.
     pub transport_kind: Option<String>,
     /// `transport_dev`.
@@ -240,6 +240,39 @@ impl SeasonAdjustmentWrite {
         };
         match pair {
             (Some(mm), Some(at)) => (Some(mm), Some(at)),
+            _ => (None, None),
+        }
+    }
+}
+
+/// What a station write does to a gauge's reference thermometer.
+///
+/// Two cases for [`SeasonAdjustmentWrite`]'s reason: a writer that has nothing to say about
+/// the setting -- the Go-config import on a re-run, an edit that does not carry the field --
+/// must not clear a thermometer the owner picked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ReferenceTempWrite {
+    /// **The setting was not supplied**: keep whatever is stored. The default, so a caller
+    /// that does not know the setting cannot clear it. On an insert there is nothing to
+    /// keep, so this stores none.
+    #[default]
+    Keep,
+    /// **This is the setting now**: the station key and the reading's registry name, or
+    /// `None` for no thermometer.
+    Set(Option<(String, String)>),
+}
+
+impl ReferenceTempWrite {
+    /// The two columns to write, given what is already stored for them. Both or neither,
+    /// as [`SeasonAdjustmentWrite::columns`] has it: a station with no reading, or a
+    /// reading with no station, is stored as no thermometer.
+    fn columns(&self, kept: (Option<String>, Option<String>)) -> (Option<String>, Option<String>) {
+        let pair = match self {
+            Self::Keep => kept,
+            Self::Set(pair) => pair.clone().unzip(),
+        };
+        match pair {
+            (Some(station), Some(metric)) => (Some(station), Some(metric)),
             _ => (None, None),
         }
     }
@@ -750,14 +783,21 @@ async fn put_station(
     conn: &mut SqliteConnection,
     s: &StationWrite,
 ) -> Result<(), ConfigAdminError> {
-    // The read is one statement for three "keep what is stored" fields, and it is also what
+    // The read is one statement for four "keep what is stored" fields, and it is also what
     // decides insert against update below. A failure here is an error rather than an assumed
     // empty row: assuming empty would clear a credential and re-stamp a season adjustment
     // into the current season, which are the two things this read exists to prevent.
     #[allow(clippy::type_complexity)]
-    let existing: Option<(Option<String>, Option<String>, Option<f64>, Option<i64>)> = sqlx::query(
+    let existing: Option<(
+        Option<String>,
+        Option<String>,
+        Option<f64>,
+        Option<i64>,
+        (Option<String>, Option<String>),
+    )> = sqlx::query(
         "SELECT ingest_secret_hash, transport_auth, snow_season_adjustment_mm, \
-             snow_season_adjustment_set_at FROM stations WHERE station_key = ?",
+             snow_season_adjustment_set_at, snow_reference_temp_station, \
+             snow_reference_temp_metric FROM stations WHERE station_key = ?",
     )
     .bind(&s.station_key)
     .fetch_optional(&mut *conn)
@@ -769,6 +809,10 @@ async fn put_station(
             r.get("transport_auth"),
             r.get("snow_season_adjustment_mm"),
             r.get("snow_season_adjustment_set_at"),
+            (
+                r.get("snow_reference_temp_station"),
+                r.get("snow_reference_temp_metric"),
+            ),
         )
     });
 
@@ -776,14 +820,18 @@ async fn put_station(
     // supplied", never "clear it": no endpoint returns a secret to retype (**D-67**), so
     // treating absence as a clear would erase a working credential on every save of the
     // page that holds it. Clearing is an action of its own.
-    let (kept_secret, kept_auth, kept_mm, kept_at) =
-        existing.clone().unwrap_or((None, None, None, None));
+    let (kept_secret, kept_auth, kept_mm, kept_at, kept_reference) =
+        existing
+            .clone()
+            .unwrap_or((None, None, None, None, (None, None)));
     let secret = s.ingest_secret_hash.clone().or(kept_secret);
     let auth = s.transport_auth.clone().or(kept_auth);
     // The same rule, for the same reason, on the field whose stamp decides which season it
     // counts toward. `Keep` against an absent row is no adjustment.
     let adjustment = s.season_adjustment.columns((kept_mm, kept_at));
-    let (reference_station, reference_metric) = s.snow_reference_temp.clone().unzip();
+    // And on the thermometer a gauge's totals consult: a write that does not carry the
+    // setting keeps it.
+    let (reference_station, reference_metric) = s.snow_reference_temp.columns(kept_reference);
 
     if existing.is_some() {
         exec(
@@ -1389,9 +1437,12 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
                 (Some(amount_mm), Some(set_at)) => SeasonAdjustmentWrite::Set { amount_mm, set_at },
                 _ => SeasonAdjustmentWrite::Clear,
             },
-            snow_reference_temp: r
-                .get::<Option<String>, _>("snow_reference_temp_station")
-                .zip(r.get::<Option<String>, _>("snow_reference_temp_metric")),
+            // Verbatim, like the adjustment above: a restore puts back what was stored,
+            // including "none".
+            snow_reference_temp: ReferenceTempWrite::Set(
+                r.get::<Option<String>, _>("snow_reference_temp_station")
+                    .zip(r.get::<Option<String>, _>("snow_reference_temp_metric")),
+            ),
             transport_kind: r.get("transport_kind"),
             transport_dev: r.get("transport_dev"),
             transport_baud: r.get("transport_baud"),
@@ -1796,7 +1847,10 @@ mod tests {
             .iter()
             .find_map(|c| match c {
                 Change::PutStation(s) if s.station_key == key => {
-                    Some(s.snow_reference_temp.clone())
+                    Some(match &s.snow_reference_temp {
+                        ReferenceTempWrite::Set(pair) => pair.clone(),
+                        ReferenceTempWrite::Keep => panic!("a snapshot states the setting"),
+                    })
                 }
                 _ => None,
             })
@@ -1815,7 +1869,9 @@ mod tests {
         let mut conn = pool.acquire().await.expect("a connection");
 
         let gauge = |reference: Option<(&str, &str)>| StationWrite {
-            snow_reference_temp: reference.map(|(s, m)| (s.to_string(), m.to_string())),
+            snow_reference_temp: ReferenceTempWrite::Set(
+                reference.map(|(s, m)| (s.to_string(), m.to_string())),
+            ),
             ..a_station_keyed("gauge")
         };
         for station in [a_station_keyed("wx"), a_station_keyed("other")] {
@@ -1873,6 +1929,64 @@ mod tests {
             .expect("the gauge");
         assert_eq!(row.snow_reference_temp_station, None);
         assert_eq!(row.snow_reference_temp_metric, None);
+    }
+
+    /// A write that says nothing about the thermometer keeps the stored one. The Go-config
+    /// import is such a write, and so is any edit whose body does not carry the setting:
+    /// neither may undo a choice the owner made.
+    #[tokio::test]
+    async fn a_write_that_does_not_carry_the_thermometer_keeps_the_stored_one() {
+        let scratch = Scratch::new("snow-reference-keep");
+        let pool = crate::config_db::open_and_migrate(&scratch.db())
+            .await
+            .expect("the configuration schema applies");
+        let mut conn = pool.acquire().await.expect("a connection");
+
+        apply(&mut conn, &Change::PutStation(a_station_keyed("wx")))
+            .await
+            .expect("a station is accepted");
+        // On an insert there is nothing to keep.
+        apply(&mut conn, &Change::PutStation(a_station_keyed("gauge")))
+            .await
+            .expect("a gauge is accepted");
+        let stored = snapshot(&mut conn).await.expect("snapshot");
+        assert_eq!(stored_reference(&stored, "gauge"), None);
+
+        let chosen = Some(("wx".to_string(), "extra_temp1".to_string()));
+        apply(
+            &mut conn,
+            &Change::PutStation(StationWrite {
+                snow_reference_temp: ReferenceTempWrite::Set(chosen.clone()),
+                ..a_station_keyed("gauge")
+            }),
+        )
+        .await
+        .expect("a gauge with a reference is accepted");
+
+        // `a_station_keyed` leaves the field at its default, which is `Keep`.
+        let unrelated = StationWrite {
+            name: "Renamed".into(),
+            ..a_station_keyed("gauge")
+        };
+        assert_eq!(unrelated.snow_reference_temp, ReferenceTempWrite::Keep);
+        apply(&mut conn, &Change::PutStation(unrelated))
+            .await
+            .expect("an unrelated edit is accepted");
+        let stored = snapshot(&mut conn).await.expect("snapshot");
+        assert_eq!(stored_reference(&stored, "gauge"), chosen);
+
+        // And `Set(None)` is how it is cleared.
+        apply(
+            &mut conn,
+            &Change::PutStation(StationWrite {
+                snow_reference_temp: ReferenceTempWrite::Set(None),
+                ..a_station_keyed("gauge")
+            }),
+        )
+        .await
+        .expect("clearing is accepted");
+        let stored = snapshot(&mut conn).await.expect("snapshot");
+        assert_eq!(stored_reference(&stored, "gauge"), None);
     }
 
     async fn mqtt_memory() -> sqlx::SqlitePool {

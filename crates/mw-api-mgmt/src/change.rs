@@ -197,6 +197,20 @@ pub struct StationInput {
     /// convention a credential field uses here (`of`'s module documentation in the binary).
     #[serde(default, deserialize_with = "supplied")]
     pub snow_season_adjustment_in: Option<Option<f64>>,
+    /// The station whose thermometer a snow gauge's totals consult, as its key.
+    ///
+    /// **Three states**, for the reason the adjustment above has them: a body that does not
+    /// mention the setting must not clear it.
+    ///
+    /// * **absent** -- not supplied. The stored thermometer is left alone.
+    /// * **`null`** or `""` -- none.
+    /// * **a key** -- that station, with the reading named below.
+    #[serde(default, deserialize_with = "supplied")]
+    pub snow_reference_temp_station: Option<Option<String>>,
+    /// Which of that station's readings, as a registry name. `out_temp` when a station is
+    /// given without one.
+    #[serde(default)]
+    pub snow_reference_temp_metric: Option<String>,
     /// How it is connected.
     #[serde(default)]
     pub transport: TransportInput,
@@ -624,6 +638,21 @@ fn is_key(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
+/// The readings a snow gauge may use as its reference temperature: outdoor air
+/// temperatures. Indoor, soil, leaf and the derived indices are not the air over the snow.
+///
+/// `out_temp`, `extra_temp1..7` and `temp1..10`, which is every such reading the registry
+/// has; the form's list is the same one.
+pub fn is_reference_temperature(name: &str) -> bool {
+    let numbered = |prefix: &str, last: u8| {
+        name.strip_prefix(prefix)
+            .filter(|n| !n.starts_with('0'))
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=last).contains(&n))
+    };
+    name == "out_temp" || numbered("extra_temp", 7) || numbered("temp", 10)
+}
+
 /// `one of a, b, c` — for a message that has to name a closed set.
 fn one_of(values: &[&str]) -> String {
     values.join(", ")
@@ -707,6 +736,23 @@ impl StationInput {
                 v.push(FieldError::new(
                     "snow_season_adjustment_in",
                     "Enter how much unmeasured snow to add, in inches, or leave it empty.",
+                ));
+            }
+        }
+        // Whether the station exists, and is not this gauge, needs the configuration: the
+        // binary checks those where it turns this into a write.
+        if let Some(metric) = self.snow_reference_temp_metric.as_deref() {
+            if !is_reference_temperature(metric) {
+                v.push(FieldError::new(
+                    "snow_reference_temp_metric",
+                    "Pick a temperature reading.",
+                ));
+            }
+            let station = self.snow_reference_temp_station.as_ref();
+            if station.is_none_or(|s| s.as_deref().is_none_or(|k| k.trim().is_empty())) {
+                v.push(FieldError::new(
+                    "snow_reference_temp_station",
+                    "Pick the station first.",
                 ));
             }
         }
@@ -1203,6 +1249,95 @@ mod tests {
             station: station(),
         };
         assert_eq!(c.problems(), Vec::new());
+    }
+
+    /// A gauge's reference thermometer is a station and one of its outdoor temperature
+    /// readings. What can be checked without the configuration is checked here.
+    #[test]
+    fn a_reference_thermometer_is_a_station_and_a_temperature_reading() {
+        let fields = |chosen: Option<Option<&str>>, metric: Option<&str>| -> Vec<String> {
+            Change::PutStation {
+                key: None,
+                station: StationInput {
+                    snow_reference_temp_station: chosen.map(|s| s.map(str::to_string)),
+                    snow_reference_temp_metric: metric.map(str::to_string),
+                    ..station()
+                },
+            }
+            .problems()
+            .into_iter()
+            .map(|p| {
+                assert!(p.message.ends_with('.'), "{p:?}");
+                p.field
+            })
+            .collect()
+        };
+
+        assert_eq!(
+            fields(Some(Some("csi")), Some("wind_speed")),
+            ["snow_reference_temp_metric"]
+        );
+        assert_eq!(
+            fields(None, Some("out_temp")),
+            ["snow_reference_temp_station"]
+        );
+        assert_eq!(
+            fields(Some(None), Some("out_temp")),
+            ["snow_reference_temp_station"]
+        );
+        assert_eq!(
+            fields(Some(Some("")), Some("out_temp")),
+            ["snow_reference_temp_station"]
+        );
+        assert!(fields(Some(Some("csi")), Some("out_temp")).is_empty());
+        // The reading defaults to `out_temp`, so a station alone is complete.
+        assert!(fields(Some(Some("csi")), None).is_empty());
+        assert!(fields(Some(None), None).is_empty());
+        assert!(fields(None, None).is_empty());
+    }
+
+    /// The list the form offers and the list the save accepts are one rule.
+    #[test]
+    fn the_reference_readings_are_the_outdoor_air_temperatures() {
+        for ok in ["out_temp", "extra_temp1", "extra_temp7", "temp1", "temp10"] {
+            assert!(is_reference_temperature(ok), "{ok}");
+        }
+        for not in [
+            "in_temp",
+            "soil_temp1",
+            "leaf_temp1",
+            "heat_index",
+            "wind_speed",
+            "extra_temp0",
+            "extra_temp8",
+            "temp11",
+            "temp01",
+            "temp",
+            "",
+        ] {
+            assert!(!is_reference_temperature(not), "{not}");
+        }
+    }
+
+    /// Absent and `null` are different answers: one keeps the stored thermometer and the
+    /// other removes it.
+    #[test]
+    fn an_omitted_reference_thermometer_is_not_a_cleared_one() {
+        let body = |extra: &str| -> StationInput {
+            serde_json::from_str(&format!(
+                r#"{{"name":"G","kind":"snowgauge","identity_kind":"fixed"{extra}}}"#
+            ))
+            .expect("the body parses")
+        };
+        assert_eq!(body("").snow_reference_temp_station, None);
+        assert_eq!(
+            body(r#","snow_reference_temp_station":null"#).snow_reference_temp_station,
+            Some(None)
+        );
+        assert_eq!(
+            body(r#","snow_reference_temp_station":"wx""#).snow_reference_temp_station,
+            Some(Some("wx".to_string()))
+        );
     }
 
     /// §8.5: every message says **what to type**, and lands on the field. The assertion is

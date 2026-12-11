@@ -177,6 +177,12 @@ pub struct StationView {
     /// clear or re-enter it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snow_season_adjustment_season: Option<String>,
+    /// The station whose thermometer this snow gauge's totals consult, as its key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snow_reference_temp_station: Option<String>,
+    /// Which of that station's readings, as a registry name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snow_reference_temp_metric: Option<String>,
     /// How it is connected.
     pub transport: TransportView,
     /// "Which sensor is which", as the stored mapping (§1.6). Opaque here; the picker

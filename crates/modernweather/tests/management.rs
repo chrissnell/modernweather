@@ -822,6 +822,157 @@ async fn a_station_edit_keeps_its_aprs_call_sign() {
     terminate(&mut child).await;
 }
 
+/// A snow gauge's nearby thermometer: refused on its own field when it is the gauge itself
+/// or a station that is not there, stored and read back when it is a real other station,
+/// and left alone by a save that does not mention it.
+#[tokio::test]
+async fn a_snow_gauge_names_another_stations_thermometer() {
+    let scratch = Scratch::new("thermometer");
+    let config = scratch.path("config.db");
+    let notify = scratch.path("notify.sock");
+    let (http, grpc, mgmt) = free_ports().await;
+    configure(&config, http, grpc, mgmt).await;
+    let pool = mw_store::config_db::open_and_migrate(&config)
+        .await
+        .expect("the configuration opens");
+    // Not collecting, for `configure`'s reason.
+    sqlx::query(
+        "INSERT INTO stations (station_key, owning_node_id, name, type, enabled, \
+         identity_kind, latitude, longitude, timezone, snow_base_distance_mm, \
+         transport_kind, transport_url) \
+         VALUES ('g', ?1, 'Gauge', 'snowgauge', 0, 'fixed', 39.5, -105.1, \
+         'America/Denver', 1422, 'http_out', 'http://127.0.0.1:9000')",
+    )
+    .bind(vec![7u8; 16])
+    .execute(&pool)
+    .await
+    .expect("the gauge row is insertable");
+    pool.close().await;
+
+    let socket = notify_socket(&notify);
+    let mut child = spawn(&config, &notify);
+    wait_ready(&socket).await;
+
+    let gauge = |extra: Value| {
+        let mut body = json!({
+            "name": "Gauge",
+            "kind": "snowgauge",
+            "collecting": false,
+            "identity_kind": "fixed",
+            "latitude": 39.5,
+            "longitude": -105.1,
+            "timezone": "America/Denver",
+            "snow_base_distance_mm": 1422,
+            "transport": {"kind": "http_out", "url": "http://127.0.0.1:9000"},
+        });
+        let fields = body.as_object_mut().expect("an object");
+        for (k, v) in extra.as_object().expect("an object") {
+            fields.insert(k.clone(), v.clone());
+        }
+        body
+    };
+    let put = |body: Value| request(mgmt, "PUT", "/api/v1/stations/g", Some(body));
+
+    // Itself.
+    let (status, refused) = put(gauge(json!({"snow_reference_temp_station": "g"}))).await;
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(
+        refused["errors"][0]["field"], "snow_reference_temp_station",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["errors"][0]["message"], "Pick a different station.",
+        "{refused}"
+    );
+
+    // A station that is not there.
+    let (status, refused) = put(gauge(json!({"snow_reference_temp_station": "gone"}))).await;
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(
+        refused["errors"][0]["field"], "snow_reference_temp_station",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["errors"][0]["message"], "That station no longer exists.",
+        "{refused}"
+    );
+
+    // A reading that is not an outdoor temperature.
+    let (status, refused) = put(gauge(json!({
+        "snow_reference_temp_station": "backyard",
+        "snow_reference_temp_metric": "wind_speed",
+    })))
+    .await;
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(
+        refused["errors"][0]["field"], "snow_reference_temp_metric",
+        "{refused}"
+    );
+
+    // Nothing was written by any of those.
+    let (_, stored) = request(mgmt, "GET", "/api/v1/stations/g", None).await;
+    assert!(
+        stored.get("snow_reference_temp_station").is_none(),
+        "{stored}"
+    );
+
+    // A real other station, and the reading defaults to its outdoor temperature.
+    let (status, saved) = put(gauge(json!({"snow_reference_temp_station": "backyard"}))).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, stored) = request(mgmt, "GET", "/api/v1/stations/g", None).await;
+    assert_eq!(
+        stored["snow_reference_temp_station"], "backyard",
+        "{stored}"
+    );
+    assert_eq!(stored["snow_reference_temp_metric"], "out_temp", "{stored}");
+
+    let (status, saved) = put(gauge(json!({
+        "snow_reference_temp_station": "backyard",
+        "snow_reference_temp_metric": "extra_temp2",
+    })))
+    .await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, stored) = request(mgmt, "GET", "/api/v1/stations/g", None).await;
+    assert_eq!(
+        stored["snow_reference_temp_metric"], "extra_temp2",
+        "{stored}"
+    );
+
+    // A save that does not mention it -- the list page's on/off switch sends one -- keeps
+    // it.
+    let (status, saved) = put(gauge(json!({"name": "Driveway gauge"}))).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, stored) = request(mgmt, "GET", "/api/v1/stations/g", None).await;
+    assert_eq!(stored["name"], "Driveway gauge");
+    assert_eq!(
+        stored["snow_reference_temp_station"], "backyard",
+        "{stored}"
+    );
+    assert_eq!(
+        stored["snow_reference_temp_metric"], "extra_temp2",
+        "{stored}"
+    );
+
+    // And "None" on the form, which sends `null`, removes it.
+    let (status, saved) = put(gauge(json!({
+        "snow_reference_temp_station": null,
+        "snow_reference_temp_metric": null,
+    })))
+    .await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, stored) = request(mgmt, "GET", "/api/v1/stations/g", None).await;
+    assert!(
+        stored.get("snow_reference_temp_station").is_none(),
+        "{stored}"
+    );
+    assert!(
+        stored.get("snow_reference_temp_metric").is_none(),
+        "{stored}"
+    );
+
+    terminate(&mut child).await;
+}
+
 /// One account shares several stations, each with its own key or call sign. A key is never
 /// returned, and a save that leaves it blank keeps it.
 #[tokio::test]
