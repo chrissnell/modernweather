@@ -3613,6 +3613,90 @@ async fn snow_increments_are_replaced_from_an_instant_and_the_watermark_moves() 
     .await;
 }
 
+/// **The estimates are read back as a mean per bucket of the width asked for**, on the
+/// same grid as the aggregate levels, and a replace is bounded below. A fake cannot
+/// establish `time_bucket`'s grid, the interval binding, or the `real` the mean is cast to.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn snow_estimates_are_read_back_as_a_mean_per_bucket() {
+    use mw_component::{DepthEstimate, SnowCache};
+
+    let station_id = "db-tests:snow-estimates";
+    let pool = prepare(&[station_id]).await;
+    with_station(&pool, station_id).await;
+    let cache = mw_store::FrozenReads::new(pool.clone());
+    let station = StationKey::new(station_id);
+
+    // On an hour boundary: 1_796_000_400 is a multiple of 3600.
+    let start = 1_796_000_400;
+    let five = |n: i64| at(start + n * 300);
+    let hour = std::time::Duration::from_secs(3600);
+    assert_eq!(
+        cache
+            .estimate_series(&station, five(0), five(24), hour)
+            .await
+            .unwrap(),
+        Vec::new(),
+        "a gauge with no estimates"
+    );
+    // Twelve 5-minute estimates of 1.0, then twelve of 3.0.
+    let rows: Vec<DepthEstimate> = (0..24)
+        .map(|n| DepthEstimate {
+            bucket: five(n),
+            depth_in: if n < 12 { 1.0 } else { 3.0 },
+        })
+        .collect();
+    cache
+        .replace_estimates(&station, five(0), None, &rows)
+        .await
+        .unwrap();
+    let hourly = cache
+        .estimate_series(&station, five(0), five(24), hour)
+        .await
+        .unwrap();
+    assert_eq!(
+        hourly,
+        vec![
+            DepthEstimate {
+                bucket: five(0),
+                depth_in: 1.0
+            },
+            DepthEstimate {
+                bucket: five(12),
+                depth_in: 3.0
+            },
+        ]
+    );
+    // The upper bound is exclusive, and at their own width the rows come back as written.
+    let own = cache
+        .estimate_series(
+            &station,
+            five(10),
+            five(13),
+            std::time::Duration::from_secs(300),
+        )
+        .await
+        .unwrap();
+    assert_eq!(own, rows[10..13].to_vec());
+
+    // Replacing from the second hour keeps the first.
+    let later = [DepthEstimate {
+        bucket: five(12),
+        depth_in: 5.0,
+    }];
+    cache
+        .replace_estimates(&station, five(12), None, &later)
+        .await
+        .unwrap();
+    let hourly = cache
+        .estimate_series(&station, five(0), five(24), hour)
+        .await
+        .unwrap();
+    let depths: Vec<f32> = hourly.iter().map(|e| e.depth_in).collect();
+    assert_eq!(depths, vec![1.0, 5.0]);
+    touched(&pool, "snow_estimates_are_read_back_as_a_mean_per_bucket").await;
+}
+
 /// One alert for the alert-reader tests. `data` carries a realistic type code; the store
 /// does not read it.
 fn alert(

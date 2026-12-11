@@ -49,10 +49,20 @@
 //! `sunrise`, `sunset`, the four lunar keys and the ten `extratext` keys are `omitempty` and
 //! unset, so a `/span` element carries 72 keys where `/latest` carries 78.
 //!
-//! **`extrafloat1` is not overwritten with a smoothed snow depth** (Q-7). The Go handler
-//! joins `snow_depth_est_5m`, a view the new schema does not have; the `snow:*` components
-//! that would write it are M6-3's. So a snow station's `extrafloat1` carries its own
-//! `extrafloat1` here, which is what a station that is not a snow gauge already got.
+//! # A snow gauge's `extrafloat1` is its estimated depth
+//!
+//! **Q-7**: for a snow gauge, and for no other station, `extrafloat1` is the estimated snow
+//! depth in inches -- the website's "Estimated Depth" line. Go joined `snow_depth_est_5m`,
+//! a quantile smoothing of the raw depth; here it is `snow_depth_estimates`, the depth with
+//! the gauge's dips erased, which `snow:depth` writes and the snowfall totals are counted
+//! from. Every other station's `extrafloat1` is its own reading (PM1.0 on an AirGradient)
+//! and is not touched.
+//!
+//! A snow gauge is a station whose configured type is `snowgauge`, which is the test the
+//! daemon plans the `snow:*` components by. A bucket with no estimate serves `0`, which
+//! the chart does not draw. The estimates go into the cached prefix with everything else,
+//! so the line is at most the TTL behind the table; a prefix rendered while the estimates
+//! could not be read is not cached at all.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -88,6 +98,12 @@ const DEFAULT_MAX_AGE: u32 = 60;
 /// the map grows for as long as the process runs. Sixty-four is an order of magnitude more
 /// than the capture rig's seven stations times four bands can have live at once.
 const CACHE_ENTRIES: usize = 64;
+
+/// The configured station type whose `extrafloat1` is the estimated snow depth (Q-7).
+const SNOW_GAUGE: &str = "snowgauge";
+
+/// The finest cadence `snow:depth` stores an estimate at.
+const ESTIMATE_WIDTH: Duration = Duration::from_secs(300);
 
 /// Serve `/span/{span}`.
 pub async fn handle(h: &Handlers, host: &str, span: &str, params: &Params) -> Response<Body> {
@@ -126,7 +142,14 @@ pub async fn handle(h: &Handlers, host: &str, span: &str, params: &Params) -> Re
     // `/span/0` answered a one-element array. `parse_go_duration` maps a negative duration
     // to zero, so this covers `/span/-1h` as well.
     if duration.is_zero() {
-        return body(&[], &[], DEFAULT_MAX_AGE, &station.name, &station.kind);
+        return body(
+            &[],
+            &[],
+            None,
+            DEFAULT_MAX_AGE,
+            &station.name,
+            &station.kind,
+        );
     }
 
     let level = band(duration);
@@ -146,14 +169,23 @@ pub async fn handle(h: &Handlers, host: &str, span: &str, params: &Params) -> Re
             station = %station.key,
             "the reading store is unavailable, so /span answers with an empty array"
         );
-        return body(&[], &[], DEFAULT_MAX_AGE, &station.name, &station.kind);
+        return body(
+            &[],
+            &[],
+            None,
+            DEFAULT_MAX_AGE,
+            &station.name,
+            &station.kind,
+        );
     };
 
+    let snow_gauge = station.kind == SNOW_GAUGE;
     let key = CacheKey {
         station: station.key.clone(),
         level,
         since,
         tail_start,
+        snow_gauge,
     };
     // The prefix: from the cache when the range is the same and the entry is inside the
     // TTL, and from the store otherwise. The tail is **never** cached.
@@ -186,10 +218,36 @@ pub async fn handle(h: &Handlers, host: &str, span: &str, params: &Params) -> Re
         }
     };
 
+    // A snow gauge's estimated depth, for the buckets this request renders: the whole
+    // range on a miss, and only what follows the cached prefix on a hit.
+    let estimated = if snow_gauge {
+        let from = match &cached {
+            Some(_) => answer.after_prefix().map(|b| b.bucket).min(),
+            None => Some(since),
+        };
+        match from {
+            Some(from) => snow_line(h, &station.key, level, from, tail_start).await,
+            // A hit with nothing after the prefix renders no bucket.
+            None => Some(SnowLine::default()),
+        }
+    } else {
+        None
+    };
+    // Whether the estimates were read. When they were not, the line is served empty and
+    // the prefix is not cached, so the next request tries again.
+    let estimates_read = !snow_gauge || estimated.is_some();
+    let no_estimates = SnowLine::default();
+    let snow = snow_gauge.then(|| estimated.as_ref().unwrap_or(&no_estimates));
+
     let prefix = match cached {
         Some(entry) => entry,
         None => {
-            let entry = Arc::new(Prefix::render(&answer.prefix, &station.name, &station.kind));
+            let entry = Arc::new(Prefix::render(
+                &answer.prefix,
+                snow,
+                &station.name,
+                &station.kind,
+            ));
             // **Only a COMPLETE prefix is cached**, and that is D-54's own guarantee rather
             // than a precaution. The key does not move until the bucket does, so caching a
             // prefix the aggregate had not caught up to pinned the gap for the whole TTL:
@@ -203,7 +261,7 @@ pub async fn handle(h: &Handlers, host: &str, span: &str, params: &Params) -> Re
             // the clock. An incomplete prefix simply misses the cache, which `/span` can
             // afford: a station that has stopped reporting is the only steady-state case,
             // and the response is correct either way.
-            if answer.backfill.is_empty() {
+            if answer.backfill.is_empty() && estimates_read {
                 h.span_cache.put(key, Arc::clone(&entry));
             }
             entry
@@ -217,6 +275,7 @@ pub async fn handle(h: &Handlers, host: &str, span: &str, params: &Params) -> Re
     body(
         &prefix.elements,
         &trailing,
+        snow,
         max_age,
         &station.name,
         &station.kind,
@@ -230,13 +289,14 @@ pub async fn handle(h: &Handlers, host: &str, span: &str, params: &Params) -> Re
 fn body(
     elements: &[String],
     trailing: &[&SpanBucket],
+    snow: Option<&SnowLine>,
     max_age: u32,
     name: &str,
     kind: &str,
 ) -> Response<Body> {
     let mut trailing_text = Vec::with_capacity(trailing.len());
     for bucket in trailing {
-        match render_one(bucket, name, kind) {
+        match render_one(bucket, snow, name, kind) {
             Ok(text) => trailing_text.push(text),
             Err(()) => {
                 return reply::text(
@@ -347,13 +407,13 @@ struct Prefix {
 
 impl Prefix {
     /// Render a prefix once, so that a cache hit is a string concatenation.
-    fn render(buckets: &[SpanBucket], name: &str, kind: &str) -> Self {
+    fn render(buckets: &[SpanBucket], snow: Option<&SnowLine>, name: &str, kind: &str) -> Self {
         let mut elements = Vec::with_capacity(buckets.len());
         for bucket in buckets {
             // A bucket that would not serialise is dropped rather than failing the
             // response: the alternative on a frozen route is a `500` for one element of an
             // array, and the case is unreachable for a struct of scalars.
-            if let Ok(text) = render_one(bucket, name, kind) {
+            if let Ok(text) = render_one(bucket, snow, name, kind) {
                 elements.push(text);
             }
         }
@@ -374,8 +434,13 @@ impl Prefix {
 /// failure: [`body`] turns it into this endpoint's `500` and [`Prefix::render`] drops the
 /// element. Unreachable either way -- the DTO is 72 scalars and two strings -- which is why
 /// it is a unit rather than a reason.
-fn render_one(bucket: &SpanBucket, name: &str, kind: &str) -> Result<String, ()> {
-    let dto = element(bucket, name, kind);
+fn render_one(
+    bucket: &SpanBucket,
+    snow: Option<&SnowLine>,
+    name: &str,
+    kind: &str,
+) -> Result<String, ()> {
+    let dto = element(bucket, snow, name, kind);
     let bytes = to_json_line(&dto).map_err(|_| ())?;
     // The trailing newline the writer appends is not wanted inside an array, so it is
     // trimmed here rather than giving `to_json_line` a flag: one function with one
@@ -420,15 +485,93 @@ impl Row<'_> {
 /// (`types.go:199`). Both are the contract: the gauge's noise floor is why the threshold
 /// exists, and a chart that drew 0.04 in of "snow" on a bare roof is what it prevents.
 fn mm_to_inches(mm: f32) -> f32 {
-    let inches = mm / 25.4;
+    serving_inches(mm / 25.4)
+}
+
+/// The same threshold and rounding, for a depth already in inches.
+fn serving_inches(inches: f32) -> f32 {
     if inches < 0.1 {
         return 0.0;
     }
     (f64::from(inches) * 10.0).round() as f32 / 10.0
 }
 
+/// A snow gauge's estimated depth over one request's range, by bucket.
+///
+/// Empty is a gauge with no estimates in the range, which serves `0` in every element.
+#[derive(Debug, Default)]
+struct SnowLine {
+    /// The width the estimates were read at, seconds: the level's own, or the estimates'
+    /// 5-minute cadence where the level is finer than that.
+    width: i64,
+    /// Inches, by the bucket's start as a Unix timestamp.
+    inches: HashMap<i64, f32>,
+}
+
+impl SnowLine {
+    /// The estimate for the bucket starting at `bucket`, as served: inches, with the
+    /// threshold and rounding `snowdepth` gets. `0` where there is none.
+    ///
+    /// A 1-minute bucket takes the estimate of the 5-minute bucket it falls in. The
+    /// estimates are no finer than that, and matching on the instant alone would leave
+    /// four elements in five without one.
+    fn at(&self, bucket: DateTime<Utc>) -> f32 {
+        let seconds = bucket.timestamp();
+        let start = seconds - seconds.rem_euclid(self.width.max(1));
+        zf(self.inches.get(&start).copied().map(serving_inches))
+    }
+}
+
+/// Read a snow gauge's estimates for the buckets from `from` through the still-filling
+/// one. `None` when they could not be read, which is logged here.
+async fn snow_line(
+    h: &Handlers,
+    station: &StationKey,
+    level: BucketLevel,
+    from: DateTime<Utc>,
+    tail_start: DateTime<Utc>,
+) -> Option<SnowLine> {
+    let Some(cache) = h.snow.load() else {
+        tracing::warn!(
+            %station,
+            "the snow cache is unavailable, so /span serves no estimated depth"
+        );
+        return None;
+    };
+    let width = level.span().max(ESTIMATE_WIDTH);
+    let seconds = i64::try_from(width.as_secs()).ok()?;
+    let from = from.timestamp();
+    let from = DateTime::from_timestamp(from - from.rem_euclid(seconds), 0)?;
+    // Past the still-filling bucket, whichever of the two widths is the wider.
+    let until = tail_start + chrono::Duration::seconds(seconds);
+    match cache.estimate_series(station, from, until, width).await {
+        Ok(rows) => Some(SnowLine {
+            width: seconds,
+            inches: rows
+                .into_iter()
+                .map(|row| (row.bucket.timestamp(), row.depth_in))
+                .collect(),
+        }),
+        Err(e) => {
+            tracing::warn!(
+                %station,
+                err = %mw_types::DisplayChain(&e),
+                "the snow depth estimates could not be read, so /span serves none"
+            );
+            None
+        }
+    }
+}
+
 /// One `/span` element.
-fn element(bucket: &SpanBucket, name: &str, kind: &str) -> LegacyWeatherReading {
+///
+/// `snow` is `Some` for a snow gauge and `None` for every other station.
+fn element(
+    bucket: &SpanBucket,
+    snow: Option<&SnowLine>,
+    name: &str,
+    kind: &str,
+) -> LegacyWeatherReading {
     let row = Row {
         values: &bucket.values,
     };
@@ -522,7 +665,11 @@ fn element(bucket: &SpanBucket, name: &str, kind: &str) -> LegacyWeatherReading 
             row.raw(MetricKey::Pm10InAqin, Agg::Mean),
             mw_pipeline::enrich::aqi_pm10,
         ),
-        extra_float1: mean(MetricKey::ExtraFloat1),
+        // **Q-7**: a snow gauge's estimated depth, and any other station's own reading.
+        extra_float1: match snow {
+            Some(line) => line.at(bucket.bucket),
+            None => mean(MetricKey::ExtraFloat1),
+        },
         extra_float2: mean(MetricKey::ExtraFloat2),
         extra_float3: mean(MetricKey::ExtraFloat3),
         extra_float4: mean(MetricKey::ExtraFloat4),
@@ -648,6 +795,9 @@ struct CacheKey {
     level: BucketLevel,
     since: DateTime<Utc>,
     tail_start: DateTime<Utc>,
+    /// Whether the prefix was rendered with a snow gauge's estimates. Implied by the
+    /// station until its configured type changes, and then the two renderings differ.
+    snow_gauge: bool,
 }
 
 /// `/span`'s 60-second prefix cache (**D-54**).
@@ -914,7 +1064,7 @@ mod tests {
             bucket: Utc::now(),
             values,
         };
-        let dto = element(&bucket, "davis-full", "davis");
+        let dto = element(&bucket, None, "davis-full", "davis");
         let index = |metric: MetricKey, agg: Agg| -> f32 {
             SPAN_COLUMNS
                 .iter()
@@ -970,7 +1120,7 @@ mod tests {
             bucket: Utc::now(),
             values: vec![Some(1.0); SPAN_COLUMNS.len()],
         };
-        let text = render_one(&bucket, "davis-full", "davis").expect("renders");
+        let text = render_one(&bucket, None, "davis-full", "davis").expect("renders");
         let value: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
         let keys = value.as_object().expect("an object").len();
         assert_eq!(keys, 72, "{text}");
@@ -985,6 +1135,43 @@ mod tests {
         assert_eq!(mm_to_inches(25.4), 1.0);
         assert_eq!(mm_to_inches(119.38), 4.7);
         assert_eq!(mm_to_inches(2.54), 0.1, "exactly the threshold");
+    }
+
+    /// **Q-7**: a snow gauge's `extrafloat1` is the estimate for the element's bucket, in
+    /// inches with `snowdepth`'s threshold and rounding, and never its own column.
+    #[test]
+    fn a_snow_gauges_extrafloat1_is_the_estimate_for_its_bucket() {
+        let at = |secs: i64| DateTime::from_timestamp(secs, 0).expect("a real instant");
+        let own = SPAN_COLUMNS
+            .iter()
+            .position(|c| *c == (MetricKey::ExtraFloat1, Agg::Mean))
+            .expect("declared");
+        let mut values = vec![None; SPAN_COLUMNS.len()];
+        values[own] = Some(3.5);
+        let bucket = |secs: i64| SpanBucket {
+            bucket: at(secs),
+            values: values.clone(),
+        };
+        let line = SnowLine {
+            width: 300,
+            inches: HashMap::from([(600, 7.4803), (900, 0.04), (1200, f32::NAN)]),
+        };
+        let float1 =
+            |secs: i64| element(&bucket(secs), Some(&line), "snowgauge", "snowgauge").extra_float1;
+        assert_eq!(float1(600), 7.5, "rounded to tenths");
+        assert_eq!(float1(840), 7.5, "a minute inside the 5-minute bucket");
+        assert_eq!(float1(900), 0.0, "under a tenth of an inch is zero");
+        assert_eq!(float1(1200), 0.0, "zero-filled");
+        assert_eq!(
+            float1(300),
+            0.0,
+            "no estimate, and not the gauge's own column"
+        );
+        assert_eq!(
+            element(&bucket(600), None, "airgradient", "airgradient").extra_float1,
+            3.5,
+            "any other station's is its own reading"
+        );
     }
 
     /// `max-age` is the first two buckets' interval minus one second, which is what the Go
@@ -1065,6 +1252,7 @@ mod tests {
             level: BucketLevel::FiveMinute,
             since: at(since),
             tail_start: at(1_000_000),
+            snow_gauge: false,
         };
         let prefix = Prefix {
             elements: vec!["{}".into()],
@@ -1075,6 +1263,15 @@ mod tests {
         cache.put(key(0), Arc::new(prefix.clone()));
         assert!(cache.get(&key(0)).is_some(), "the same range hits");
         assert!(cache.get(&key(300)).is_none(), "a different range misses");
+        assert!(
+            cache
+                .get(&CacheKey {
+                    snow_gauge: true,
+                    ..key(0)
+                })
+                .is_none(),
+            "a prefix rendered without the estimates is not a snow gauge's"
+        );
 
         // The bound holds: more distinct ranges than `CACHE_ENTRIES` does not grow without
         // limit.

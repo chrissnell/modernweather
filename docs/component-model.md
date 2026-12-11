@@ -384,7 +384,7 @@ pub enum Capability {
     ReadingStore,       // queryable reading history
     ForecastStore,      // Aeris forecast rows
     AlertStore,         // Aeris alert rows
-    SnowCache,          // snow depth / event / smoothing cache rows
+    SnowCache,          // snow totals / increment / estimate / event rows
 
     // --- provided by ordinary components ---
     WindowedView,       // (Metric, Window, Agg) resolution over recent aggregate buckets
@@ -826,12 +826,13 @@ becomes the plan diff in §2.5.
 | `aeris:forecast:<device>:<span>` | `aerisweather`, `refreshForecastPeriodically` | `Every { span/4, ≥1h }` | `ForecastStore` H W, `ConfigStore` H | — | One Aeris API call; upsert the forecast row. |
 | `aeris:alerts:<device>` | `aerisweather`, `refreshAlertsPeriodically` | `Every { 15m }` | `AlertStore` H W, `ConfigStore` H | — | One Aeris alerts call; upsert alert rows. |
 | `aeris:alerts:gc` | `aerisweather`, `cleanupExpiredAlerts` | `Calendar { daily 03:00, Deployment }` | `AlertStore` H W | — | Delete alerts that expired more than 24 h ago. |
-| `snow:depth` | `snowcache`, 30 s ticker | `Every { 30s }` | `SnowCache` H W, `ReadingStore` H, `StationRegistry` H | — | Refresh the depth and the rate; once per 5-minute bucket, derive the counted snowfall (`snow_increments`) and write all five totals as sums over it. Writes every column of the totals row. |
+| `snow:depth` | `snowcache`, 30 s ticker | `Every { 30s }` | `SnowCache` H W, `ReadingStore` H, `StationRegistry` H | — | Refresh the depth and the rate; once per 5-minute bucket, erase the gauge's dips, store the result (`snow_depth_estimates`, the chart's estimated line), derive the counted snowfall from it (`snow_increments`) and write all five totals as sums over that. Writes every column of the totals row. |
 | `snow:events` | `snowcache`, 15 min ticker | `Every { 15m }` | same | — | Cache accumulation events for visualisation. Writes `snow_events`, no total. |
-| `snow:smoothing` | `snowcache`, 15 min ticker | `Every { 15m }` | same | — | Update smoothed depth estimates. Writes `snow_depth_estimates`, no total. |
 
 There is no `snow:season`: the season total is a sum over the same counted snowfall as the other
-four, so `snow:depth` writes it (`docs/reconciliation.md` **A-SNOW-2**).
+four, so `snow:depth` writes it (`docs/reconciliation.md` **A-SNOW-2**). There is no
+`snow:smoothing` either: the estimated depth is the dip-erased series `snow:depth` already
+computes (**A-SNOW-3**).
 
 **Aeris: separate components, not one component with multiple triggers.** The rule is **one component,
 one trigger**, and Aeris is the case that proves it. Measured, the Go Aeris controller runs four
@@ -847,7 +848,7 @@ rows in a table and buy four independent lifecycles.
 reasonably absorb it into a database retention policy. Either home is fine. It is listed here so it is
 not lost in the move.
 
-**Snow cache: three components, and its hand-rolled wait loop disappears.** The Go snow cache opens
+**Snow cache: two components, and its hand-rolled wait loop disappears.** The Go snow cache opens
 with this:
 
 ```go

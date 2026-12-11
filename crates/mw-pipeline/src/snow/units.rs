@@ -75,8 +75,8 @@ pub fn inches_from_mm(mm: f64) -> f64 {
 
 /// The same threshold and rounding, for a value already in inches.
 ///
-/// The smoothed series is stored in inches (the rate limit is expressed in inches per
-/// hour), so its totals reach the threshold without a round trip through millimetres. Go
+/// For a sum already converted, which is the season total with the operator's adjustment
+/// added: it reaches the threshold without a round trip through millimetres. Go
 /// multiplies by 25.4 on the way out of `SmoothedComputer` and divides by 25.4 on the way
 /// into `mmToInchesWithThreshold`; the two cancel in `f64` and not quite in Go's `float32`,
 /// which is the one place this function is more accurate than its ancestor rather than

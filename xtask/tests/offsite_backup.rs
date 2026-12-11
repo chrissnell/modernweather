@@ -1079,10 +1079,9 @@ fn the_old_retention_variable_is_reported_as_unread() {
 /// The three tables implementation-plan.md M6-3 added are declared, and declared as data
 /// rather than as something a refresh rebuilds.
 ///
-/// `snow_depth_estimates` is the one that matters: each estimate carries the rate limit
-/// forward from the one before it, so it is recursive over its own output and nothing in the
-/// database can rebuild it from raw. An archive without it loses the series `/snow`'s numbers
-/// are computed from.
+/// `snow_depth_estimates` is the one that matters: rows older than a day are not derived
+/// again and the 5-minute readings behind them are kept for 14 days, so a refresh cannot
+/// rebuild it. An archive without it loses the website's estimated depth line.
 #[test]
 fn the_tables_m6_3_added_are_backed_up() {
     let mut present: Vec<&str> = AT_HEAD.to_vec();

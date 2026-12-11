@@ -276,22 +276,15 @@ impl SnowCache for DeadPool {
     ) -> mw_component::BoxFuture<'a, Result<(), mw_component::StoreError>> {
         Self::gone()
     }
-    fn newest_estimate<'a>(
+    fn estimate_series<'a>(
         &'a self,
         _station: &'a StationKey,
+        _from: chrono::DateTime<chrono::Utc>,
+        _until: chrono::DateTime<chrono::Utc>,
+        _width: std::time::Duration,
     ) -> mw_component::BoxFuture<
         'a,
-        Result<Option<mw_component::DepthEstimate>, mw_component::StoreError>,
-    > {
-        Self::gone()
-    }
-    fn estimate_before<'a>(
-        &'a self,
-        _station: &'a StationKey,
-        _at: chrono::DateTime<chrono::Utc>,
-    ) -> mw_component::BoxFuture<
-        'a,
-        Result<Option<mw_component::DepthEstimate>, mw_component::StoreError>,
+        Result<Vec<mw_component::DepthEstimate>, mw_component::StoreError>,
     > {
         Self::gone()
     }

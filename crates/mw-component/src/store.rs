@@ -481,9 +481,9 @@ pub struct SeriesQuery {
 /// Which series [`ReadingStore::mean_series`] should return.
 ///
 /// Carries an `until` where [`SeriesQuery`] does not, because its callers read *closed*
-/// windows: the smoothing pass re-derives a trailing overlap and must not include buckets
-/// a later pass will revise, and the snowfall rate reads a two-minute window around an
-/// instant thirty minutes ago. A caller that had to trim the tail itself would be a caller
+/// windows: the snow derivation reads each age of history from one aggregate level and
+/// must stop where the next level's band begins, and the snowfall rate reads a two-minute
+/// window around an instant thirty minutes ago. A caller that had to trim the tail itself would be a caller
 /// paging rows across the network to drop them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeanSeriesQuery {
@@ -1043,7 +1043,7 @@ pub struct Alert {
     pub data: String,
 }
 
-/// The snow depth, event and smoothing cache rows — `Capability::SnowCache`.
+/// The snow totals, increments, estimates and events — `Capability::SnowCache`.
 ///
 /// One row per station and every column `NOT NULL DEFAULT 0`, because `/snow` emits all
 /// seven numbers unconditionally and a configured-but-never-reporting gauge returns an
@@ -1081,47 +1081,20 @@ pub trait SnowCache: Send + Sync + 'static {
         patch: SnowPatch,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
 
-    /// The newest smoothed depth estimate for one station, if there is one.
-    ///
-    /// `None` is a station the smoother has never run for, which is what makes the next
-    /// pass a **backfill from the season start** rather than an incremental update: the
-    /// answer "there is nothing at all" selects a different algorithm, and a `max()` that
-    /// returned the epoch would hide it.
-    fn newest_estimate<'a>(
-        &'a self,
-        station: &'a mw_types::StationKey,
-    ) -> BoxFuture<'a, Result<Option<DepthEstimate>, StoreError>>;
-
-    /// The newest estimate strictly **before** `at`.
-    ///
-    /// The rate limiter's carried state. An incremental pass re-derives a trailing overlap,
-    /// so it needs the last estimate *outside* that overlap to limit the first one inside
-    /// it against — without which every pass would restart the limiter at its own first
-    /// smoothed value and a step the limiter had flattened would reappear at the seam.
-    fn estimate_before<'a>(
-        &'a self,
-        station: &'a mw_types::StationKey,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> BoxFuture<'a, Result<Option<DepthEstimate>, StoreError>>;
-
     /// Replace the estimates in `[from, until)` with `rows`, in one transaction.
     ///
     /// Delete-then-insert rather than upsert, and the reason is that a pass can produce
-    /// **fewer** rows than it replaces: the source query drops a bucket whose distance is
-    /// within 2 mm of the base, so a gauge that goes bare mid-window leaves estimates
-    /// behind that an upsert would never remove. One transaction, because the window is
-    /// empty between the two statements and a reader in that gap would compute
-    /// `max - min` over nothing.
+    /// **fewer** rows than it replaces: a bucket read as a dropout is not in the series, so
+    /// an upsert would leave its old estimate behind. One transaction, because the window
+    /// is empty between the two statements and a chart read in that gap would lose the
+    /// newest day of its line.
     ///
-    /// `until` is **exclusive** and `None` is "everything from `from` onward". It is not
-    /// decoration: the smoother backfills in phases, each reading a different aggregate
-    /// level over its own slice of history, and a coarse phase whose delete was unbounded
-    /// would erase the finer estimates of every phase after it. `mw_pipeline::snow`'s
-    /// `BACKFILL` has why the phases exist.
+    /// `until` is **exclusive** and `None` is "everything from `from` onward", which is
+    /// what `snow:depth` passes: it re-derives a trailing window that ends at the present.
     ///
     /// `rows` must be sorted by bucket and must all lie inside the window; the
-    /// implementation does not sort them, because the smoother's output is already in order
-    /// and a re-sort here would hide a caller that had lost it.
+    /// implementation does not sort them, because the derivation's output is already in
+    /// order and a re-sort here would hide a caller that had lost it.
     fn replace_estimates<'a>(
         &'a self,
         station: &'a mw_types::StationKey,
@@ -1129,6 +1102,19 @@ pub trait SnowCache: Send + Sync + 'static {
         until: Option<chrono::DateTime<chrono::Utc>>,
         rows: &'a [DepthEstimate],
     ) -> BoxFuture<'a, Result<(), StoreError>>;
+
+    /// The mean estimate per bucket of `width` over `[from, until)`, oldest first, keyed
+    /// by the bucket's start. Buckets with no estimate are absent.
+    ///
+    /// `/span`'s read: the estimates are stored at the cadence they were derived at, and
+    /// a chart range is served at its own.
+    fn estimate_series<'a>(
+        &'a self,
+        station: &'a mw_types::StationKey,
+        from: chrono::DateTime<chrono::Utc>,
+        until: chrono::DateTime<chrono::Utc>,
+        width: std::time::Duration,
+    ) -> BoxFuture<'a, Result<Vec<DepthEstimate>, StoreError>>;
 
     /// How far `snow:depth` has derived this gauge's increments. `None` for a gauge it
     /// has never derived.
@@ -1234,7 +1220,6 @@ impl CapabilityHandle for Arc<dyn AlmanacCache> {
 /// | Component | Trigger | Columns |
 /// |---|---|---|
 /// | `snow:depth` | `Every { 30 s }` | every column |
-/// | `snow:smoothing` | `Every { 15 min }` | *none* — it writes `snow_depth_estimates` |
 /// | `snow:events` | `Every { 15 min }` | *none* — it writes `snow_events` |
 ///
 /// The five snowfall totals are sums over one list of counted snowfall (`snow_increments`),
@@ -1309,14 +1294,15 @@ impl SnowPatch {
     }
 }
 
-/// One `snow_depth_estimates` row: a smoothed, rate-limited depth in **inches**.
+/// One `snow_depth_estimates` row: the snow depth with the gauge's dips erased, in
+/// **inches**.
 ///
 /// Inches and not the millimetres `observations.snowdepth` carries, which is Q-4's unit
-/// split arriving one layer earlier than the DTO: the rate limit is expressed in inches per
-/// hour, so converting at the end would mean limiting in one unit and storing in another.
+/// split arriving one layer earlier than the DTO: `/span` serves this series in inches.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DepthEstimate {
-    /// The 5-minute bucket.
+    /// The bucket: a 5-minute one, or an hourly or daily one for history older than the
+    /// finer level is retained.
     pub bucket: chrono::DateTime<chrono::Utc>,
     /// The estimated depth, inches.
     pub depth_in: f32,

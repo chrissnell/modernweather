@@ -3542,7 +3542,7 @@ mod tests {
         // | the `timescaledb` storage backend | `db:postgres` + `writer:timescale` |
         // | the `rest` controller | `api:legacy`, `web:site:1`, `web:static`, `http:listener` |
         // | the `aerisweather` controller | two forecast periods, the alert fetch and its sweep |
-        // | the `snowcache` controller | `snow:depth`, `snow:events`, `snow:smoothing` |
+        // | the `snowcache` controller | `snow:depth`, `snow:events` |
         // | `add_job('refresh_almanac_cache', '1 hour')` -- **a database job, not a controller** | `almanac:records` |
         // | *nothing*: Go truncates the day in the database session's zone | one `rain:rollover:<station>` each |
         // | *nothing*: Go reads the database on every request | `snapshot:latest`, `snapshot:warm`, `window:rollup` |
@@ -3579,7 +3579,6 @@ mod tests {
                 "snapshot:warm",
                 "snow:depth",
                 "snow:events",
-                "snow:smoothing",
                 "station:airgradient:suncrest-air-quality",
                 "station:campbell:csi",
                 "station:snowgauge:snow",

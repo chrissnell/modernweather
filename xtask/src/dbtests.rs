@@ -123,6 +123,9 @@ const DECLARED: &[&str] = &[
     // `snow_increments` and its watermark: the delete's `>=`, the foreign key, and the
     // `None` a gauge never derived answers.
     "snow_increments_are_replaced_from_an_instant_and_the_watermark_moves",
+    // `/span`'s read of the estimates: `time_bucket`'s grid, the width binding and the
+    // exclusive upper bound.
+    "snow_estimates_are_read_back_as_a_mean_per_bucket",
     // The weather page's alerts: `alert_fetches` and `AlertReader::current_alerts`. A fake
     // store cannot establish the transaction's shared `now()`, the foreign key, or the
     // `updated_at >= fetched_at` filter that hides a cancelled warning.

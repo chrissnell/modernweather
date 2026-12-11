@@ -471,45 +471,6 @@ impl SnowCache for FrozenReads {
         })
     }
 
-    fn newest_estimate<'a>(
-        &'a self,
-        station: &'a StationKey,
-    ) -> BoxFuture<'a, Result<Option<DepthEstimate>, StoreError>> {
-        Box::pin(async move {
-            // The `(station_id, bucket DESC)` index's whole purpose, and the reason this is
-            // not `max(bucket)`: the depth at that bucket is wanted too, and a `max()` plus
-            // a lookup is two statements against a table a writer is replacing rows in.
-            let row = sqlx::query(
-                "SELECT bucket, depth_in FROM snow_depth_estimates \
-                 WHERE station_id = $1 ORDER BY bucket DESC LIMIT 1",
-            )
-            .bind(station.as_str())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(classify)?;
-            estimate(row)
-        })
-    }
-
-    fn estimate_before<'a>(
-        &'a self,
-        station: &'a StationKey,
-        at: DateTime<Utc>,
-    ) -> BoxFuture<'a, Result<Option<DepthEstimate>, StoreError>> {
-        Box::pin(async move {
-            let row = sqlx::query(
-                "SELECT bucket, depth_in FROM snow_depth_estimates \
-                 WHERE station_id = $1 AND bucket < $2 ORDER BY bucket DESC LIMIT 1",
-            )
-            .bind(station.as_str())
-            .bind(at)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(classify)?;
-            estimate(row)
-        })
-    }
-
     fn replace_estimates<'a>(
         &'a self,
         station: &'a StationKey,
@@ -550,6 +511,37 @@ impl SnowCache for FrozenReads {
             }
             tx.commit().await.map_err(classify)?;
             Ok(())
+        })
+    }
+
+    fn estimate_series<'a>(
+        &'a self,
+        station: &'a StationKey,
+        from: DateTime<Utc>,
+        until: DateTime<Utc>,
+        width: std::time::Duration,
+    ) -> BoxFuture<'a, Result<Vec<DepthEstimate>, StoreError>> {
+        Box::pin(async move {
+            // The untimezoned `time_bucket`, which is the fixed grid from the epoch every
+            // aggregate level is on, so a bucket here is a bucket of `/span`'s.
+            let rows: Vec<(DateTime<Utc>, f32)> = sqlx::query_as(
+                "SELECT time_bucket(make_interval(secs => $4), bucket) AS b, \
+                        avg(depth_in)::real \
+                 FROM snow_depth_estimates \
+                 WHERE station_id = $1 AND bucket >= $2 AND bucket < $3 \
+                 GROUP BY b ORDER BY b",
+            )
+            .bind(station.as_str())
+            .bind(from)
+            .bind(until)
+            .bind(width.as_secs_f64())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(classify)?;
+            Ok(rows
+                .into_iter()
+                .map(|(bucket, depth_in)| DepthEstimate { bucket, depth_in })
+                .collect())
         })
     }
 
@@ -753,15 +745,4 @@ impl AlmanacCache for FrozenReads {
             Ok(written)
         })
     }
-}
-
-/// One `(bucket, depth_in)` row as a [`DepthEstimate`].
-fn estimate(row: Option<sqlx::postgres::PgRow>) -> Result<Option<DepthEstimate>, StoreError> {
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    Ok(Some(DepthEstimate {
-        bucket: row.try_get(0).map_err(StoreError::rejected)?,
-        depth_in: row.try_get(1).map_err(StoreError::rejected)?,
-    }))
 }

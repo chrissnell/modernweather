@@ -4363,6 +4363,31 @@ for 24 hours after its last, where it was a walk over the last 24 hourly buckets
 stops reporting keeps having its totals written, and they fall to zero as their windows pass; they
 used to be left at their last value.
 
+### A-SNOW-3 — the estimated depth is the dip-erased depth, `snow:smoothing` is removed, and `/span` serves it
+
+*Proposed by docs/superpowers/specs/2026-12-11-snowfall-dip-correction-design.md §4b, 2026-12-11.
+Supersedes A-SNOW-2's "`snow:smoothing` writes no total", and `span.rs`'s former note that
+`extrafloat1` is not overwritten for a snow station.*
+
+*What was found.* The website's "Estimated Depth (Smoothed)" line reads `/span`'s `extrafloat1`,
+which Go filled from its smoothed estimates for a snow station (Q-7). The Rust `/span` never
+did, so the line was empty, while `snow:smoothing` went on writing a series nothing read.
+
+*What was chosen.* The owner chose what the line shows: the depth with the dips erased, which
+`snow:depth` already computes to count the snowfall. `snow:depth` writes it to
+`snow_depth_estimates` in the same pass as the increments. `/span` joins it per bucket into
+`extrafloat1` for a station whose configured type is `snowgauge`, in inches with `snowdepth`'s
+threshold and rounding; a 1-minute element takes the estimate of the 5-minute bucket it falls
+in. Any other station's `extrafloat1` is its own reading, as before. `snow:smoothing`, the
+quantile and rate-limit arithmetic, and `SnowCache::newest_estimate` and `estimate_before` are
+removed. A migration clears the old estimates, the increments and their progress, so the first
+tick re-derives the season once.
+
+*What that leaves.* The line is not Go's: Go's followed the gauge into a dip, smoothed, and this
+one stays at the level before it. At the newest reading it is the highest depth of the last
+eight hours, until hindsight says whether a drop was a dip. A bucket with no estimate serves
+`0`, which the chart does not draw.
+
 ### A-MQTT-1 — The MQTT output lives in `mw-output`, and D-32 gains `rumqttc`
 
 *Proposed by docs/superpowers/plans/2026-12-05-mqtt-home-assistant.md, 2026-12-05.*

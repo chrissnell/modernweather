@@ -438,6 +438,15 @@ CREATE TABLE snow_increment_progress (
 
 `snow_increments` is not a hypertable: a snowy season is a few thousand rows per gauge.
 
+#### `snow_depth_estimates` — the depth with the dips erased
+
+`(station_id, bucket, depth_in)`, a hypertable, in inches. `snow:depth` writes it in the same
+pass as the increments: it is the stored depth after any drop that recovers within eight hours
+has been filled to the level before it, which is the series the increments are counted from.
+`/span` serves it as a snow gauge's `extrafloat1`, and the website draws it as the estimated
+depth line. Rows are at the cadence they were derived at: 5-minute buckets, or hourly and daily
+ones for history that was older than the finer level's retention when it was first derived.
+
 ### 2.4 `extra jsonb` — the escape hatch, and the boundary that keeps it one
 
 ```sql

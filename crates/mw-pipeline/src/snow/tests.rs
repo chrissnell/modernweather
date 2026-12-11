@@ -1,4 +1,4 @@
-//! The plan, and the three bodies against a recording store.
+//! The plan, and the two bodies against a recording store.
 //!
 //! The seams are the two capability handle traits, which is what `ci/layers.toml`'s ban on
 //! `sqlx` and `mw-store` in this crate buys: every one of the seven numbers is asserted
@@ -205,16 +205,12 @@ impl ReadingStore for Series {
     }
 }
 
-/// One `replace_estimates` call: the window it replaced and how many rows it wrote.
-type Replacement = (DateTime<Utc>, Option<DateTime<Utc>>, usize);
-
 /// A `SnowCache` that holds estimates in memory and records what it was told to write.
 #[derive(Debug, Default)]
 struct Cache {
     estimates: Mutex<BTreeMap<DateTime<Utc>, f32>>,
     patches: Mutex<Vec<SnowPatch>>,
     events: Mutex<Vec<(u32, Vec<SnowEvent>)>>,
-    replacements: Mutex<Vec<Replacement>>,
     increments: Mutex<BTreeMap<DateTime<Utc>, f32>>,
     through: Mutex<Option<DateTime<Utc>>>,
     derivations: Mutex<usize>,
@@ -254,11 +250,14 @@ impl Cache {
         *self.derivations.lock().expect("not poisoned")
     }
 
-    fn seed(&self, from: DateTime<Utc>, count: usize, depth_in: f32) {
-        let mut estimates = self.estimates.lock().expect("not poisoned");
-        for i in 0..count {
-            estimates.insert(from + chrono::Duration::minutes(5 * i as i64), depth_in);
-        }
+    /// The stored estimates, oldest first, in inches.
+    fn estimates(&self) -> Vec<(DateTime<Utc>, f32)> {
+        self.estimates
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .map(|(&bucket, &depth_in)| (bucket, depth_in))
+            .collect()
     }
 }
 
@@ -279,35 +278,6 @@ impl SnowCache for Cache {
         Box::pin(async { Ok(()) })
     }
 
-    fn newest_estimate<'a>(
-        &'a self,
-        _station: &'a StationKey,
-    ) -> BoxFuture<'a, Result<Option<DepthEstimate>, StoreError>> {
-        let newest = self
-            .estimates
-            .lock()
-            .expect("not poisoned")
-            .iter()
-            .next_back()
-            .map(|(&bucket, &depth_in)| DepthEstimate { bucket, depth_in });
-        Box::pin(async move { Ok(newest) })
-    }
-
-    fn estimate_before<'a>(
-        &'a self,
-        _station: &'a StationKey,
-        at: DateTime<Utc>,
-    ) -> BoxFuture<'a, Result<Option<DepthEstimate>, StoreError>> {
-        let before = self
-            .estimates
-            .lock()
-            .expect("not poisoned")
-            .range(..at)
-            .next_back()
-            .map(|(&bucket, &depth_in)| DepthEstimate { bucket, depth_in });
-        Box::pin(async move { Ok(before) })
-    }
-
     fn replace_estimates<'a>(
         &'a self,
         _station: &'a StationKey,
@@ -315,18 +285,26 @@ impl SnowCache for Cache {
         until: Option<DateTime<Utc>>,
         rows: &'a [DepthEstimate],
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        self.replacements
-            .lock()
-            .expect("not poisoned")
-            .push((from, until, rows.len()));
         let mut estimates = self.estimates.lock().expect("not poisoned");
-        // The window, not the tail: a coarse backfill phase must not delete the finer
-        // estimates of the phases after it, which is what the bound exists for.
         estimates.retain(|&bucket, _| bucket < from || until.is_some_and(|end| bucket >= end));
         for row in rows {
             estimates.insert(row.bucket, row.depth_in);
         }
         Box::pin(async { Ok(()) })
+    }
+
+    fn estimate_series<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        _from: DateTime<Utc>,
+        _until: DateTime<Utc>,
+        _width: Duration,
+    ) -> BoxFuture<'a, Result<Vec<DepthEstimate>, StoreError>> {
+        Box::pin(async {
+            Err(StoreError::rejected(std::io::Error::other(
+                "no snow component reads the estimates back",
+            )))
+        })
     }
 
     fn increments_through<'a>(
@@ -434,10 +412,10 @@ const STORM: [(f64, f64); 4] = [(0.0, 0.0), (2.0, 0.0), (8.0, 150.0), (10.0, 150
 // ---------------------------------------------------------------------------------------
 // The plan.
 
-/// Three shared components, whatever the number of gauges: each iterates every gauge inside
+/// Two shared components, whatever the number of gauges: each iterates every gauge inside
 /// one tick, which is `window:rollup`'s shape.
 #[test]
-fn any_number_of_gauges_is_three_shared_components() {
+fn any_number_of_gauges_is_two_shared_components() {
     for stations in [
         vec![gauge_row("snowgauge")],
         vec![gauge_row("snowgauge"), gauge_row("summit")],
@@ -449,7 +427,7 @@ fn any_number_of_gauges_is_three_shared_components() {
         let mut out = Vec::new();
         register(&cfg, &mut out).expect("a plannable configuration");
         let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, vec!["snow:depth", "snow:smoothing", "snow:events"]);
+        assert_eq!(ids, vec!["snow:depth", "snow:events"]);
     }
 }
 
@@ -491,7 +469,7 @@ fn every_gauge_is_planned_whatever_the_configuration_says_about_a_base_distance(
     let mut out = Vec::new();
     register(&cfg, &mut out).expect("not an error");
     let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, vec!["snow:depth", "snow:smoothing", "snow:events"]);
+    assert_eq!(ids, vec!["snow:depth", "snow:events"]);
 }
 
 /// A gauge with no usable zone is a refusal naming the station: "today" and "this season"
@@ -534,16 +512,11 @@ fn the_triggers_are_the_tables() {
         Trigger::Every { period, deadline, first: FirstRun::AtPhase, phase: Phase::Spread, .. }
             if period == DEPTH_PERIOD && deadline == DEPTH_DEADLINE
     ));
-    for id in ["snow:smoothing", "snow:events"] {
-        assert!(
-            matches!(
-                trigger(id),
-                Trigger::Every { period, deadline, .. }
-                    if period == SLOW_PERIOD && deadline == SLOW_DEADLINE
-            ),
-            "{id}"
-        );
-    }
+    assert!(matches!(
+        trigger("snow:events"),
+        Trigger::Every { period, deadline, .. }
+            if period == SLOW_PERIOD && deadline == SLOW_DEADLINE
+    ));
 }
 
 /// `SnowCache` **H W** and `ReadingStore` **H** — §4.3's table.
@@ -695,18 +668,6 @@ fn a_shrinking_pack_has_a_rate_of_zero_and_not_a_negative_one() {
 }
 
 // ---------------------------------------------------------------------------------------
-// snow:smoothing.
-
-fn smoothing_body(series: Series, cache: Arc<Cache>) -> Smoothing {
-    Smoothing {
-        gauges: Arc::from(vec![gauge("snowgauge")]),
-        cache: cache as Arc<dyn SnowCache>,
-        store: Arc::new(series) as Arc<dyn ReadingStore>,
-        clock: Arc::new(TestClock::new(now())),
-    }
-}
-
-// ---------------------------------------------------------------------------------------
 // The tables.
 
 /// The four chart ranges are the four the `snow_events.hours` `CHECK` permits, and every
@@ -736,8 +697,8 @@ fn every_event_window_fits_the_detectors_bound() {
     }
 }
 
-/// One pass of the smoother stays under the store's own row cap, and the backfill's phases
-/// together cover a whole season at levels the schema still has.
+/// One read of a band stays under the store's own row cap, and the bands together cover a
+/// whole season at levels the schema still has.
 ///
 /// **This is the Critical the review found, as an assertion.** The 5-minute level is
 /// retained for 14 days (`migrations/20261029234500_...sql`), so a one-level backfill from
@@ -765,12 +726,11 @@ fn the_backfill_reads_each_level_only_as_far_back_as_it_is_retained() {
                 horizon.as_secs() / 86_400,
                 policy / 86_400
             );
-            // One pass per phase, which is what `MAX_PASSES = 8` is slack on.
+            // One read per band, so a band has to fit in one.
             let buckets = horizon.as_secs() / level.span().as_secs();
             assert!(
-                buckets <= (PASS_BUCKETS * MAX_PASSES) as u64,
-                "{level}'s phase is {buckets} buckets, over the {} a tick can read",
-                PASS_BUCKETS * MAX_PASSES
+                buckets <= PASS_BUCKETS as u64,
+                "{level}'s band is {buckets} buckets, over the {PASS_BUCKETS} one read asks for"
             );
         } else {
             assert_eq!(horizon, Duration::MAX, "{level} is the unbounded one");
@@ -785,12 +745,12 @@ fn the_backfill_reads_each_level_only_as_far_back_as_it_is_retained() {
         previous = Some(horizon);
     }
     // The coarsest level is unbounded, so a season of any length is covered; the finest is
-    // the one the steady state uses and one pass of it is a week.
+    // the one the steady state uses.
     assert_eq!(BACKFILL[0].0, BucketLevel::FiveMinute);
     assert_eq!(BACKFILL[BACKFILL.len() - 1].1, Duration::MAX);
     const _: () = assert!(
         PASS_BUCKETS <= 10_000,
-        "a pass must stay under mw_store::reader::MAX_ROWS, or a backfill is silently \
+        "a read must stay under mw_store::reader::MAX_ROWS, or a backfill is silently \
          truncated to its oldest buckets"
     );
 }
@@ -829,13 +789,13 @@ fn the_event_classes_are_the_migrations_four() {
 /// carry the same guard for the same reason, and `.github/workflows/pr.yml`'s loom job
 /// explains the flag's reach in full.
 ///
-/// **Nothing excluded here is a concurrency model.** These three components hold no
+/// **Nothing excluded here is a concurrency model.** These two components hold no
 /// lock-free state of their own: each tick reads a bucket series and writes a cache row
 /// through a capability handle, and every shared datum is behind the store's own pool. What
 /// they are is `async` because the handles are, which is a property of the seam and not of
 /// the arithmetic -- and the arithmetic, which is the part worth modelling, is in
-/// `super::threshold`, `super::smoothing`, `super::pelt` and `super::units`, all of which
-/// are synchronous and all of which run under loom.
+/// `super::dips`, `super::threshold`, `super::totals`, `super::pelt` and `super::units`,
+/// all of which are synchronous and all of which run under loom.
 #[cfg(not(loom))]
 mod driven {
     use super::*;
@@ -937,6 +897,74 @@ mod driven {
         assert_eq!(patch.season, Some(0.0));
         assert_eq!(cache.derivations(), 1, "derived, and nothing was counted");
         assert!(cache.counted_mm().abs() < 1e-9);
+    }
+
+    /// The estimates are the depth with the dips erased: through the dip they hold the
+    /// level the pack was at before it.
+    #[tokio::test]
+    async fn the_estimates_hold_the_old_level_through_a_dip() {
+        let cache = Arc::new(Cache::default());
+        let dip = [
+            (0.0, 190.0),
+            (12.0, 190.0),
+            (13.0, 170.0),
+            (15.0, 190.0),
+            (21.0, 190.0),
+        ];
+        let raw = ramp(now(), &dip);
+        let series = Series::default().with(BucketLevel::FiveMinute, raw.clone());
+        let mut body = depth_body(series, Arc::clone(&cache));
+        body.tick(&cx()).await.expect("a successful occurrence");
+
+        let estimates = cache.estimates();
+        assert_eq!(estimates.len(), raw.len(), "one per reading");
+        for (bucket, depth_in) in estimates {
+            assert!(
+                (depth_in - 7.48).abs() < 0.005,
+                "190 mm is 7.48 in, at {bucket}: {depth_in}"
+            );
+        }
+    }
+
+    /// With no dip to erase, the estimates are the depth the gauge reported.
+    #[tokio::test]
+    async fn the_estimates_of_a_steady_rise_are_the_raw_depth() {
+        let cache = Arc::new(Cache::default());
+        let raw = ramp(now(), &STORM);
+        let series = Series::default().with(BucketLevel::FiveMinute, raw.clone());
+        let mut body = depth_body(series, Arc::clone(&cache));
+        body.tick(&cx()).await.expect("a successful occurrence");
+
+        let estimates = cache.estimates();
+        assert_eq!(estimates.len(), raw.len());
+        for ((bucket, depth_in), reading) in estimates.into_iter().zip(&raw) {
+            assert_eq!(bucket, reading.bucket);
+            let mm = reading.mean.expect("every bucket has a reading");
+            assert!(
+                (f64::from(depth_in) - mm / units::MM_PER_INCH).abs() < 1e-4,
+                "{mm} mm at {bucket}: {depth_in} in"
+            );
+        }
+    }
+
+    /// A re-derivation replaces the trailing day's estimates and leaves the older ones.
+    #[tokio::test]
+    async fn a_re_derivation_replaces_only_the_recent_estimates() {
+        let cache = Arc::new(Cache::default());
+        // Flat at 190 mm for three days.
+        let raw = ramp(now(), &[(0.0, 190.0), (72.0, 190.0)]);
+        let series = Series::default().with(BucketLevel::FiveMinute, raw.clone());
+        let clock = TestClock::new(now() - chrono::Duration::hours(36));
+        let mut body = depth_for(gauge("snowgauge"), series, &cache, &clock);
+        body.tick(&cx()).await.expect("a successful occurrence");
+        let first = cache.estimates();
+        assert!(!first.is_empty());
+
+        clock.advance(chrono::Duration::hours(36));
+        body.tick(&cx()).await.expect("a successful occurrence");
+        let second = cache.estimates();
+        assert_eq!(second.len(), raw.len(), "one per reading, none twice");
+        assert_eq!(&second[..first.len()], &first[..], "the older ones stand");
     }
 
     /// Two storms with a melt between them: the season is both, where `max - first` counted
@@ -1357,90 +1385,6 @@ mod driven {
             asked[1].starts_with(&format!("5m SnowDepth since={since} ")),
             "{}",
             asked[1]
-        );
-    }
-
-    /// The first pass for a gauge backfills from the season's first instant and writes the
-    /// estimate series, and no total.
-    #[tokio::test]
-    async fn the_first_smoothing_pass_backfills_from_the_season_start() {
-        // Twelve hours of five-minute buckets ending now: a hundred millimetres accumulating.
-        let count = 144;
-        let values: Vec<Option<f64>> = (0..count)
-            .map(|i| Some(100.0 * f64::from(i) / f64::from(count)))
-            .collect();
-        let five = buckets(
-            now() - chrono::Duration::hours(12),
-            chrono::Duration::minutes(5),
-            &values,
-        );
-        let cache = Arc::new(Cache::default());
-        let store = Arc::new(Series::default().with(BucketLevel::FiveMinute, five));
-        let mut body = Smoothing {
-            gauges: Arc::from(vec![gauge("snowgauge")]),
-            cache: Arc::clone(&cache) as Arc<dyn SnowCache>,
-            store: Arc::clone(&store) as Arc<dyn ReadingStore>,
-            clock: Arc::new(TestClock::new(now())),
-        };
-        body.tick(&cx()).await.expect("a successful occurrence");
-
-        let replacements = cache.replacements.lock().expect("not poisoned").clone();
-        // Two phases, one pass each: the hourly level from the season's first instant to
-        // the 5-minute level's retention horizon, then the 5-minute level to now.
-        // `BACKFILL` has why the phases exist.
-        assert_eq!(replacements.len(), 2, "{replacements:?}");
-        let season = units::season_start(now(), denver()).expect("a real boundary");
-        assert_eq!(
-            replacements[0].0, season,
-            "the coarse phase starts at the season"
-        );
-        // **Each phase's delete is bounded above**, so the coarse one cannot erase the fine
-        // one's estimates.
-        assert!(
-            replacements[0].1.is_some(),
-            "the coarse phase is bounded: {replacements:?}"
-        );
-        assert!(replacements[1].0 > season, "the fine phase starts later");
-        let written: usize = replacements.iter().map(|(_, _, rows)| rows).sum();
-        assert!(written > 100, "it wrote the series: {written} rows");
-        // The reads went to the two levels `BACKFILL` names, coarsest first.
-        let levels: Vec<String> = store
-            .asked()
-            .iter()
-            .filter_map(|q| q.split(' ').next().map(str::to_string))
-            .collect();
-        assert_eq!(levels, vec!["1h", "5m"], "{:?}", store.asked());
-
-        assert!(
-            cache.patches().is_empty(),
-            "every total is `snow:depth`'s: {:?}",
-            cache.patches()
-        );
-    }
-
-    /// An incremental pass starts six hours behind the newest estimate, not at the season.
-    #[tokio::test]
-    async fn an_incremental_pass_re_derives_the_trailing_overlap() {
-        let cache = Arc::new(Cache::default());
-        // A gauge with estimates up to an hour ago.
-        let newest = now() - chrono::Duration::hours(1);
-        cache.seed(newest - chrono::Duration::hours(6), 73, 4.0);
-        let five = buckets(
-            now() - chrono::Duration::hours(7),
-            chrono::Duration::minutes(5),
-            &(0..84).map(|_| Some(100.0)).collect::<Vec<_>>(),
-        );
-        let mut body = smoothing_body(
-            Series::default().with(BucketLevel::FiveMinute, five),
-            Arc::clone(&cache),
-        );
-        body.tick(&cx()).await.expect("a successful occurrence");
-        let replacements = cache.replacements.lock().expect("not poisoned").clone();
-        assert_eq!(replacements.len(), 1);
-        assert_eq!(
-            replacements[0].0,
-            newest - chrono::Duration::hours(6),
-            "six hours behind the newest estimate, which is the smoothing overlap"
         );
     }
 

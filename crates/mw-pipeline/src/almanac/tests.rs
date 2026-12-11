@@ -371,7 +371,7 @@ fn a_node_with_no_station_plans_nothing() {
 
 /// **One component for every station, not one per station.**
 ///
-/// The three `snow:*` components have this shape and `rain:rollover:<station>` does not,
+/// The two `snow:*` components have this shape and `rain:rollover:<station>` does not,
 /// because that one is `Calendar { TzSource::Station }` and a zone binds it to one station.
 /// Nothing here is zone-bound: an all-time maximum has no local boundary.
 #[test]
