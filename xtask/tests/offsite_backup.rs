@@ -71,7 +71,12 @@ case "$1" in
   rcat) printf '%s\n' "$2" >> "$MW_STUB_DIR/written"
         printf '%s\n' "$2" >> "$idx"
         cat > "$MW_STUB_DIR/objects/$(printf '%s' "$2" | tr '/:' '__')" ;;
-  cat)  cat "$MW_STUB_DIR/objects/$(printf '%s' "$2" | tr '/:' '__')" 2>/dev/null || exit 1 ;;
+  cat)  # One-shot: objects in `arrive` land the first time a stamped manifest is read, as a
+        # concurrent run's would while this one prunes.
+        case "$2" in */manifest/2*.json)
+          if [ -f "$MW_STUB_DIR/arrive" ]; then cat "$MW_STUB_DIR/arrive" >> "$idx"; rm "$MW_STUB_DIR/arrive"; fi ;;
+        esac
+        cat "$MW_STUB_DIR/objects/$(printf '%s' "$2" | tr '/:' '__')" 2>/dev/null || exit 1 ;;
   size) cat "$MW_STUB_DIR/size" 2>/dev/null || echo '{"count":1,"bytes":4242}' ;;
   delete) printf '%s\n' "$*" >> "$MW_STUB_DIR/deleted" ;;
   deletefile)
@@ -888,9 +893,9 @@ fn with_nightly_restore_points(h: &Harness, n: i64) -> Vec<String> {
 fn retention_deletes_whole_restore_points_and_nothing_else() {
     let h = Harness::new("prune-scope", AT_HEAD, "2026", "2026");
     let stamps = with_nightly_restore_points(&h, 40);
-    // An orphan: a run that died before its manifest. No manifest names it.
+    // An orphan: a run that died before its manifest, older than every kept point.
     h.put_object(
-        "stub:bucket/modernweather/runs/20200301T040000Z/tables/stations.copy.gz",
+        "stub:bucket/modernweather/runs/20191201T040000Z/tables/stations.copy.gz",
         "half a run",
     );
 
@@ -940,7 +945,7 @@ fn retention_deletes_whole_restore_points_and_nothing_else() {
     assert!(
         deletes
             .iter()
-            .any(|d| d == "purge stub:bucket/modernweather/runs/20200301T040000Z"),
+            .any(|d| d == "purge stub:bucket/modernweather/runs/20191201T040000Z"),
         "a run directory with no manifest was left behind\ndeletes: {deletes:?}"
     );
 
@@ -964,6 +969,43 @@ fn retention_deletes_whole_restore_points_and_nothing_else() {
         h.object_body("stub:bucket/modernweather/manifest/latest.json")
             .contains("\"layout_version\": 2"),
         "latest.json is not this run's manifest"
+    );
+}
+
+/// Two runs at once (a manual job beside the CronJob's catch-up run, as on 2026-12-11). The
+/// other run's directory exists throughout, and its manifest lands only after this run has
+/// listed the manifests and computed what to keep. Neither may be deleted.
+#[test]
+fn retention_leaves_a_concurrent_run_alone() {
+    let h = Harness::new("prune-concurrent", AT_HEAD, "2026", "2026");
+    with_nightly_restore_points(&h, 20);
+    let base = "stub:bucket/modernweather";
+    let other = "20200301T040000Z";
+    h.put_object(
+        &format!("{base}/runs/{other}/tables/stations.copy.gz"),
+        "still writing",
+    );
+    fs::write(
+        h.dir.join("arrive"),
+        format!("{base}/manifest/{other}.json\n"),
+    )
+    .expect("arrive");
+
+    let (ok, out, err) = h.run(&["dump"], &[("MW_BACKUP_ALLOW_NO_CONFIG_DB", "1")]);
+    assert!(ok, "the dump failed\n{out}\n{err}");
+    assert!(
+        !h.dir.join("arrive").exists(),
+        "the stub never delivered the concurrent manifest, so this test proved nothing"
+    );
+
+    let deletes = h.deletes();
+    assert!(
+        !deletes.iter().any(|d| d.contains(other)),
+        "a concurrent run was deleted\ndeletes: {deletes:?}"
+    );
+    assert!(
+        deletes.iter().any(|d| d.starts_with("deletefile")),
+        "nothing was pruned at all, so the test is not exercising retention\ndeletes: {deletes:?}"
     );
 }
 

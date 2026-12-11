@@ -655,7 +655,7 @@ cmd_dump() {
 # on a run that has just made a newer restore point to replace what it removes.
 #
 # Order matters. A manifest is deleted before its runs/<stamp>/, so a run that dies between
-# the two leaves an orphan directory (removed next time: no manifest names it) rather than a
+# the two leaves an orphan directory (removed once it is older than the oldest kept point) rather than a
 # manifest that points at objects that are gone. A directory a kept manifest references is
 # never removed, whatever its name says.
 # ----------------------------------------------------------------------------------------
@@ -692,17 +692,26 @@ list_stamps() {
     | sed -n 's/^\([0-9]\{8\}T[0-9]\{6\}Z\)\.json$/\1/p' | sort -r
 }
 
+# Another run may be in progress at the same time (a manual job beside the CronJob's, or the
+# CronJob catching up on a missed schedule). Two rules keep this from deleting it:
+#   - Only manifests in the ONE listing the keep set was computed from are deleted. A manifest
+#     that lands while this prunes was never judged, so it is never removed.
+#   - A runs/<stamp> no listed manifest names is an orphan, but it is purged only when older
+#     than the oldest kept point. A newer one may be a run still writing; a dead one is
+#     purged once it ages past the keep set.
 prune_runs() {
-  local daily weekly kept s d refs man
+  local daily weekly listed kept oldest s d refs man
   read -r daily weekly < <(retention_counts)
   if [ -n "${MW_BACKUP_MANIFEST_RETENTION_DAYS:-}" ]; then
     warn "MW_BACKUP_MANIFEST_RETENTION_DAYS is set and no longer read: retention is"
     warn "    MW_BACKUP_KEEP_DAILY / MW_BACKUP_KEEP_WEEKLY (layout 2)."
   fi
   note "=== retention: the newest $daily run(s), plus the newest run of each of $weekly week(s) before them"
-  kept="$(list_stamps | keep_set "$daily" "$weekly")"
+  listed="$(list_stamps)"
+  kept="$(printf '%s\n' "$listed" | keep_set "$daily" "$weekly")"
   printf '%s\n' "$kept" | grep -qx -- "$STAMP" \
     || die "retention would not keep this run ($STAMP). Nothing was deleted."
+  oldest="$(printf '%s\n' "$kept" | tail -n1)"
 
   # Every runs/<stamp> a kept manifest points at, read from the manifests themselves.
   man="$(mktemp)"
@@ -721,13 +730,17 @@ for p in paths:
   done
   rm -f "$man"
 
-  for s in $(list_stamps); do
+  for s in $listed; do
     printf '%s\n' "$kept" | grep -qx -- "$s" && continue
     rclone_ deletefile "$(obj_manifest "$s")"
     printf '  deleted manifest %s\n' "$s"
   done
   for d in $(rclone_ lsf --dirs-only "$MW_BACKUP_REMOTE/runs" 2>/dev/null | sed 's:/$::'); do
     printf '%s\n' "$kept" "$refs" | grep -qx -- "$d" && continue
+    if ! printf '%s\n' "$listed" | grep -qx -- "$d" && [[ ! "$d" < "$oldest" ]]; then
+      printf '  left runs/%s: no manifest yet, and newer than the oldest kept point\n' "$d"
+      continue
+    fi
     rclone_ purge "$MW_BACKUP_REMOTE/runs/$d"
     printf '  deleted runs/%s\n' "$d"
   done
