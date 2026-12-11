@@ -67,6 +67,8 @@
 #                       "2026". Unset restores EVERY year in the archive, which is the
 #                       honest default for a tool run by hand and the wrong one for a
 #                       scheduled job -- see the note at the restore step below.
+#   MW_REHEARSAL_RUN    a restore point to rehearse under --from-archive, as
+#                       `offsite-backup.sh runs` lists it. Unset is the latest.
 
 # `-E` so the ERR trap below is inherited by shell functions. Without it the trap fires only
 # at top level, and a psql failure inside `seed`, `reconcile` or `apply_migrations` exits with
@@ -645,9 +647,10 @@ if [ "$MODE" = "round-trip" ]; then
 else
   [ -n "${MW_BACKUP_REMOTE:-}" ] || no_verdict "--from-archive needs MW_BACKUP_REMOTE"
   printf 'archive: %s -- the real one\n' "$MW_BACKUP_REMOTE"
-  ci/db/offsite-backup.sh manifest >"$MANIFEST" 2>/dev/null \
-    || no_verdict "no manifest at $MW_BACKUP_REMOTE. Nothing has been dumped there, or the
-      credential cannot read it."
+  RUN="${MW_REHEARSAL_RUN:-latest}"
+  ci/db/offsite-backup.sh manifest "$RUN" >"$MANIFEST" 2>/dev/null \
+    || no_verdict "no manifest '$RUN' at $MW_BACKUP_REMOTE. Nothing has been dumped there, the
+      credential cannot read it, or that restore point has been pruned."
   printf 'archive run %s, layout version %s\n' \
     "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run"])' "$MANIFEST")" \
     "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["layout_version"])' "$MANIFEST")"
@@ -656,7 +659,11 @@ else
   # previous manifest. That is not a restore defect and must not be reported as one: the
   # dump's state marker is checked first, and a run that did not finish is no verdict.
   state="$WORK/state.json"
-  if rclone cat "$MW_BACKUP_REMOTE/manifest/state.json" >"$state" 2>/dev/null && [ -s "$state" ]; then
+  if [ "$RUN" != "latest" ]; then
+    # The marker describes the newest run. An older point's objects are under its own
+    # runs/<stamp>/, which no later run writes to, so the marker says nothing about it.
+    printf 'restore point: %s\n' "$RUN"
+  elif rclone cat "$MW_BACKUP_REMOTE/manifest/state.json" >"$state" 2>/dev/null && [ -s "$state" ]; then
     st="$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m.get("status",""))' "$state")"
     sr="$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m.get("run",""))' "$state")"
     mr="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run"])' "$MANIFEST")"
@@ -700,7 +707,7 @@ else
       script at the restore step."
   fi
   DATABASE_URL="$BASE_URL/$DST" MW_RESTORE_CONFIG_DB="$WORK/config.restored.db" \
-    ci/db/offsite-backup.sh restore --into "$DST" "${years[@]}" 2>&1 | sed 's/^/  /'
+    ci/db/offsite-backup.sh restore --into "$DST" --run "$RUN" "${years[@]}" 2>&1 | sed 's/^/  /'
 fi
 
 reconcile "$MANIFEST" "$DST"

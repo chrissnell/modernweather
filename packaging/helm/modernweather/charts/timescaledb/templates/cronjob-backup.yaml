@@ -1,12 +1,13 @@
 {{- if .Values.backup.enabled }}
 {{- /*
-The weekly off-site dump. §7.5: this is the condition the owner made of accepting a single
+The nightly off-site dump. §7.5: this is the condition the owner made of accepting a single
 replica on a `local` volume, so it is part of the database rather than an optional extra --
 `backup.enabled` defaults to true and turning it OFF is the explicit act.
 
-WHY WEEKLY FULL DUMPS ARE CHEAP HERE (§7.5): raw is append-only and immutable per time
-range, so `offsite-backup.sh` writes one object per calendar year and a weekly run
-re-dumps only the current year -- roughly 4-5 GB rather than 40. The aggregate levels are
+WHY NIGHTLY FULL DUMPS ARE CHEAP HERE (§7.5): raw is append-only and immutable per time
+range, so `offsite-backup.sh` writes one object per calendar year and each run re-dumps
+only the current year -- roughly 4-5 GB rather than 40. Each run is its own restore point
+under runs/<stamp>/; backup.retention bounds how many are kept. The aggregate levels are
 not dumped at all; they are disposable derived data (D-15) and are rebuilt on restore.
 */ -}}
 apiVersion: batch/v1
@@ -100,8 +101,10 @@ spec:
                   /backup/offsite-backup.sh dump
               env:
                 {{- include "timescaledb.backupEnv" . | nindent 16 }}
-                - name: MW_BACKUP_MANIFEST_RETENTION_DAYS
-                  value: {{ .Values.backup.manifestRetentionDays | quote }}
+                - name: MW_BACKUP_KEEP_DAILY
+                  value: {{ .Values.backup.retention.daily | quote }}
+                - name: MW_BACKUP_KEEP_WEEKLY
+                  value: {{ .Values.backup.retention.weekly | quote }}
                 {{- if not .Values.backup.configDb.enabled }}
                 - name: MW_BACKUP_ALLOW_NO_CONFIG_DB
                   value: "1"

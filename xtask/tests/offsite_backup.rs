@@ -22,6 +22,9 @@
 //!     no live database can demonstrate, because a live database at HEAD has no undeclared
 //!     table in it.
 //!   * a missing configuration database stops the dump unless it is explicitly tolerated.
+//!   * everything a run rewrites is under its own runs/<stamp>/, and retention deletes only
+//!     whole restore points -- never raw/, never latest.json -- keeping a week of nightlies
+//!     and a month of weeklies.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,14 +63,36 @@ esac
 "#;
 
 /// A fake `rclone`. Records every object it is asked to write, and drains stdin so the
-/// upstream of the pipeline never dies of SIGPIPE.
+/// upstream of the pipeline never dies of SIGPIPE. `index` is the archive's listing: every
+/// path written or seeded and not since deleted, which is what `lsf` answers from.
 const RCLONE_STUB: &str = r#"#!/usr/bin/env bash
+idx="$MW_STUB_DIR/index"
 case "$1" in
   rcat) printf '%s\n' "$2" >> "$MW_STUB_DIR/written"
+        printf '%s\n' "$2" >> "$idx"
         cat > "$MW_STUB_DIR/objects/$(printf '%s' "$2" | tr '/:' '__')" ;;
   cat)  cat "$MW_STUB_DIR/objects/$(printf '%s' "$2" | tr '/:' '__')" 2>/dev/null || exit 1 ;;
   size) cat "$MW_STUB_DIR/size" 2>/dev/null || echo '{"count":1,"bytes":4242}' ;;
   delete) printf '%s\n' "$*" >> "$MW_STUB_DIR/deleted" ;;
+  deletefile)
+        printf 'deletefile %s\n' "$2" >> "$MW_STUB_DIR/deleted"
+        grep -vxF -- "$2" "$idx" > "$idx.tmp" || true; mv "$idx.tmp" "$idx" ;;
+  purge)
+        printf 'purge %s\n' "$2" >> "$MW_STUB_DIR/deleted"
+        awk -v p="$2/" 'index($0, p) != 1' "$idx" > "$idx.tmp"; mv "$idx.tmp" "$idx" ;;
+  lsf)  shift; mode=""; p=""
+        for a in "$@"; do
+          case "$a" in --files-only) mode=f ;; --dirs-only) mode=d ;; -*) ;; *) p="$a" ;; esac
+        done
+        sort -u "$idx" | while IFS= read -r o; do
+          case "$o" in "$p"/*) ;; *) continue ;; esac
+          r="${o#"$p"/}"
+          case "$mode:$r" in
+            d:*/*) printf '%s/\n' "${r%%/*}" ;;
+            f:*/*|d:*) ;;
+            *) printf '%s\n' "$r" ;;
+          esac
+        done | sort -u ;;
   lsl)  : ;;
   *)    : ;;
 esac
@@ -99,11 +124,23 @@ impl Harness {
         fs::write(dir.join("written"), "").expect("written");
         fs::write(dir.join("size"), "{\"count\":1,\"bytes\":4242}\n").expect("size");
         fs::write(dir.join("deleted"), "").expect("deleted");
+        fs::write(dir.join("index"), "").expect("index");
         fs::write(dir.join("queries"), "").expect("queries");
         Harness { dir }
     }
 
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> (bool, String, String) {
+        self.run_stdin(args, env, "")
+    }
+
+    fn run_stdin(
+        &self,
+        args: &[&str],
+        env: &[(&str, &str)],
+        stdin: &str,
+    ) -> (bool, String, String) {
+        use std::io::Write;
+        use std::process::Stdio;
         let root = repo_root();
         let mut cmd = Command::new("bash");
         cmd.arg(root.join("ci/db/offsite-backup.sh"))
@@ -120,7 +157,17 @@ impl Harness {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let out = cmd.output().expect("bash runs the script");
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("bash runs the script");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(stdin.as_bytes())
+            .expect("write stdin");
+        let out = child.wait_with_output().expect("the script finishes");
         (
             out.status.success(),
             String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -128,7 +175,7 @@ impl Harness {
         )
     }
 
-    /// Every `rclone delete` invocation, verbatim.
+    /// Every `rclone delete`, `deletefile` and `purge`, verbatim and in order.
     fn deletes(&self) -> Vec<String> {
         fs::read_to_string(self.dir.join("deleted"))
             .unwrap_or_default()
@@ -182,6 +229,10 @@ impl Harness {
             .map(|c| if c == '/' || c == ':' { '_' } else { c })
             .collect();
         fs::write(self.dir.join("objects").join(name), body).expect("put object");
+        let mut index = fs::read_to_string(self.dir.join("index")).unwrap_or_default();
+        index.push_str(path);
+        index.push('\n');
+        fs::write(self.dir.join("index"), index).expect("index");
     }
 }
 
@@ -237,11 +288,14 @@ fn the_aggregate_levels_are_never_written_to_the_archive() {
 
 #[test]
 fn raw_is_one_object_per_calendar_year() {
-    let h = Harness::new("per-year", AT_HEAD, "2024", "2026");
+    let this_year: i32 = current_year().parse().expect("a year");
+    let (lo, hi) = ((this_year - 2).to_string(), this_year.to_string());
+    let h = Harness::new("per-year", AT_HEAD, &lo, &hi);
     let (ok, out, err) = h.run(&["dump"], &[("MW_BACKUP_ALLOW_NO_CONFIG_DB", "1")]);
     assert!(ok, "the dump failed\n{out}\n{err}");
     let written = h.written();
-    for year in ["2024", "2025", "2026"] {
+    // A closed year goes to the shared raw/ prefix, where nothing prunes it.
+    for year in [this_year - 2, this_year - 1] {
         assert_eq!(
             written
                 .iter()
@@ -250,11 +304,29 @@ fn raw_is_one_object_per_calendar_year() {
                 )
                 .count(),
             1,
-            "expected exactly one object for {year}\nwritten: {written:?}"
+            "expected exactly one shared object for {year}\nwritten: {written:?}"
         );
     }
+    // The current year changes every run, so each run keeps its own copy as a restore point.
+    let current: Vec<&String> = written
+        .iter()
+        .filter(|p| p.ends_with(&format!("/raw/observations-{this_year}.copy.gz")))
+        .collect();
+    assert_eq!(
+        current.len(),
+        1,
+        "expected one current-year object\nwritten: {written:?}"
+    );
     assert!(
-        !written.iter().any(|p| p.contains("observations-2023")),
+        current[0].starts_with("stub:bucket/modernweather/runs/"),
+        "the current year was not written under its run, so the next run overwrites this \
+         restore point: {}",
+        current[0]
+    );
+    assert!(
+        !written
+            .iter()
+            .any(|p| p.contains(&format!("observations-{}", this_year - 3))),
         "a year outside [min, max] was dumped\nwritten: {written:?}"
     );
 }
@@ -473,7 +545,8 @@ fn the_legacy_archive_tables_are_dumped_with_their_schema() {
         assert!(
             h.written()
                 .iter()
-                .any(|p| *p == format!("stub:bucket/modernweather/legacy/{t}.pgdump")),
+                .any(|p| p.starts_with("stub:bucket/modernweather/runs/")
+                    && p.ends_with(&format!("/legacy/{t}.pgdump"))),
             "{t} was not dumped as a pg_dump archive. migrations/ does not create these \
              tables, so an archive without their schema has nowhere to put the only copy of \
              the ~294 rollup-only days.\nwritten: {:?}",
@@ -685,87 +758,279 @@ fn a_historical_year_whose_size_disagrees_with_the_manifest_is_re_dumped() {
     );
 }
 
-/// The retention rule, and the two things it must never be able to reach.
-///
-/// `delete` is the one verb in this script that destroys data, so its scope is asserted
-/// rather than reviewed. A historical year's object is written once and never rewritten, so
-/// anything age-based that can see it will eventually delete it — which is why the prune is
-/// pinned to the manifest prefix AND excludes `latest.json` by name, and why both are checked
-/// here. One of the two would be enough to be correct and neither alone is enough to be
-/// obviously correct.
+/// On the first run of a new year, last year's newest copy is under the previous run's
+/// runs/<stamp>/ -- it was the current year then -- and that directory is pruned within a
+/// month. So a year that has just closed is written once more, to raw/, where nothing
+/// deletes it, even though its rows have not moved.
 #[test]
-fn the_prune_is_scoped_to_timestamped_manifests_and_nothing_else() {
-    let h = Harness::new("prune-scope", AT_HEAD, "2020", "2026");
+fn a_year_that_just_closed_is_written_once_to_the_shared_prefix() {
+    let (last_year, this_year) = years();
+    let base = "stub:bucket/modernweather";
+    let h = Harness::new("year-closed", AT_HEAD, &last_year, &this_year);
+    h.put_object(
+        &format!("{base}/manifest/latest.json"),
+        &format!(
+            r#"{{"layout_version":2,"run":"PREVIOUS","remote":"{base}",
+                 "history_verified":true,"absent":[],"not_backed_up":{{}},
+                 "config_db":{{"state":"unconfigured","path":null}},
+                 "objects":{{"raw":{{"{last_year}":{{
+                     "path":"{base}/runs/PREVIOUS/raw/observations-{last_year}.copy.gz",
+                     "rows":1000,"bytes":10,"stored_bytes":4242,"sha256":"deadbeef",
+                     "columns":["col_a","col_b"],"carried_from_a_previous_run":false}}}},
+                     "tables":{{}},"pgdump":{{}}}}}}"#
+        ),
+    );
+    let (ok, out, err) = h.run(&["dump"], &[("MW_BACKUP_ALLOW_NO_CONFIG_DB", "1")]);
+    assert!(ok, "the dump failed\n{out}\n{err}");
+    assert!(
+        h.written()
+            .iter()
+            .any(|p| *p == format!("{base}/raw/observations-{last_year}.copy.gz")),
+        "{last_year} closed and was carried from the previous run's directory, which retention \
+         will delete\nwritten: {:?}\n{out}",
+        h.written()
+    );
+    let man = h.object_body(&format!("{base}/manifest/latest.json"));
+    assert!(
+        raw_entry(&man, &last_year).contains(&format!("{base}/raw/observations-{last_year}")),
+        "the manifest does not point at the shared copy\n{man}"
+    );
+}
+
+/// Retention, as a pure function of the run stamps: a week of nightlies, then the newest run of
+/// each of the four weeks before them. A week a nightly already represents does not use up a
+/// weekly slot, or the "month" would be three weeks and a few days of near-duplicates.
+#[test]
+fn retention_keeps_a_week_of_nightlies_and_a_month_of_weeklies() {
+    let h = Harness::new("keep-set", AT_HEAD, "2026", "2026");
+    // 2026-12-11 is a Friday. Every night from 2026-10-25 to 2026-12-11.
+    let stamps: Vec<String> = (0..48)
+        .map(|d| {
+            let out = Command::new("python3")
+                .args([
+                    "-c",
+                    &format!(
+                        "import datetime; print((datetime.date(2026,12,11) - \
+                         datetime.timedelta(days={d})).strftime('%Y%m%dT040000Z'))"
+                    ),
+                ])
+                .output()
+                .expect("python3");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        })
+        .collect();
+    let (ok, out, err) = h.run_stdin(&["keep-set"], &[], &stamps.join("\n"));
+    assert!(ok, "keep-set failed\n{out}\n{err}");
+    let kept: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        kept,
+        [
+            "20261211T040000Z",
+            "20261210T040000Z",
+            "20261209T040000Z",
+            "20261208T040000Z",
+            "20261207T040000Z",
+            "20261206T040000Z",
+            "20261205T040000Z",
+            // Mon 11-30 .. Sun 12-06 is represented by 12-05 and 12-06 already.
+            "20261129T040000Z",
+            "20261122T040000Z",
+            "20261115T040000Z",
+            "20261108T040000Z",
+        ],
+        "the keep set is not a week of nightlies and a month of weeklies"
+    );
+}
+
+/// Seeds `n` nightly restore points ending at 2020-02-09, each a manifest that points at its
+/// own runs/<stamp>/, plus a closed year under raw/ that no manifest's run owns.
+fn with_nightly_restore_points(h: &Harness, n: i64) -> Vec<String> {
+    let base = "stub:bucket/modernweather";
+    let out = Command::new("python3")
+        .args([
+            "-c",
+            &format!(
+                "import datetime\nfor d in range({n}):\n    print((datetime.date(2020,2,9) - \
+                 datetime.timedelta(days=d)).strftime('%Y%m%dT040000Z'))"
+            ),
+        ])
+        .output()
+        .expect("python3");
+    let stamps: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    for s in &stamps {
+        let table = format!("{base}/runs/{s}/tables/stations.copy.gz");
+        h.put_object(&table, "rows");
+        h.put_object(
+            &format!("{base}/manifest/{s}.json"),
+            &format!(
+                r#"{{"layout_version":2,"run":"{s}","remote":"{base}","absent":[],
+                     "not_backed_up":{{}},"config_db":{{"state":"unconfigured","path":null}},
+                     "objects":{{"raw":{{}},"tables":{{"stations":{{"path":"{table}"}}}},
+                                 "pgdump":{{}}}}}}"#
+            ),
+        );
+    }
+    h.put_object(&format!("{base}/raw/observations-2019.copy.gz"), "closed");
+    h.put_object(
+        &format!("{base}/manifest/latest.json"),
+        &h.object_body(&format!("{base}/manifest/{}.json", stamps[0])),
+    );
+    stamps
+}
+
+/// `delete` is the one verb in this script that destroys data, so what it reaches is asserted
+/// rather than reviewed. A closed year is written once and never again, and latest.json is the
+/// entry point `restore` reads: neither may ever be named by a delete.
+#[test]
+fn retention_deletes_whole_restore_points_and_nothing_else() {
+    let h = Harness::new("prune-scope", AT_HEAD, "2026", "2026");
+    let stamps = with_nightly_restore_points(&h, 40);
+    // An orphan: a run that died before its manifest. No manifest names it.
+    h.put_object(
+        "stub:bucket/modernweather/runs/20200301T040000Z/tables/stations.copy.gz",
+        "half a run",
+    );
+
     let (ok, out, err) = h.run(&["dump"], &[("MW_BACKUP_ALLOW_NO_CONFIG_DB", "1")]);
     assert!(ok, "the dump failed\n{out}\n{err}");
 
     let deletes = h.deletes();
-    assert_eq!(
-        deletes.len(),
-        1,
-        "expected exactly one delete — the manifest prune\ndeletes: {deletes:?}"
-    );
-    let d = &deletes[0];
-    assert!(
-        d.contains("stub:bucket/modernweather/manifest"),
-        "the prune is not scoped to the manifest prefix, so it can see the raw objects: {d}"
-    );
-    for forbidden in ["/raw", "/tables", "/legacy", "/config"] {
+    for d in &deletes {
+        let manifest = d.starts_with("deletefile stub:bucket/modernweather/manifest/")
+            && d.ends_with("Z.json");
+        let run = d.starts_with("purge stub:bucket/modernweather/runs/");
         assert!(
-            !d.contains(forbidden),
-            "the prune's path can reach {forbidden}: {d}"
+            manifest || run,
+            "a delete reached outside the restore points: {d}"
         );
+        for forbidden in ["/raw/observations-2019", "latest.json", "state.json"] {
+            assert!(!d.contains(forbidden), "a delete named {forbidden}: {d}");
+        }
+    }
+
+    // This run, plus 2020-02-04..09, plus the newest of each of the four weeks before them.
+    let kept = [
+        "20200209T040000Z",
+        "20200204T040000Z",
+        "20200202T040000Z",
+        "20200126T040000Z",
+        "20200119T040000Z",
+        "20200112T040000Z",
+    ];
+    for s in &stamps {
+        let gone = deletes.iter().any(|d| d.contains(s.as_str()));
+        if kept.contains(&s.as_str()) {
+            assert!(!gone, "{s} should have been kept\ndeletes: {deletes:?}");
+        }
+        if s.as_str() == "20200203T040000Z" || s.as_str() == "20200111T040000Z" {
+            assert!(gone, "{s} should have been pruned\ndeletes: {deletes:?}");
+        }
+    }
+    assert_eq!(
+        deletes
+            .iter()
+            .filter(|d| d.starts_with("deletefile"))
+            .count(),
+        40 - 10,
+        "expected 40 seeded points less the 10 kept beside this run\ndeletes: {deletes:?}"
+    );
+    assert!(
+        deletes
+            .iter()
+            .any(|d| d == "purge stub:bucket/modernweather/runs/20200301T040000Z"),
+        "a run directory with no manifest was left behind\ndeletes: {deletes:?}"
+    );
+
+    // A manifest goes before its directory, so dying in between leaves an orphan directory
+    // (pruned next run) rather than a manifest that points at nothing.
+    for s in &stamps {
+        let m = deletes
+            .iter()
+            .position(|d| d.starts_with("deletefile") && d.contains(s.as_str()));
+        let r = deletes
+            .iter()
+            .position(|d| d.starts_with("purge") && d.contains(s.as_str()));
+        if let (Some(m), Some(r)) = (m, r) {
+            assert!(
+                m < r,
+                "runs/{s} was purged before its manifest\ndeletes: {deletes:?}"
+            );
+        }
     }
     assert!(
-        d.contains("--exclude") && d.contains("latest.json"),
-        "the prune does not exclude latest.json, which is the entry point `restore` reads — \
-         an archive that loses it is unreadable: {d}"
-    );
-    assert!(
-        d.contains("--min-age 90d"),
-        "the prune did not default to 90 days: {d}"
+        h.object_body("stub:bucket/modernweather/manifest/latest.json")
+            .contains("\"layout_version\": 2"),
+        "latest.json is not this run's manifest"
     );
 }
 
-/// Zero means "keep them all", and it has to mean that without issuing a delete at all.
+/// A directory a kept manifest points at stays, whatever its name says.
 #[test]
-fn manifest_retention_can_be_switched_off_entirely() {
-    let h = Harness::new("prune-off", AT_HEAD, "2026", "2026");
+fn retention_never_purges_a_directory_a_kept_manifest_references() {
+    let base = "stub:bucket/modernweather";
+    let h = Harness::new("prune-refs", AT_HEAD, "2026", "2026");
+    let stamps = with_nightly_restore_points(&h, 3);
+    let borrowed = format!("{base}/runs/20190101T040000Z/tables/stations.copy.gz");
+    h.put_object(&borrowed, "rows");
+    h.put_object(
+        &format!("{base}/manifest/{}.json", stamps[0]),
+        &format!(
+            r#"{{"layout_version":2,"run":"{}","objects":{{"raw":{{}},
+                 "tables":{{"stations":{{"path":"{borrowed}"}}}},"pgdump":{{}}}},
+                 "config_db":{{"state":"unconfigured"}}}}"#,
+            stamps[0]
+        ),
+    );
+    let (ok, out, err) = h.run(&["dump"], &[("MW_BACKUP_ALLOW_NO_CONFIG_DB", "1")]);
+    assert!(ok, "the dump failed\n{out}\n{err}");
+    assert!(
+        !h.deletes().iter().any(|d| d.contains("20190101T040000Z")),
+        "a directory a kept manifest references was purged: {:?}",
+        h.deletes()
+    );
+}
+
+/// A typo in a CronJob that silently became "keep nothing" or "keep everything" is a
+/// retention rule nobody notices is wrong, so it stops the run before anything is written.
+#[test]
+fn a_nonsense_retention_value_stops_the_dump_before_it_writes() {
+    for (k, v, says) in [
+        ("MW_BACKUP_KEEP_DAILY", "7 days", "whole number"),
+        ("MW_BACKUP_KEEP_WEEKLY", "four", "whole number"),
+        ("MW_BACKUP_KEEP_DAILY", "0", "at least 1"),
+    ] {
+        let h = Harness::new("prune-bad", AT_HEAD, "2026", "2026");
+        let (ok, _out, err) = h.run(&["dump"], &[("MW_BACKUP_ALLOW_NO_CONFIG_DB", "1"), (k, v)]);
+        assert!(!ok, "{k}={v} was accepted\n{err}");
+        assert!(
+            err.contains(says),
+            "{k}={v}: the failure did not say what was wrong:\n{err}"
+        );
+        assert!(
+            h.written().is_empty(),
+            "{k}={v}: objects were written before the check"
+        );
+    }
+}
+
+/// The variable layout 1 read is not silently honoured or silently dropped.
+#[test]
+fn the_old_retention_variable_is_reported_as_unread() {
+    let h = Harness::new("prune-old-var", AT_HEAD, "2026", "2026");
     let (ok, out, err) = h.run(
         &["dump"],
         &[
             ("MW_BACKUP_ALLOW_NO_CONFIG_DB", "1"),
-            ("MW_BACKUP_MANIFEST_RETENTION_DAYS", "0"),
+            ("MW_BACKUP_MANIFEST_RETENTION_DAYS", "90"),
         ],
     );
     assert!(ok, "the dump failed\n{out}\n{err}");
     assert!(
-        h.deletes().is_empty(),
-        "retention is off and a delete was issued anyway: {:?}",
-        h.deletes()
-    );
-    assert!(
-        out.contains("manifest retention off"),
-        "switching retention off was silent:\n{out}"
-    );
-}
-
-/// A non-numeric retention is a typo in a CronJob, and a typo that silently becomes "off"
-/// is a retention rule nobody notices is absent.
-#[test]
-fn a_nonsense_retention_value_stops_the_dump() {
-    let h = Harness::new("prune-bad", AT_HEAD, "2026", "2026");
-    let (ok, _out, err) = h.run(
-        &["dump"],
-        &[
-            ("MW_BACKUP_ALLOW_NO_CONFIG_DB", "1"),
-            ("MW_BACKUP_MANIFEST_RETENTION_DAYS", "90 days"),
-        ],
-    );
-    assert!(!ok, "a nonsense retention value was accepted\n{err}");
-    assert!(
-        err.contains("whole number of days"),
-        "the failure did not say what was wrong:\n{err}"
+        err.contains("MW_BACKUP_MANIFEST_RETENTION_DAYS is set and no longer read"),
+        "the old variable was ignored without a word:\n{err}"
     );
 }
 
@@ -790,7 +1055,8 @@ fn the_tables_m6_3_added_are_backed_up() {
         assert!(
             h.written()
                 .iter()
-                .any(|p| *p == format!("stub:bucket/modernweather/tables/{t}.copy.gz")),
+                .any(|p| p.starts_with("stub:bucket/modernweather/runs/")
+                    && p.ends_with(&format!("/tables/{t}.copy.gz"))),
             "{t} was not written to the archive\nwritten: {:?}",
             h.written()
         );

@@ -32,9 +32,18 @@
 # PER YEAR, BECAUSE RAW IS APPEND-ONLY
 #
 # Raw is never updated, so a historical year cannot change (§7.5). The archive therefore
-# holds one object per year and the weekly run re-dumps only the CURRENT year -- roughly
-# 4-5 GB rather than the whole decade -- and a restore of one year does not pull the other
-# nine.
+# holds one shared object per closed year and each run re-dumps only the CURRENT year --
+# roughly 4-5 GB rather than the whole decade -- and a restore of one year does not pull the
+# other nine.
+#
+# RESTORE POINTS (layout 2)
+#
+# Everything a run rewrites -- the current year, the tables, the legacy dumps, config.db --
+# goes under runs/<stamp>/, so each run is a separate restore point rather than an overwrite
+# of the last one. Closed years stay in raw/, written once and shared by every run. A run's
+# manifest/<stamp>.json therefore references only its own runs/<stamp>/ and raw/, and
+# `prune_runs` keeps the newest MW_BACKUP_KEEP_DAILY runs plus the newest run of each of the
+# MW_BACKUP_KEEP_WEEKLY weeks before them. Counted, never aged: see prune_runs.
 #
 # "Cannot change" is an assumption about the write path, so this script CHECKS it rather
 # than trusting it: every historical year's row count is compared against the count recorded
@@ -50,10 +59,10 @@
 #
 # AND NOTHING AGE-BASED MAY BE APPLIED TO THIS ARCHIVE FROM OUTSIDE. A historical year's
 # object is never rewritten, so its age only ever increases: an object-expiry rule on the
-# bucket deletes every year but the current one. The one thing here that does accumulate is
-# the timestamped manifests, and `prune_manifests` below is where that is handled -- in the
-# job, which only runs when there is a fresh backup to keep, rather than in the object store,
-# which would keep deleting after the job stopped.
+# bucket deletes every year but the current one. What accumulates is the restore points, and
+# `prune_runs` below is where that is handled -- in the job, which only runs when there is a
+# fresh backup to keep, rather than in the object store, which would keep deleting after the
+# job stopped.
 #
 # THE INVENTORY IS CLOSED, AND THAT IS THE POINT
 #
@@ -68,8 +77,10 @@
 #   ci/db/offsite-backup.sh plan                    # print the plan, touch nothing
 #   ci/db/offsite-backup.sh dump                    # dump and upload
 #   ci/db/offsite-backup.sh list                    # list the archive
-#   ci/db/offsite-backup.sh manifest                # print the archive's latest manifest
-#   ci/db/offsite-backup.sh restore --into <db> [--year Y]...
+#   ci/db/offsite-backup.sh runs                    # list the restore points, newest first
+#   ci/db/offsite-backup.sh manifest [STAMP]        # print a manifest (default: latest)
+#   ci/db/offsite-backup.sh restore --into <db> [--run STAMP] [--year Y]...
+#   ci/db/offsite-backup.sh keep-set                # stamps on stdin -> the ones retention keeps
 #   ci/db/offsite-backup.sh layout-version
 #
 # Environment:
@@ -84,9 +95,10 @@
 #   MW_RESTORE_CONFIG_DB             where `restore` writes the configuration database.
 #   MW_BACKUP_VERIFY_HISTORY=0       skip the per-year row-count check. The object-presence
 #                                    check always runs; it is one HEAD per year.
-#   MW_BACKUP_MANIFEST_RETENTION_DAYS  prune timestamped manifests older than this. Default
-#                                    90; 0 keeps them forever. `latest.json` is never
-#                                    touched, and nothing outside manifest/ ever is.
+#   MW_BACKUP_KEEP_DAILY             restore points kept: the newest N runs. Default 7.
+#   MW_BACKUP_KEEP_WEEKLY            and the newest run of each of the N weeks before those.
+#                                    Default 4. Only runs/ and timestamped manifests are
+#                                    ever deleted; raw/ and latest.json never are.
 #   PSQL, PG_DUMP, PG_RESTORE, RCLONE   override a whole invocation, for a bastion or a test.
 
 set -euo pipefail
@@ -97,7 +109,11 @@ set -euo pipefail
 # GitHub being up at backup time), and the one thing that keeps the two honest is that an
 # archive written by one and read by the other has to agree on this number. Bump it when an
 # object path or a manifest field changes meaning; not for a comment or a message.
-LAYOUT_VERSION=1
+#
+# 2: per-run objects under runs/<stamp>/, config_db.path in the manifest. `restore` still
+# reads 1, whose manifests carry every path except config.db's, which was fixed.
+LAYOUT_VERSION=2
+READABLE_LAYOUTS="1 2"
 
 # ----------------------------------------------------------------------------------------
 # The closed inventory. One line per ordinary relation in the weather database:
@@ -259,17 +275,25 @@ year_rows() {
 # Object paths. The only place the layout is spelled out.
 # ----------------------------------------------------------------------------------------
 : "${MW_BACKUP_REMOTE:=}"
+# A closed year: written once, shared by every run's manifest.
 obj_raw()      { printf '%s/raw/observations-%s.copy.gz' "$MW_BACKUP_REMOTE" "$1"; }
-obj_table()    { printf '%s/tables/%s.copy.gz' "$MW_BACKUP_REMOTE" "$1"; }
-obj_pgdump()   { printf '%s/legacy/%s.pgdump' "$MW_BACKUP_REMOTE" "$1"; }
-obj_configdb() { printf '%s/config/config.db.gz' "$MW_BACKUP_REMOTE"; }
+# Everything a run rewrites lives under its own stamp. ${STAMP:-<stamp>} so `plan`, which
+# has no run, can still print the shape.
+obj_run()      { printf '%s/runs/%s' "$MW_BACKUP_REMOTE" "${STAMP:-<stamp>}"; }
+obj_raw_run()  { printf '%s/raw/observations-%s.copy.gz' "$(obj_run)" "$1"; }
+obj_raw_for()  { # <year> <this-year>: the current year is per-run, a closed one is shared
+  if [ "$1" = "$2" ]; then obj_raw_run "$1"; else obj_raw "$1"; fi
+}
+obj_table()    { printf '%s/tables/%s.copy.gz' "$(obj_run)" "$1"; }
+obj_pgdump()   { printf '%s/legacy/%s.pgdump' "$(obj_run)" "$1"; }
+obj_configdb() { printf '%s/config/config.db.gz' "$(obj_run)"; }
+# Layout 1 kept config.db at one fixed path and its manifests did not record it.
+obj_configdb_v1() { printf '%s/config/config.db.gz' "$MW_BACKUP_REMOTE"; }
 obj_manifest() { printf '%s/manifest/%s.json' "$MW_BACKUP_REMOTE" "$1"; }
-# Objects are overwritten in place, so a dump that dies half way leaves new objects behind a
-# manifest that describes the old ones -- and `--from-archive` would then report MISMATCH on
-# a restore that was perfectly faithful to what it was given. This marker is written before
-# the first object and rewritten after `latest.json`, so the two disagreeing is the signal
-# that a run was interrupted. A marker rather than a rename because a rename is a copy and a
-# delete, and nothing else in this script needs delete on the bucket.
+# Written before the first object and rewritten after `latest.json`, so the two disagreeing
+# is the signal that a run was interrupted. Layout 1 needed it because objects were
+# overwritten in place; layout 2 does not overwrite, but a half-written runs/<stamp>/ with no
+# manifest is still worth naming, and the rehearsal reads this marker.
 obj_state()    { printf '%s/manifest/state.json' "$MW_BACKUP_REMOTE"; }
 
 human() {
@@ -310,8 +334,9 @@ cmd_plan() {
            "$(table_present "$r" && echo present || echo ABSENT)" "$(relation_reason "$r")"
   done < <(relation_names)
   note "=== raw years"
-  local y
-  for y in $(raw_years); do printf '  %s -> %s\n' "$y" "$(obj_raw "$y")"; done
+  local y this_year
+  this_year="$(date -u +%Y)"
+  for y in $(raw_years); do printf '  %s -> %s\n' "$y" "$(obj_raw_for "$y" "$this_year")"; done
   note "=== configuration database"
   if [ -n "${MW_CONFIG_DB:-}" ]; then
     printf '  %s -> %s\n' "$MW_CONFIG_DB" "$(obj_configdb)"
@@ -412,6 +437,9 @@ cmd_dump() {
   need_db
   command -v gzip >/dev/null || die "gzip is not on PATH"
 
+  # Validated before anything is written: a retention typo found after the upload would
+  # leave a run nobody prunes, or one that prunes wrongly.
+  retention_counts >/dev/null
   STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
   note "=== off-site backup, layout version $LAYOUT_VERSION, run $STAMP"
   note "    destination $MW_BACKUP_REMOTE"
@@ -428,7 +456,7 @@ cmd_dump() {
   fi
 
   local verify="${MW_BACKUP_VERIFY_HISTORY:-1}"
-  local this_year raw_cols y rows prev_rows prev_dig prev_bytes prev_stored prev_cols want
+  local this_year raw_cols y rows prev_rows prev_dig prev_bytes prev_stored prev_cols prev_path want obj
   this_year="$(date -u +%Y)"
   raw_cols="$(columns_of observations)"
 
@@ -436,7 +464,7 @@ cmd_dump() {
 
   note "=== raw, one object per year (the current year, $this_year, is always re-dumped)"
   for y in $(raw_years); do
-    prev_rows=""; prev_dig=""; prev_bytes=""; prev_stored=""; prev_cols=""
+    prev_rows=""; prev_dig=""; prev_bytes=""; prev_stored=""; prev_cols=""; prev_path=""
     if [ -n "$prev" ]; then
       prev_rows="$(man_get "$prev" "(m['objects']['raw'].get('$y') or {}).get('rows')")"
       prev_dig="$(man_get "$prev" "(m['objects']['raw'].get('$y') or {}).get('sha256')")"
@@ -445,6 +473,7 @@ cmd_dump() {
       # The column list the stored object was actually dumped with. A carried year's
       # manifest entry has to describe that object, not today's `observations`.
       prev_cols="$(man_get "$prev" "','.join((m['objects']['raw'].get('$y') or {}).get('columns') or [])")"
+      prev_path="$(man_get "$prev" "(m['objects']['raw'].get('$y') or {}).get('path')")"
     fi
 
     # Two independent questions, and the order is deliberate.
@@ -458,6 +487,12 @@ cmd_dump() {
     rows=""
     if [ "$y" = "$this_year" ] || [ -z "$prev_rows" ]; then
       want=1
+    elif [ "$prev_path" != "$(obj_raw "$y")" ]; then
+      # The last run held this year under its own runs/<stamp>/ because it was the current
+      # year then. That object goes when its run is pruned, so a closed year is written once
+      # more, to raw/, where nothing deletes it. Once per year, on the first run after it closes.
+      want=1
+      note "  $y  closed since the last run: writing it once to $(obj_raw "$y")"
     else
       want=0
       if [ "$verify" != "0" ]; then
@@ -482,20 +517,21 @@ cmd_dump() {
       fi
     fi
     if [ "$want" = "1" ]; then
+      obj="$(obj_raw_for "$y" "$this_year")"
       begin_meter
       psql_ -c "COPY (SELECT $raw_cols FROM observations
                        WHERE time >= '$y-01-01 00:00:00+00'::timestamptz
                          AND time <  '$(( y + 1 ))-01-01 00:00:00+00'::timestamptz
                        ORDER BY station_id, time) TO STDOUT" \
-        | meter | gzip -6 | rclone_ rcat "$(obj_raw "$y")"
+        | meter | gzip -6 | rclone_ rcat "$obj"
       end_meter
       # Counted from the stream, not by a count(*) beside it: readings keep arriving during
       # a dump, and a count taken a moment earlier disagrees with the object it describes.
       rows="$METER_ROWS"
-      stored_bytes "$(obj_raw "$y")"
+      stored_bytes "$obj"
       printf '  %s  %s rows  %s uncompressed  %s stored  sha256 %s\n' \
              "$y" "$rows" "$(human "$METER_BYTES")" "$(human "$UPLOADED_BYTES")" "${METER_SHA:0:16}"
-      MANIFEST_PARTS+=("raw|$y|$(obj_raw "$y")|$rows|$METER_BYTES|$UPLOADED_BYTES|$METER_SHA|$raw_cols|0")
+      MANIFEST_PARTS+=("raw|$y|$obj|$rows|$METER_BYTES|$UPLOADED_BYTES|$METER_SHA|$raw_cols|0")
     else
       # Every field here describes the object that is already in the archive. Recording the
       # live row count beside the stored object's digest would make the manifest describe
@@ -552,7 +588,7 @@ cmd_dump() {
   done < <(relation_names)
 
   note "=== configuration database (SQLite)"
-  local cfg_state="absent" cfg_dig="-" cfg_bytes="-" cfg_stored="-"
+  local cfg_state="absent" cfg_dig="-" cfg_bytes="-" cfg_stored="-" cfg_path="-"
   if [ -z "${MW_CONFIG_DB:-}" ]; then
     cfg_state="unconfigured"; printf '  MW_CONFIG_DB is unset\n'
   elif [ ! -f "$MW_CONFIG_DB" ]; then
@@ -563,6 +599,7 @@ cmd_dump() {
     end_meter
     stored_bytes "$(obj_configdb)"
     cfg_state="present"; cfg_dig="$METER_SHA"; cfg_bytes="$METER_BYTES"; cfg_stored="$UPLOADED_BYTES"
+    cfg_path="$(obj_configdb)"
     printf '  %s  %s  sha256 %s\n' "$MW_CONFIG_DB" "$(human "$cfg_bytes")" "${cfg_dig:0:16}"
   fi
   if [ "$cfg_state" != "present" ]; then
@@ -581,60 +618,130 @@ cmd_dump() {
 
   note "=== manifest"
   local man
-  man="$(build_manifest "$cfg_state" "$cfg_dig" "$cfg_bytes" "$cfg_stored" "$verify")"
+  man="$(build_manifest "$cfg_state" "$cfg_dig" "$cfg_bytes" "$cfg_stored" "$verify" "$cfg_path")"
   printf '%s' "$man" | rclone_ rcat "$(obj_manifest "$STAMP")"
   printf '%s' "$man" | rclone_ rcat "$(obj_manifest latest)"
   printf '{"run": "%s", "status": "complete"}' "$STAMP" | rclone_ rcat "$(obj_state)"
   printf '  %s\n  %s\n' "$(obj_manifest "$STAMP")" "$(obj_manifest latest)"
   rm -f "$prev_f"
-  prune_manifests
+  prune_runs
   note "=== the archive now holds"
   rclone_ size "$MW_BACKUP_REMOTE" || true
 }
 
 # ----------------------------------------------------------------------------------------
-# THE ONLY THING IN THIS ARCHIVE THAT GROWS WITHOUT BOUND, AND THEREFORE THE ONLY THING WITH
-# A RETENTION RULE.
+# RETENTION: WHAT IS DELETED, AND WHY IT IS COUNTED RATHER THAN AGED
 #
-# It is worth being exact about this, because "delete backups older than N days" is the
-# normal instinct and it is actively destructive here:
+# "Delete backups older than N days" is the normal instinct and it is actively destructive
+# here:
 #
-#   raw/observations-<YEAR>.copy.gz   a historical year is written ONCE and never rewritten.
-#                                     Its LastModified is frozen for as long as the archive
+#   raw/observations-<YEAR>.copy.gz   a closed year is written ONCE and never rewritten. Its
+#                                     LastModified is frozen for as long as the archive
 #                                     exists, so an age-based rule over the bucket deletes
 #                                     every year but the current one. That is nine tenths of
 #                                     a decade, and it is the part D-4 retains indefinitely.
-#   tables/*, legacy/*, config/*      rewritten on every run, so always younger than the
-#                                     schedule. An age rule would not reach them -- WHILE THE
-#                                     JOB IS HEALTHY. That caveat is the whole problem: a
-#                                     backup job that stops, plus an age-based rule, deletes
-#                                     the archive. That is exactly what happened to the
-#                                     bucket this archive was nearly placed in.
-#   manifest/latest.json              same, and it is the entry point `restore` reads. An
-#                                     age rule that reaches it makes the archive unreadable.
-#   manifest/<stamp>.json             THE ONE THING THAT ACCUMULATES. ~3 KB a week, ~160 KB a
-#                                     year. Pruning it saves nothing measurable; it is worth
-#                                     doing so the prefix does not grow forever, and worth
-#                                     doing HERE rather than in the object store for the
-#                                     reason above -- this code only runs when the backup
-#                                     ran, so it cannot delete anything on a week when there
-#                                     was no new backup to replace it.
+#                                     NOTHING HERE EVER DELETES UNDER raw/.
+#   manifest/latest.json              the entry point `restore` reads. Never deleted.
+#   runs/<stamp>/, manifest/<stamp>.json
+#                                     one restore point each, and the only things that
+#                                     accumulate (~0.5 GB a run late in the year). These are
+#                                     what is pruned.
 #
-# Scoped twice on purpose: the path is the manifest prefix and `latest.json` is excluded by
-# name. Neither alone would be enough to make "this cannot reach the data" obvious to a
-# reader, and that is the property that matters in a function whose job is deleting things.
+# The keep set is the newest MW_BACKUP_KEEP_DAILY runs, then the newest run of each of the
+# MW_BACKUP_KEEP_WEEKLY ISO weeks before them (a week a daily already represents does not
+# count). It is a COUNT of runs, never an age: a job that stopped for a month and then ran
+# once still keeps every restore point it had plus the new one, where an age rule would have
+# kept nothing. And it runs HERE, after a manifest has been written, so it only ever deletes
+# on a run that has just made a newer restore point to replace what it removes.
+#
+# Order matters. A manifest is deleted before its runs/<stamp>/, so a run that dies between
+# the two leaves an orphan directory (removed next time: no manifest names it) rather than a
+# manifest that points at objects that are gone. A directory a kept manifest references is
+# never removed, whatever its name says.
 # ----------------------------------------------------------------------------------------
-prune_manifests() {
-  local days="${MW_BACKUP_MANIFEST_RETENTION_DAYS:-90}"
-  case "$days" in
-    0) note "=== manifest retention off (MW_BACKUP_MANIFEST_RETENTION_DAYS=0)"; return 0 ;;
-    ''|*[!0-9]*) die "MW_BACKUP_MANIFEST_RETENTION_DAYS must be a whole number of days, not '$days'" ;;
-  esac
-  note "=== pruning timestamped manifests older than $days days (latest.json is never touched)"
-  rclone_ delete --min-age "${days}d" --exclude "latest.json" -v \
-          "$MW_BACKUP_REMOTE/manifest" 2>&1 | sed -n 's/^.*: *\(Deleted\)/  \1/p' || true
-  printf '  %s manifest(s) remain\n' \
-         "$(rclone_ lsf "$MW_BACKUP_REMOTE/manifest" 2>/dev/null | grep -c . || echo '?')"
+keep_set() { # stamps on stdin, one per line -> the kept ones, newest first
+  python3 -c '
+import sys, datetime
+daily, weekly = int(sys.argv[1]), int(sys.argv[2])
+stamps = sorted({l.strip() for l in sys.stdin if l.strip()}, reverse=True)
+def week(s):
+    return datetime.datetime.strptime(s, "%Y%m%dT%H%M%SZ").isocalendar()[:2]
+keep = stamps[:daily]
+seen = {week(s) for s in keep}
+for s in stamps[daily:]:
+    if len(keep) >= daily + weekly:
+        break
+    w = week(s)
+    if w not in seen:
+        seen.add(w)
+        keep.append(s)
+print("\n".join(keep))' "$1" "$2"
+}
+
+retention_counts() { # -> "<daily> <weekly>", validated
+  local daily="${MW_BACKUP_KEEP_DAILY:-7}" weekly="${MW_BACKUP_KEEP_WEEKLY:-4}"
+  case "$daily"  in ''|*[!0-9]*) die "MW_BACKUP_KEEP_DAILY must be a whole number, not '$daily'" ;; esac
+  case "$weekly" in ''|*[!0-9]*) die "MW_BACKUP_KEEP_WEEKLY must be a whole number, not '$weekly'" ;; esac
+  # 0 would delete the run that was just written, and latest.json with it in all but name.
+  [ "$daily" -ge 1 ] || die "MW_BACKUP_KEEP_DAILY must be at least 1"
+  printf '%s %s\n' "$daily" "$weekly"
+}
+
+list_stamps() {
+  rclone_ lsf --files-only "$MW_BACKUP_REMOTE/manifest" 2>/dev/null \
+    | sed -n 's/^\([0-9]\{8\}T[0-9]\{6\}Z\)\.json$/\1/p' | sort -r
+}
+
+prune_runs() {
+  local daily weekly kept s d refs man
+  read -r daily weekly < <(retention_counts)
+  if [ -n "${MW_BACKUP_MANIFEST_RETENTION_DAYS:-}" ]; then
+    warn "MW_BACKUP_MANIFEST_RETENTION_DAYS is set and no longer read: retention is"
+    warn "    MW_BACKUP_KEEP_DAILY / MW_BACKUP_KEEP_WEEKLY (layout 2)."
+  fi
+  note "=== retention: the newest $daily run(s), plus the newest run of each of $weekly week(s) before them"
+  kept="$(list_stamps | keep_set "$daily" "$weekly")"
+  printf '%s\n' "$kept" | grep -qx -- "$STAMP" \
+    || die "retention would not keep this run ($STAMP). Nothing was deleted."
+
+  # Every runs/<stamp> a kept manifest points at, read from the manifests themselves.
+  man="$(mktemp)"
+  refs=""
+  for s in $kept; do
+    rclone_ cat "$(obj_manifest "$s")" >"$man"
+    refs="$refs
+$(python3 -c '
+import json, re, sys
+m = json.load(open(sys.argv[1]))
+paths = [e.get("path") or "" for g in m["objects"].values() for e in g.values()]
+paths.append((m.get("config_db") or {}).get("path") or "")
+for p in paths:
+    r = re.search(r"/runs/([^/]+)/", p)
+    if r: print(r.group(1))' "$man")"
+  done
+  rm -f "$man"
+
+  for s in $(list_stamps); do
+    printf '%s\n' "$kept" | grep -qx -- "$s" && continue
+    rclone_ deletefile "$(obj_manifest "$s")"
+    printf '  deleted manifest %s\n' "$s"
+  done
+  for d in $(rclone_ lsf --dirs-only "$MW_BACKUP_REMOTE/runs" 2>/dev/null | sed 's:/$::'); do
+    printf '%s\n' "$kept" "$refs" | grep -qx -- "$d" && continue
+    rclone_ purge "$MW_BACKUP_REMOTE/runs/$d"
+    printf '  deleted runs/%s\n' "$d"
+  done
+  printf '  kept: %s\n' "$(printf '%s\n' "$kept" | paste -sd' ' -)"
+}
+
+cmd_runs() {
+  : "${MW_BACKUP_REMOTE:?set MW_BACKUP_REMOTE}"
+  local s latest
+  latest="$(rclone_ cat "$(obj_manifest latest)" 2>/dev/null \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["run"])' 2>/dev/null || true)"
+  for s in $(list_stamps); do
+    printf '%s%s\n' "$s" "$([ "$s" = "$latest" ] && echo '  (latest)')"
+  done
 }
 
 # pg_dump with the connection expressed the way the caller gave it. Split out because the
@@ -648,12 +755,12 @@ dump_pgdump() {
   fi
 }
 
-build_manifest() { # <cfg_state> <cfg_sha> <cfg_bytes> <cfg_stored> <verified>
-  python3 - "$LAYOUT_VERSION" "$STAMP" "$MW_BACKUP_REMOTE" "$1" "$2" "$3" "$4" "$5" \
+build_manifest() { # <cfg_state> <cfg_sha> <cfg_bytes> <cfg_stored> <verified> <cfg_path>
+  python3 - "$LAYOUT_VERSION" "$STAMP" "$MW_BACKUP_REMOTE" "$1" "$2" "$3" "$4" "$5" "$6" \
            "${MANIFEST_PARTS[@]}" <<'PY'
 import json, sys
 
-layout, stamp, remote, cfg_state, cfg_sha, cfg_bytes, cfg_stored, verified = sys.argv[1:9]
+layout, stamp, remote, cfg_state, cfg_sha, cfg_bytes, cfg_stored, verified, cfg_path = sys.argv[1:10]
 
 def num(v):
     return int(v) if v.isdigit() else None
@@ -671,10 +778,11 @@ m = {
         "sha256": cfg_sha if cfg_sha != "-" else None,
         "bytes": num(cfg_bytes),
         "stored_bytes": num(cfg_stored),
+        "path": cfg_path if cfg_path != "-" else None,
     },
 }
 written = 0
-for p in sys.argv[9:]:
+for p in sys.argv[10:]:
     kind, name, path, rows, raw_bytes, stored, sha, cols, carried = p.split("|", 8)
     if kind == "skip":
         m["not_backed_up"][name] = True
@@ -716,10 +824,11 @@ PY
 # in order and is what CI runs.
 # ----------------------------------------------------------------------------------------
 cmd_restore() {
-  local target="" years=() all_years=1
+  local target="" years=() all_years=1 run=latest
   while [ $# -gt 0 ]; do
     case "$1" in
       --into) target="$2"; shift 2 ;;
+      --run)  run="$2"; shift 2 ;;
       --year) years+=("$2"); all_years=0; shift 2 ;;
       *) die "unknown argument to restore: $1" ;;
     esac
@@ -731,14 +840,15 @@ cmd_restore() {
 
   local man ver
   man="$(mktemp)"
-  rclone_ cat "$(obj_manifest latest)" >"$man" || die "no manifest at $(obj_manifest latest)"
+  rclone_ cat "$(obj_manifest "$run")" >"$man" \
+    || die "no manifest at $(obj_manifest "$run"). \`runs\` lists the restore points."
   ver="$(man_get "$man" 'm["layout_version"]')"
-  if [ "$ver" != "$LAYOUT_VERSION" ]; then
-    die "the archive is layout version $ver and this script reads version $LAYOUT_VERSION.
+  case " $READABLE_LAYOUTS " in *" $ver "*) ;; *)
+    die "the archive is layout version $ver and this script reads versions $READABLE_LAYOUTS.
       Nothing was restored. The two halves of the backup have drifted -- either the copy of
       this script that wrote the archive is older than this one or the reverse. Reconcile
-      them before trusting the archive."
-  fi
+      them before trusting the archive." ;;
+  esac
   note "=== restoring layout version $ver from archive run $(man_get "$man" 'm["run"]')"
 
   on() { psql --set ON_ERROR_STOP=1 -X -q "$BASE_URL/$target" "$@"; }
@@ -782,7 +892,9 @@ cmd_restore() {
   local cfg; cfg="$(man_get "$man" 'm["config_db"]["state"]')"
   if [ "$cfg" = "present" ]; then
     if [ -n "${MW_RESTORE_CONFIG_DB:-}" ]; then
-      rclone_ cat "$(obj_configdb)" | gunzip >"$MW_RESTORE_CONFIG_DB"
+      local cfg_path
+      cfg_path="$(man_get "$man" 'm["config_db"].get("path")')"
+      rclone_ cat "${cfg_path:-$(obj_configdb_v1)}" | gunzip >"$MW_RESTORE_CONFIG_DB"
       printf '  restored to %s\n' "$MW_RESTORE_CONFIG_DB"
     else
       warn "the archive holds a configuration database and MW_RESTORE_CONFIG_DB is unset,"
@@ -818,7 +930,9 @@ case "${1:-}" in
   dump)           shift; cmd_dump "$@" ;;
   restore)        shift; cmd_restore "$@" ;;
   list)           : "${MW_BACKUP_REMOTE:?}"; rclone_ lsl "$MW_BACKUP_REMOTE/" ;;
-  manifest)       : "${MW_BACKUP_REMOTE:?}"; rclone_ cat "$(obj_manifest latest)" ;;
+  manifest)       : "${MW_BACKUP_REMOTE:?}"; rclone_ cat "$(obj_manifest "${2:-latest}")" ;;
+  runs)           cmd_runs ;;
+  keep-set)       read -r d w < <(retention_counts); keep_set "$d" "$w" ;;
   layout-version) printf '%s\n' "$LAYOUT_VERSION" ;;
   *) sed -n '/^# Usage:/,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^#\{1,\} \{0,1\}//'; exit 2 ;;
 esac

@@ -68,15 +68,15 @@ the column names when one has been.
 ## 2. Per year, because raw is append-only
 
 No reading is ever updated, so a historical year cannot change. The archive holds one object
-per year and **the weekly run re-dumps only the current year** — measured below at ~3.4 GB
+per year and **each run re-dumps only the current year** — measured below at ~3.4 GB
 rather than ~34 GB — and a restore of one year does not pull the other nine.
 
 "Cannot change" is an assumption about the write path, so the dump **checks** it: every
 historical year's row count is compared against the count the manifest recorded, and a year
 that moved is re-dumped and reported loudly. That costs one `count(*)` per year per run, which
-is a sequential scan of raw and is the entire cost of a weekly run above the current year's
+is a sequential scan of raw and is the entire cost of a run above the current year's
 upload. `MW_BACKUP_VERIFY_HISTORY=0` turns it off and records `history_verified: false` in the
-manifest, because a weekly job that is cheaper than it looks should say so in the artefact.
+manifest, because a job that is cheaper than it looks should say so in the artefact.
 
 **Measured, on the second consecutive run with nothing changed:** 2025 reported
 `unchanged, and the existing object is still there` and 2026 was re-uploaded — 27.7 MB of
@@ -109,9 +109,10 @@ psql -c "SELECT alter_job(job_id, scheduled => false)
           WHERE proc_name IN ('policy_retention', 'policy_compression',
                               'policy_refresh_continuous_aggregate')" modernweather
 
-# 3. the archive, newest year first
+# 3. the archive, newest year first. Without --run this is the latest restore point;
+#    `offsite-backup.sh runs` lists the others (a week of nightlies, a month of weeklies).
 MW_BACKUP_REMOTE=r2:<bucket>/modernweather/db \
-  ci/db/offsite-backup.sh restore --into modernweather
+  ci/db/offsite-backup.sh restore --into modernweather [--run <stamp>]
 
 # 4. the charts, and ONLY the charts
 DATABASE_URL=…/modernweather ci/db/rebuild-aggregates.sh --recent-only
@@ -208,7 +209,7 @@ uncompressed** and a hold rate of **59.6%**. That lands between the 3 s and 4 s 
 measured ~3.4 GB/year and ~34 GB — conservative by about a quarter, in the safe direction. No
 decision moves. What changes is that the only remaining inference is **one named variable**,
 the hold rate, instead of the whole chain; and the manifest records `rows`, `bytes` and
-`stored_bytes` per year, so **the first weekly dump against real data replaces the
+`stored_bytes` per year, so **the first dump against real data replaces the
 interpolation with production's own number** without anyone having to measure anything.
 
 Two caveats, stated rather than buried. The harness is a *model* of held sensors, not
@@ -225,7 +226,7 @@ archive that deletes the history and keeps only the present**, and it is worth b
 about why rather than asserting it.
 
 Raw is one object per calendar year and **a historical year is written once and never
-rewritten** — that is what makes a weekly backup cost ~3.4 GB instead of ~34 GB. So a
+rewritten** — that is what makes a run cost ~3.4 GB instead of ~34 GB. So a
 historical year's `LastModified` is frozen and only ever gets older. Measured, two dumps a
 minute apart with nothing changed in the database:
 
@@ -243,36 +244,50 @@ deletes every year but the current one.
 | Object | Under an age rule |
 |---|---|
 | `raw/observations-<YEAR>.copy.gz`, historical | **deleted.** Nine tenths of a decade, and the part D-4 retains indefinitely |
-| `tables/*`, `legacy/*`, `config/*`, `manifest/latest.json` | survive — **while the job is healthy.** That caveat is the whole problem |
-| `manifest/<stamp>.json` | the only thing that genuinely accumulates: ~3 KB a week, ~160 KB a year |
+| `runs/<stamp>/*` (the current year, tables, legacy, config.db), `manifest/latest.json` | survive — **while the job is healthy.** That caveat is the whole problem |
+| `runs/<stamp>/`, `manifest/<stamp>.json` | what genuinely accumulates: one restore point per run |
 
 **"While the job is healthy" is not a quibble.** A backup job that stops, plus an age-based
 rule that does not, equals an archive that deletes itself — and `manifest/latest.json` is the
 entry point `restore` reads, so it becomes *unreadable* before it becomes empty. §6 records
 the bucket where exactly that appears to have happened.
 
-### So the retention rule lives in the job, and covers one thing
+### So the retention rule lives in the job, and counts restore points
 
-`prune_manifests` in `ci/db/offsite-backup.sh` deletes timestamped manifests older than
-`MW_BACKUP_MANIFEST_RETENTION_DAYS` (**default 90**; `0` keeps them forever). It is scoped
-twice — pinned to the `manifest/` prefix *and* excluding `latest.json` by name — because
-`delete` is the one verb here that destroys data and "this cannot reach the archive" should be
-obvious to a reader rather than inferred. `xtask/tests/offsite_backup.rs` asserts both, and
-both were watched failing.
+Since layout 2, everything a run rewrites — the current year, the tables, the legacy dumps,
+`config.db` — is written under `runs/<stamp>/`, and closed years stay in the shared `raw/`.
+Each run is therefore a restore point rather than an overwrite of the last one.
 
-Putting it here rather than in the object store is the point: **this code only runs when a
-backup ran**, so it can never delete on a week when there was nothing new to replace what it
-removed. A lifecycle rule has no such property.
+`prune_runs` in `ci/db/offsite-backup.sh` keeps the newest `MW_BACKUP_KEEP_DAILY` runs
+(**default 7**) plus the newest run of each of the `MW_BACKUP_KEEP_WEEKLY` ISO weeks before
+them (**default 4**; a week a nightly already represents does not use a slot). With the
+chart's nightly schedule that is a week of nightlies and a month of weeklies — eleven restore
+points. It deletes a point's manifest first and its `runs/<stamp>/` second, never removes a
+directory a kept manifest references, and never names `raw/` or `latest.json`;
+`xtask/tests/offsite_backup.rs` asserts each of those.
 
-It saves nothing measurable — 160 KB a year against a ~34 GB archive. Its value is that the
-prefix does not grow without bound, and that the question "where is retention handled?" has
-one answer.
+It is a **count**, not an age, and it runs **in the job, after a new manifest is written**.
+A job that stopped for a month and then ran once still has every restore point it had plus
+the new one; a lifecycle rule would by then have deleted all of them.
+
+On the first run of a new year, last year's newest copy is under the previous run's
+directory, which will be pruned, so the closed year is written once more to `raw/`.
+
+**Cost.** Each kept point holds its own copy of the current year (~0.45 GB compressed by
+December at the rate measured above), so the archive peaks near eleven times that late in the
+year and falls back in January. Closed years are stored once.
+
+**Leftovers from layout 1.** The first layout-1 archive kept `tables/`, `legacy/`,
+`config/` and the current year at fixed paths. Once `offsite-backup.sh runs` lists no
+layout-1 point, those are referenced by nothing and can be deleted by hand; the job does not,
+because it never deletes outside `runs/` and `manifest/`. `raw/observations-<current
+year>.copy.gz` is overwritten at the next year boundary.
 
 ### If you want a rule in Cloudflare anyway
 
-Scope it to the `db/manifest/` prefix and nothing else, and know that it will delete
-`latest.json` too if the weekly job ever stops for longer than the rule's window. The
-in-job prune is strictly safer for the same outcome.
+Don't. The only prefixes it could safely reach are `runs/` and `manifest/`, and a rule there
+deletes `latest.json` and every restore point if the job ever stops for longer than the
+rule's window. The in-job prune does the same work without that failure.
 
 ---
 
@@ -285,9 +300,9 @@ exact Cloudflare and Vault steps; the requirements, because three of them are lo
 | | |
 |---|---|
 | Bucket | `modernweather-backups`, **private** — no public access, no custom domain |
-| Token | **Object Read & Write**, scoped to that bucket alone. The jobs use `GetObject`, `PutObject` and `ListBucket`; nothing needs bucket-level admin |
+| Token | **Object Read & Write**, scoped to that bucket alone. The jobs use `GetObject`, `PutObject`, `DeleteObject` (retention, §5) and `ListBucket`; nothing needs bucket-level admin |
 | **No lifecycle / expiry rule** | **The per-year design cannot survive one** — §5 measures why. Retention is handled in the job instead |
-| **No object versioning** | The current year is overwritten weekly. With versioning on, storage grows without bound for no benefit |
+| **No object versioning** | Restore points are kept by the job (§5); versioning would keep every `latest.json` and `state.json` rewrite as well, for no benefit |
 | `RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true` | so the job never calls `CreateBucket`/`HeadBucket` and the token needs no permission to |
 
 **An earlier revision of this document specified a prefix inside the bucket that holds the
@@ -337,7 +352,7 @@ A fourth field, `apiToken`, is deliberately **not** pulled in. It is a token for
 own API rather than for S3; nothing here can use it, and a credential a workload cannot use is
 a privilege it should not be holding.
 
-The manifests — the weekly dump `CronJob`, the monthly `--from-archive` rehearsal `CronJob` and the
+The manifests — the nightly dump `CronJob`, the monthly `--from-archive` rehearsal `CronJob` and the
 `ExternalSecret` — are in `kube-cluster-helm-values` under `apps/modernweather-db/backup/`, not
 here: this repository is public and `/deploy/` is in `.gitignore` for that reason.
 

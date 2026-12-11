@@ -160,7 +160,7 @@ backup:
 
   # The bucket, and the credential that can write to it. Both REQUIRED when enabled; the
   # chart refuses to render without them rather than installing a CronJob that fails at
-  # 04:00 on Sunday.
+  # 04:00.
   bucket: ""
   # Everything is written under <bucket>/<prefix>/.
   prefix: db
@@ -179,12 +179,18 @@ backup:
   provider: Cloudflare
   region: auto
 
-  # Weekly, per the owner's constraint (§7.5). Sunday 04:00 UTC.
-  schedule: "0 4 * * 0"
+  # Nightly at 04:00 UTC.
+  # Each run is its own restore point (layout 2), so this is how much can be lost.
+  schedule: "0 4 * * *"
   timeZone: Etc/UTC
 
-  # `latest.json` is never pruned; this bounds only the timestamped manifests beside it.
-  manifestRetentionDays: 90
+  # Restore points kept, counted rather than aged (offsite-backup.sh prune_runs): the newest
+  # `daily` runs, plus the newest run of each of the `weekly` weeks before them. With the
+  # nightly schedule that is a week of nightlies and a month of weeklies. Closed years under
+  # raw/ and latest.json are never pruned.
+  retention:
+    daily: 7
+    weekly: 4
 
   # The daemon's config.db: station calibration, certificates and website configuration,
   # none of which a human can re-derive (§7.5). The job mounts the daemon's volume
