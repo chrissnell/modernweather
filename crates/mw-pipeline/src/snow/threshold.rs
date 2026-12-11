@@ -85,41 +85,63 @@ pub fn is_bare(depth: f64) -> bool {
 /// correct, and worth stating because it is what a station that has just started reporting
 /// returns rather than its whole depth.
 pub fn accumulated_mm(depths: &[f64]) -> f64 {
-    let mut total = 0.0;
-    // `Option` and not a NaN sentinel. The PL/pgSQL tests `prev_depth IS NULL`, which a NaN
-    // *datum* does not satisfy — so a sentinel makes a NaN in the series indistinguishable
-    // from the start of it, re-bases the baseline and discards the sample after it. On
-    // `[27.91, NaN, 43.22, 29.09, 49.6]` that is 20.51 mm where the original walks 35.82.
-    // `depths_from` filters non-finite distances and is the only producer here, so this is
-    // a trap removed rather than a bug fixed — and this function is `pub`.
+    let series: Vec<((), f64, bool)> = depths.iter().map(|&d| ((), d, false)).collect();
+    increments(&series).into_iter().map(|(_, mm)| mm).sum()
+}
+
+/// Walk a depth series and return each counted rise as `(instant, millimetres)`.
+///
+/// `series` is `(instant, depth, not_snow)`, oldest first. The three rules are the ones the
+/// module documentation describes, with two additions:
+///
+/// * **Once a rise has been counted, each new high counts at once**, until the depth falls
+///   [`MELT_MM`] below it. The thresholds exist to keep noise out; after they have been
+///   cleared, withholding the next 15 mm only loses the tail of every slow storm (the
+///   2026-12-05 storm read 11.4" against 11.9" measured).
+/// * **A rise that reaches a `not_snow` sample moves the baseline and counts nothing** —
+///   [`super::dips::fill`] marks a rise that happened while it was too warm to snow.
+pub fn increments<T: Copy>(series: &[(T, f64, bool)]) -> Vec<(T, f64)> {
+    let mut out = Vec::new();
+    // `Option` and not a NaN sentinel: a NaN in the series is a datum, not the start of it.
     let mut baseline: Option<f64> = None;
     let mut previous: Option<f64> = None;
-    for &depth in depths {
+    let mut counting = false;
+    for &(at, depth, not_snow) in series {
         let (Some(prior), Some(base)) = (previous, baseline) else {
             baseline = Some(depth);
             previous = Some(depth);
             continue;
         };
         let delta = depth - prior;
-        if delta > QUICK_MM {
-            // A step inside one bucket. The whole step counts, and the baseline moves to
-            // the new depth so the gradual rule does not count it a second time.
-            total += delta;
-            baseline = Some(depth);
-        } else if depth > base + GRADUAL_MM {
-            // A slow rise. What counts is the distance from the baseline, not the last
-            // delta -- which is how an hour of 5 mm increments becomes one 20 mm event
-            // rather than four sub-threshold nothings.
-            total += depth - base;
-            baseline = Some(depth);
-        } else if depth < base - MELT_MM {
-            // Settling, melt or wind. Nothing counts and the baseline follows the snow
-            // down, so the next storm is measured from where the pack actually is.
-            baseline = Some(depth);
+        let rise = if delta > QUICK_MM {
+            // A step inside one bucket. Measured from the high already counted when there
+            // is one, so a sag inside a storm is not counted twice.
+            Some(if counting { depth - base } else { delta })
+        } else if depth > base + GRADUAL_MM || (counting && depth > base) {
+            Some(depth - base)
+        } else {
+            None
+        };
+        match rise {
+            Some(mm) if mm > 0.0 => {
+                if not_snow {
+                    counting = false;
+                } else {
+                    out.push((at, mm));
+                    counting = true;
+                }
+                baseline = Some(depth);
+            }
+            _ if depth < base - MELT_MM => {
+                // Settling, melt or wind: the baseline follows the snow down.
+                baseline = Some(depth);
+                counting = false;
+            }
+            _ => {}
         }
         previous = Some(depth);
     }
-    total
+    out
 }
 
 /// A **depth** series, with absent buckets and bare ground under snow dropped.
@@ -375,5 +397,39 @@ mod tests {
     fn the_filter_keeps_each_depths_own_instant() {
         let series = [(7, Some(100.0)), (9, Some(200.0))];
         assert_eq!(depths_from(&series, None), vec![(7, 100.0), (9, 200.0)]);
+    }
+
+    fn plain(depths: &[f64]) -> Vec<(usize, f64, bool)> {
+        depths
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| (i, d, false))
+            .collect()
+    }
+
+    /// Once a rise is being counted, each new high counts at once: the last 15 mm of a
+    /// slow storm is no longer lost.
+    #[test]
+    fn a_counted_rise_keeps_counting_each_new_high() {
+        let got = increments(&plain(&[0.0, 5.0, 10.0, 16.0, 20.0, 24.0, 24.0, 27.0]));
+        assert_eq!(got, vec![(3, 16.0), (4, 4.0), (5, 4.0), (7, 3.0)]);
+    }
+
+    /// And stops when the depth falls back by the melt threshold.
+    #[test]
+    fn counting_stops_after_a_fall() {
+        let got = increments(&plain(&[0.0, 30.0, 18.0, 25.0]));
+        assert_eq!(
+            got,
+            vec![(1, 30.0)],
+            "7 mm up from a re-based 18 is under the threshold"
+        );
+    }
+
+    /// A rise marked not-snow moves the baseline and counts nothing.
+    #[test]
+    fn a_rise_marked_not_snow_rebases_without_counting() {
+        let series = [(0, 0.0, false), (1, 30.0, true), (2, 60.0, false)];
+        assert_eq!(increments(&series), vec![(2, 30.0)]);
     }
 }
