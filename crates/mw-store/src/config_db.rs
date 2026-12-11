@@ -1605,6 +1605,11 @@ pub struct StationRow {
     /// `snow_season_adjustment_set_at`: when the amount above was entered, as unix
     /// seconds, which is what scopes it to the season that instant falls in.
     pub snow_season_adjustment_set_at: Option<i64>,
+    /// `snow_reference_temp_station`: the station whose thermometer this gauge's snowfall
+    /// totals consult. `None` is none.
+    pub snow_reference_temp_station: Option<String>,
+    /// `snow_reference_temp_metric`: which of that station's readings, as a registry name.
+    pub snow_reference_temp_metric: Option<String>,
     /// `wind_dir_correction_degrees`: the vane's offset from north.
     ///
     /// Three drivers apply it -- Davis, Campbell and Ambient, which is the set that applies
@@ -1676,7 +1681,8 @@ where
                 presented_key, \
                 ingest_secret_hash, latitude, longitude, altitude_m, timezone, \
                 snow_base_distance_mm, snow_season_adjustment_mm, \
-                snow_season_adjustment_set_at, wind_dir_correction_degrees, \
+                snow_season_adjustment_set_at, snow_reference_temp_station, \
+                snow_reference_temp_metric, wind_dir_correction_degrees, \
                 transport_kind, transport_dev, transport_baud, \
                 transport_host, transport_port, transport_url, transport_method, \
                 transport_auth, transport_streaming, transport_mount, transport_group, \
@@ -1709,6 +1715,8 @@ where
                 snow_base_distance_mm: r.get("snow_base_distance_mm"),
                 snow_season_adjustment_mm: r.get("snow_season_adjustment_mm"),
                 snow_season_adjustment_set_at: r.get("snow_season_adjustment_set_at"),
+                snow_reference_temp_station: r.get("snow_reference_temp_station"),
+                snow_reference_temp_metric: r.get("snow_reference_temp_metric"),
                 wind_dir_correction_degrees: r.get("wind_dir_correction_degrees"),
                 transport_kind: r.get("transport_kind"),
                 transport_dev: r.get("transport_dev"),

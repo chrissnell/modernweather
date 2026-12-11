@@ -147,6 +147,9 @@ pub struct StationWrite {
     /// `snow_season_adjustment_mm` and `snow_season_adjustment_set_at`, as the one decision
     /// a write makes about them. [`SeasonAdjustmentWrite`] has the three cases.
     pub season_adjustment: SeasonAdjustmentWrite,
+    /// `snow_reference_temp_station` and `snow_reference_temp_metric`: the station key and
+    /// the reading's registry name. Written as both columns, or both NULL for `None`.
+    pub snow_reference_temp: Option<(String, String)>,
     /// `transport_kind`.
     pub transport_kind: Option<String>,
     /// `transport_dev`.
@@ -533,6 +536,20 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<(), C
     match change {
         Change::PutStation(s) => put_station(conn, s).await,
         Change::DeleteStation(key) => {
+            // The reference is not a foreign key (its migration has why), so a gauge that
+            // consulted this station's thermometer is cleared here.
+            exec(
+                conn,
+                sqlx::query(
+                    "UPDATE stations SET snow_reference_temp_station = NULL, \
+                     snow_reference_temp_metric = NULL, updated_at = unixepoch() \
+                     WHERE snow_reference_temp_station = ?",
+                )
+                .bind(key),
+                "stations",
+                "clearing the snow gauges that referenced a station",
+            )
+            .await?;
             let n = exec(
                 conn,
                 sqlx::query("DELETE FROM stations WHERE station_key = ?").bind(key),
@@ -766,6 +783,7 @@ async fn put_station(
     // The same rule, for the same reason, on the field whose stamp decides which season it
     // counts toward. `Keep` against an absent row is no adjustment.
     let adjustment = s.season_adjustment.columns((kept_mm, kept_at));
+    let (reference_station, reference_metric) = s.snow_reference_temp.clone().unzip();
 
     if existing.is_some() {
         exec(
@@ -776,6 +794,7 @@ async fn put_station(
                  altitude_m = ?, timezone = ?, \
                  wind_dir_correction_degrees = ?, snow_base_distance_mm = ?, \
                  snow_season_adjustment_mm = ?, snow_season_adjustment_set_at = ?, \
+                 snow_reference_temp_station = ?, snow_reference_temp_metric = ?, \
                  transport_kind = ?, transport_dev = ?, transport_baud = ?, \
                  transport_host = ?, transport_port = ?, transport_url = ?, \
                  transport_method = ?, transport_auth = ?, transport_streaming = ?, \
@@ -799,6 +818,8 @@ async fn put_station(
             .bind(s.snow_base_distance_mm)
             .bind(adjustment.0)
             .bind(adjustment.1)
+            .bind(&reference_station)
+            .bind(&reference_metric)
             .bind(&s.transport_kind)
             .bind(&s.transport_dev)
             .bind(s.transport_baud)
@@ -845,13 +866,14 @@ async fn put_station(
              identity_kind, presented_key, ingest_secret_hash, latitude, longitude, \
              altitude_m, timezone, wind_dir_correction_degrees, \
              snow_base_distance_mm, snow_season_adjustment_mm, \
-             snow_season_adjustment_set_at, transport_kind, transport_dev, transport_baud, \
+             snow_season_adjustment_set_at, snow_reference_temp_station, \
+             snow_reference_temp_metric, transport_kind, transport_dev, transport_baud, \
              transport_host, transport_port, transport_url, transport_method, \
              transport_auth, transport_streaming, transport_mount, transport_group, \
              transport_topic, transport_tls_ca_path, transport_tls_cert_path, \
              transport_tls_key_path, wll_sensor_mapping, wll_poll_interval_seconds) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(s.id)
         .bind(&s.station_key)
@@ -870,6 +892,8 @@ async fn put_station(
         .bind(s.snow_base_distance_mm)
         .bind(adjustment.0)
         .bind(adjustment.1)
+        .bind(&reference_station)
+        .bind(&reference_metric)
         .bind(&s.transport_kind)
         .bind(&s.transport_dev)
         .bind(s.transport_baud)
@@ -1325,7 +1349,8 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
                 presented_key, ingest_secret_hash, latitude, longitude, altitude_m, \
                 timezone, wind_dir_correction_degrees, \
                 snow_base_distance_mm, snow_season_adjustment_mm, \
-                snow_season_adjustment_set_at, transport_kind, transport_dev, \
+                snow_season_adjustment_set_at, snow_reference_temp_station, \
+                snow_reference_temp_metric, transport_kind, transport_dev, \
                 transport_baud, \
                 transport_host, transport_port, transport_url, transport_method, \
                 transport_auth, transport_streaming, transport_mount, transport_group, \
@@ -1364,6 +1389,9 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
                 (Some(amount_mm), Some(set_at)) => SeasonAdjustmentWrite::Set { amount_mm, set_at },
                 _ => SeasonAdjustmentWrite::Clear,
             },
+            snow_reference_temp: r
+                .get::<Option<String>, _>("snow_reference_temp_station")
+                .zip(r.get::<Option<String>, _>("snow_reference_temp_metric")),
             transport_kind: r.get("transport_kind"),
             transport_dev: r.get("transport_dev"),
             transport_baud: r.get("transport_baud"),
@@ -1760,6 +1788,91 @@ mod tests {
             stored_correction(&snapshot(&mut conn).await.expect("snapshot")),
             0
         );
+    }
+
+    /// The reference thermometer a round trip reports for one station.
+    fn stored_reference(changes: &[Change], key: &str) -> Option<(String, String)> {
+        changes
+            .iter()
+            .find_map(|c| match c {
+                Change::PutStation(s) if s.station_key == key => {
+                    Some(s.snow_reference_temp.clone())
+                }
+                _ => None,
+            })
+            .expect("the station this test wrote")
+    }
+
+    /// A gauge's reference thermometer survives a write, an edit and a read, and deleting
+    /// the station it names clears it: the reference is not a foreign key, so nothing else
+    /// would.
+    #[tokio::test]
+    async fn deleting_a_station_clears_the_gauges_that_referenced_its_thermometer() {
+        let scratch = Scratch::new("snow-reference-temp");
+        let pool = crate::config_db::open_and_migrate(&scratch.db())
+            .await
+            .expect("the configuration schema applies");
+        let mut conn = pool.acquire().await.expect("a connection");
+
+        let gauge = |reference: Option<(&str, &str)>| StationWrite {
+            snow_reference_temp: reference.map(|(s, m)| (s.to_string(), m.to_string())),
+            ..a_station_keyed("gauge")
+        };
+        for station in [a_station_keyed("wx"), a_station_keyed("other")] {
+            apply(&mut conn, &Change::PutStation(station))
+                .await
+                .expect("a station is accepted");
+        }
+        apply(
+            &mut conn,
+            &Change::PutStation(gauge(Some(("other", "out_temp")))),
+        )
+        .await
+        .expect("a gauge with a reference is accepted");
+        // The update path writes it too, not only the insert.
+        apply(
+            &mut conn,
+            &Change::PutStation(gauge(Some(("wx", "extra_temp1")))),
+        )
+        .await
+        .expect("an edit is accepted");
+        let stored = snapshot(&mut conn).await.expect("snapshot");
+        assert_eq!(
+            stored_reference(&stored, "gauge"),
+            Some(("wx".to_string(), "extra_temp1".to_string()))
+        );
+        let row = crate::config_db::stations(&mut *conn)
+            .await
+            .expect("the stations")
+            .into_iter()
+            .find(|r| r.station_key == "gauge")
+            .expect("the gauge");
+        assert_eq!(row.snow_reference_temp_station.as_deref(), Some("wx"));
+        assert_eq!(
+            row.snow_reference_temp_metric.as_deref(),
+            Some("extra_temp1")
+        );
+
+        // Deleting a station nothing references leaves it alone.
+        apply(&mut conn, &Change::DeleteStation("other".into()))
+            .await
+            .expect("the delete is accepted");
+        let stored = snapshot(&mut conn).await.expect("snapshot");
+        assert!(stored_reference(&stored, "gauge").is_some());
+
+        apply(&mut conn, &Change::DeleteStation("wx".into()))
+            .await
+            .expect("the delete is accepted");
+        let stored = snapshot(&mut conn).await.expect("snapshot");
+        assert_eq!(stored_reference(&stored, "gauge"), None);
+        let row = crate::config_db::stations(&mut *conn)
+            .await
+            .expect("the stations")
+            .into_iter()
+            .find(|r| r.station_key == "gauge")
+            .expect("the gauge");
+        assert_eq!(row.snow_reference_temp_station, None);
+        assert_eq!(row.snow_reference_temp_metric, None);
     }
 
     async fn mqtt_memory() -> sqlx::SqlitePool {

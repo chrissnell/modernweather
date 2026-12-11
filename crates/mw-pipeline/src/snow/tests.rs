@@ -47,6 +47,7 @@ fn denver() -> Zone {
 fn gauge_row(key: &str) -> SnowStation {
     SnowStation {
         key: StationKey::new(key),
+        reference_temp: None,
         season_adjustment: None,
         zone: Some(denver()),
     }
@@ -55,6 +56,7 @@ fn gauge_row(key: &str) -> SnowStation {
 fn gauge(key: &str) -> Gauge {
     Gauge {
         key: StationKey::new(key),
+        reference_temp: None,
         season_adjustment: None,
         zone: denver(),
     }
@@ -499,6 +501,7 @@ fn every_gauge_is_planned_whatever_the_configuration_says_about_a_base_distance(
 fn a_gauge_with_no_time_zone_is_refused_by_name() {
     let cfg = Cfg {
         stations: vec![SnowStation {
+            reference_temp: None,
             season_adjustment: None,
             key: StationKey::new("snowgauge"),
             zone: None,
@@ -1527,6 +1530,26 @@ mod driven {
             digest_of(std::slice::from_ref(&plain)),
             digest_of(std::slice::from_ref(&plain))
         );
+    }
+
+    /// Naming a thermometer, or another of its readings, restarts the components: the
+    /// totals are a function of which temperatures the dip filter is shown.
+    #[test]
+    fn changing_the_reference_thermometer_changes_the_digest() {
+        let plain = gauge("snowgauge");
+        let with = |metric| Gauge {
+            reference_temp: Some(ReferenceTemp {
+                station: StationKey::new("wx"),
+                metric,
+            }),
+            ..gauge("snowgauge")
+        };
+        let out_temp = with(MetricKey::OutTemp);
+        let extra = with(MetricKey::ExtraTemp1);
+        let digest = |g: &Gauge| digest_of(std::slice::from_ref(g));
+        assert_ne!(digest(&plain), digest(&out_temp), "a thermometer was named");
+        assert_ne!(digest(&out_temp), digest(&extra), "another of its readings");
+        assert_eq!(digest(&out_temp), digest(&with(MetricKey::OutTemp)), "pure");
     }
 
     /// **The Critical the review found.** A gauge whose history is older than the 5-minute

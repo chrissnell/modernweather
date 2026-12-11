@@ -329,6 +329,17 @@ pub struct SnowStation {
     /// recover. The instant is what scopes the amount to one season — its migration has
     /// why — and both are `None` in the ordinary case.
     pub season_adjustment: Option<SeasonAdjustment>,
+    /// The thermometer this gauge's totals consult, if the operator named one.
+    pub reference_temp: Option<ReferenceTemp>,
+}
+
+/// The thermometer a gauge's totals consult: another station and one of its readings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReferenceTemp {
+    /// Whose thermometer.
+    pub station: StationKey,
+    /// Which of its readings.
+    pub metric: MetricKey,
 }
 
 /// An operator's correction to one season's snowfall total.
@@ -413,6 +424,7 @@ pub fn register<C: SnowConfig + ?Sized>(
             key: station.key,
             zone,
             season_adjustment: station.season_adjustment,
+            reference_temp: station.reference_temp,
         });
     }
     if gauges.is_empty() {
@@ -468,13 +480,14 @@ struct Gauge {
     key: StationKey,
     zone: Zone,
     season_adjustment: Option<SeasonAdjustment>,
+    reference_temp: Option<ReferenceTemp>,
 }
 
 /// What goes into a shared component's [`ConfigDigest`].
 ///
-/// The gauges, their zones and their season adjustments: a gauge added, moved to another
-/// zone, or given a missed-storm correction restarts the component, and a change elsewhere
-/// does not.
+/// The gauges, their zones, their season adjustments and their reference thermometers: a
+/// gauge added, moved to another zone, given a missed-storm correction or pointed at another
+/// thermometer restarts the component, and a change elsewhere does not.
 ///
 /// **The calibration is not in here any more.** It used to be — every depth was
 /// `base - snowdistance` computed on this side — and the gauge holds its own calibration
@@ -496,6 +509,12 @@ fn digest_of(gauges: &[Gauge]) -> ConfigDigest {
                 adjustment.amount_mm,
                 adjustment.set_at.timestamp()
             ));
+        }
+        if let Some(reference) = &gauge.reference_temp {
+            s.push('~');
+            s.push_str(reference.station.as_str());
+            s.push('/');
+            s.push_str(&format!("{:?}", reference.metric));
         }
         s.push(';');
     }

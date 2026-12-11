@@ -588,6 +588,7 @@ async fn station_write(
             station.snow_season_adjustment_in,
             Utc::now().timestamp(),
         ),
+        snow_reference_temp: None,
         transport_kind: blank_to_none(&station.transport.kind),
         transport_dev: blank_to_none(&station.transport.device),
         transport_baud: station.transport.baud,
