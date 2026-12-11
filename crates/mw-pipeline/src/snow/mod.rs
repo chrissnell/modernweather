@@ -27,6 +27,12 @@
 //! dip-erased depth itself in `snow_depth_estimates`, which is the chart's estimated line:
 //! `/span` serves it as a snow gauge's `extrafloat1`.
 //!
+//! The walk is one walk per gauge, continued from pass to pass. Each pass loads a
+//! **checkpoint** -- an instant a day back, and the walk's state there -- re-reads from
+//! sixteen hours before it, erases the dips, and walks on from the checkpoint's state.
+//! Everything at or before the checkpoint is final; everything after it is replaced, which
+//! is where hindsight lands (a dip is only known to be one once the depth has come back).
+//!
 //! The season total used to be a fourth component, `snow:season:<station>`, and the
 //! estimates used to be `snow:smoothing`'s: a local upper quantile and a rate limit over the
 //! raw depth, which followed the gauge into every dip.
@@ -76,7 +82,7 @@ use mw_component::{
     BoxFuture, BucketLevel, Builder, Capability, ComponentError, ComponentId, ComponentIdError,
     ComponentSpec, ConfigDigest, Cx, DepthEstimate, EventClass, FirstRun, MeanBucket,
     MeanSeriesQuery, Need, Phase, ReadingStore, SnowCache, SnowEvent, SnowIncrement, SnowPatch,
-    Store, StoreError, Tick, Trigger, Zone,
+    Store, StoreError, Tick, Trigger, WalkCheckpoint, Zone,
 };
 use mw_types::{MetricKey, StationKey};
 use tracing::{debug, info};
@@ -130,11 +136,20 @@ pub const RATE_LAG: Duration = Duration::from_secs(1800);
 /// `bucket BETWEEN past_ts - interval '2 minutes' AND past_ts + interval '2 minutes'`.
 pub const RATE_TOLERANCE: Duration = Duration::from_secs(120);
 
-/// How far back of the last derivation the increments are re-derived.
+/// How old a sample must be before what the walk made of it is final.
 ///
-/// Hindsight reaches back the dip filter's memory twice over (a valley, then the rise that
-/// decides it): sixteen hours. A day is that with margin.
-pub const REDERIVE: Duration = Duration::from_secs(24 * 3600);
+/// Hindsight reaches forward the dip filter's memory twice over (a valley, then the rise
+/// that decides it): sixteen hours. A day is that with margin, and the checkpoint trails
+/// the present by it.
+pub const FINAL_AFTER: Duration = Duration::from_secs(24 * 3600);
+
+/// How far before the checkpoint a pass reads, so that the dip filter's answer for every
+/// sample after the checkpoint is the one the whole history would give.
+///
+/// Twice the filter's memory: a valley that straddles the checkpoint begins at most one
+/// memory before it, and the level it is filled to is decided by one memory before that.
+/// `dips`' `a_sample_is_decided_by_sixteen_hours_either_side_of_it` holds it to that.
+pub const CONTEXT: Duration = Duration::from_secs(2 * dips::MEMORY_HOURS as u64 * 3600);
 
 /// How often the increments are re-derived: once per 5-minute bucket.
 pub const DERIVE_EVERY: Duration = Duration::from_secs(300);
@@ -163,7 +178,7 @@ pub const PASS_BUCKETS: usize = 8_000;
 /// the obvious one-level loop does — would find **nothing** before the retention horizon,
 /// count nothing for it, and `snowseason` would then report only the newest fortnight:
 /// 3″ instead of 60″ on a node commissioned in February, permanently, because the
-/// incremental path never looks back further than [`REDERIVE`] again. Go does not
+/// incremental path never looks back further than its checkpoint again. Go does not
 /// have this problem because its own `weather_5m` retention is six months.
 ///
 /// Each horizon is inside its level's policy with margin, for the reason that migration
@@ -571,9 +586,9 @@ struct Depth {
     cache: Arc<dyn SnowCache>,
     store: Arc<dyn ReadingStore>,
     clock: Arc<dyn Clock>,
-    /// When each gauge's derivation last found nothing to derive. In memory only: the
-    /// stored progress cannot say it, because a gauge with no readings must stay "never
-    /// derived" so that its first reading starts a season-long pass.
+    /// When each gauge's derivation was last attempted, whatever came of it, which is what
+    /// paces it to once per [`DERIVE_EVERY`]. In memory only: a stored instant would have to
+    /// be trusted against the clock, and one in the future would stop the derivation.
     attempted: Mutex<HashMap<StationKey, DateTime<Utc>>>,
 }
 
@@ -645,36 +660,30 @@ impl Depth {
         })
     }
 
-    /// Re-derive this gauge's recent increments and dip-erased depth, if a 5-minute bucket
-    /// has passed.
+    /// Continue this gauge's walk from its checkpoint, if a 5-minute bucket has passed:
+    /// replace the increments and the dip-erased depth after the checkpoint, and move it
+    /// up to a day behind `now`.
     async fn derive(&self, gauge: &Gauge, now: DateTime<Utc>) -> Result<(), StoreError> {
-        let through = self.cache.increments_through(&gauge.key).await?;
-        let every =
-            chrono::Duration::from_std(DERIVE_EVERY).unwrap_or(chrono::Duration::minutes(5));
-        if through.is_some_and(|t| now - t < every) {
+        if !self.due(&gauge.key, now) {
             return Ok(());
         }
-        // The same pacing for a gauge with nothing to derive, which `through` never
-        // records: without it every 30-second tick repeats the season-long read.
-        if self.last_attempt(&gauge.key).is_some_and(|t| {
-            let since = now - t;
-            since >= chrono::Duration::zero() && since < every
-        }) {
-            return Ok(());
-        }
-        let rederive = chrono::Duration::from_std(REDERIVE).unwrap_or(chrono::Duration::hours(24));
-        let start = match through {
-            Some(t) => t.min(now) - rederive,
-            // Never derived: the whole season, once.
+        let stored = self.cache.walk_checkpoint(&gauge.key).await?;
+        let (checkpoint, walk) = match stored {
+            Some(c) => (
+                c.at,
+                threshold::Walk::from_parts(c.baseline_mm, c.previous_mm, c.counting),
+            ),
+            // Never derived: the whole season, once, from the walk's beginning.
             None => match units::season_start(now, gauge.zone) {
-                Some(season) => season,
+                Some(season) => (season, threshold::Walk::default()),
                 // Unreachable: `register` refuses a gauge with no zone. Answered rather
                 // than asserted, because a component body may not panic over a
                 // configuration value.
                 None => return Ok(()),
             },
         };
-        let context = start - chrono::Duration::hours(dips::MEMORY_HOURS);
+        let context =
+            checkpoint - chrono::Duration::from_std(CONTEXT).unwrap_or(chrono::Duration::hours(16));
         let depths = banded(&self.store, &gauge.key, MetricKey::SnowDepth, context, now).await?;
         let temps: BTreeMap<DateTime<Utc>, f64> = match &gauge.reference_temp {
             Some(reference) => banded(
@@ -692,7 +701,10 @@ impl Depth {
         };
         let pairs: Vec<(DateTime<Utc>, Option<f64>)> =
             depths.iter().map(|b| (b.bucket, b.mean)).collect();
-        let points: Vec<dips::Point> = threshold::depths_from(&pairs, None)
+        // Read against the last depth the walk saw, which may be older than anything in
+        // this read: after a long gap, a dropout in the first bucket back is a dropout
+        // under the pack that was there, not bare ground for the pack to fall on.
+        let points: Vec<dips::Point> = threshold::depths_from(&pairs, walk.previous())
             .into_iter()
             .map(|(at, depth_mm)| dips::Point {
                 at,
@@ -700,58 +712,81 @@ impl Depth {
                 temp_f: temps.get(&at).copied(),
             })
             .collect();
-        let Some(first) = points.first() else {
-            // Nothing the gauge reported in the window. Not recorded as derived, so a
-            // gauge that has never reported is still "never derived" when it starts.
-            if let Ok(mut attempted) = self.attempted.lock() {
-                attempted.insert(gauge.key.clone(), now);
-            }
+        if points.is_empty() && stored.is_none() {
+            // A gauge that has never reported stays "never derived", so the walk still
+            // starts at the season's start when it does.
             return Ok(());
-        };
-        // The walk's first sample is its baseline and can never be counted. When the
-        // context before `start` is empty (the gauge was offline for longer than the
-        // memory), that sample is at or after `start`, and replacing from `start` would
-        // delete the increment counted there on an earlier pass -- 3.7" of the 2026-12-05
-        // storm, on the history this was tested against.
-        let from = match through {
-            Some(_) => start.max(first.at + chrono::Duration::seconds(1)),
-            None => start,
-        };
-        let filled = dips::fill(&points);
+        }
+        // Never backwards: a checkpoint ahead of the clock stays where it is, and the
+        // walk waits there for the clock to catch up.
+        let final_after =
+            chrono::Duration::from_std(FINAL_AFTER).unwrap_or(chrono::Duration::hours(24));
+        let next = checkpoint.max(whole_second(now - final_after));
+        let fresh: Vec<dips::Filled> = dips::fill(&points)
+            .into_iter()
+            .filter(|f| f.at > checkpoint)
+            .collect();
         // The depth with the dips erased, which is the chart's estimated line. Written
-        // before the increments, because that call is what records the pass as done: a
+        // before the increments, because that call is what moves the checkpoint: a
         // failure here leaves the pass to be repeated whole.
-        let estimates: Vec<DepthEstimate> = filled
+        let estimates: Vec<DepthEstimate> = fresh
             .iter()
-            .filter(|f| f.at >= from)
             .map(|f| DepthEstimate {
                 bucket: f.at,
                 depth_in: units::inches_from_mm(f.depth_mm) as f32,
             })
             .collect();
         self.cache
-            .replace_estimates(&gauge.key, from, None, &estimates)
+            .replace_estimates(&gauge.key, just_after(checkpoint), None, &estimates)
             .await?;
-        let series: Vec<(DateTime<Utc>, f64, bool)> = filled
+        let series: Vec<(DateTime<Utc>, f64, bool)> = fresh
             .into_iter()
             .map(|f| (f.at, f.depth_mm, f.not_snow))
             .collect();
-        let rows: Vec<SnowIncrement> = threshold::increments(&series)
+        // One walk, with its state noted on the way past the new checkpoint.
+        let settled = series.partition_point(|&(at, _, _)| at <= next);
+        let (mut counted, at_next) = threshold::resume(walk, &series[..settled]);
+        counted.extend(threshold::resume(at_next, &series[settled..]).0);
+        let rows: Vec<SnowIncrement> = counted
             .into_iter()
-            .filter(|&(at, _)| at >= from)
             .map(|(at, mm)| SnowIncrement {
                 at,
                 amount_mm: mm as f32,
             })
             .collect();
         self.cache
-            .replace_increments(&gauge.key, from, now, &rows)
+            .replace_increments(
+                &gauge.key,
+                checkpoint,
+                &rows,
+                WalkCheckpoint {
+                    at: next,
+                    baseline_mm: at_next.baseline(),
+                    previous_mm: at_next.previous(),
+                    counting: at_next.counting(),
+                },
+            )
             .await
     }
 
-    /// When this gauge's derivation last found nothing to derive, if it has.
-    fn last_attempt(&self, station: &StationKey) -> Option<DateTime<Utc>> {
-        self.attempted.lock().ok()?.get(station).copied()
+    /// Whether this gauge's derivation is due, recording the attempt if it is.
+    ///
+    /// Every attempt counts, whatever comes of it: a gauge with nothing to derive and a
+    /// read that fails are both retried on the next bucket rather than the next tick.
+    fn due(&self, station: &StationKey, now: DateTime<Utc>) -> bool {
+        let every =
+            chrono::Duration::from_std(DERIVE_EVERY).unwrap_or(chrono::Duration::minutes(5));
+        let Ok(mut attempted) = self.attempted.lock() else {
+            return true;
+        };
+        let recent = attempted.get(station).is_some_and(|&last| {
+            let since = now - last;
+            since >= chrono::Duration::zero() && since < every
+        });
+        if !recent {
+            attempted.insert(station.clone(), now);
+        }
+        !recent
     }
 
     /// The five snowfall totals, from the counted increments.
@@ -772,7 +807,7 @@ impl Depth {
             .season_adjustment
             .and_then(|a| a.within(season))
             .map(units::inches_from_mm);
-        if self.cache.increments_through(&gauge.key).await?.is_none() {
+        if self.cache.walk_checkpoint(&gauge.key).await?.is_none() {
             // Never derived, so nothing is known -- except the correction, which does not
             // depend on the sensor (the deployed-late case it exists for).
             return Ok(SnowPatch {
@@ -929,6 +964,20 @@ async fn write(
             e,
         )
     })
+}
+
+/// `at` with its fraction of a second dropped.
+///
+/// A checkpoint is compared with bucket instants here and stored at the database's own
+/// resolution; on a whole second the two comparisons cannot come out differently.
+fn whole_second(at: DateTime<Utc>) -> DateTime<Utc> {
+    at - chrono::Duration::nanoseconds(i64::from(at.timestamp_subsec_nanos()))
+}
+
+/// The first instant after `at` that a stored timestamp can hold: the inclusive lower
+/// bound that means "after `at`".
+fn just_after(at: DateTime<Utc>) -> DateTime<Utc> {
+    at + chrono::Duration::microseconds(1)
 }
 
 /// The instant a retention horizon begins, or `None` for an unbounded level.

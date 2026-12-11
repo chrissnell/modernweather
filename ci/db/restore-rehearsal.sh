@@ -295,8 +295,9 @@ seed() {
            ('reh-a', now() - INTERVAL '20 hours', 12.7);
 
     -- Keyed by station alone, like alert_fetches.
-    INSERT INTO snow_increment_progress (station_id, derived_through)
-    VALUES ('reh-a', now() - INTERVAL '5 minutes');
+    INSERT INTO snow_increment_progress
+        (station_id, checkpoint_at, baseline_mm, previous_mm, counting)
+    VALUES ('reh-a', now() - INTERVAL '1 day', 61.25, 63.5, true);
 
     INSERT INTO snow_events (station_id, hours, start_time, end_time, event_type,
                              start_depth_mm, end_depth_mm, accumulation_mm)

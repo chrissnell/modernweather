@@ -3553,13 +3553,14 @@ async fn snow_totals_for_a_station_with_no_reading_yet_are_skipped() {
     .await;
 }
 
-/// **Replacing increments from an instant keeps what came before it, and moves the
-/// watermark in the same transaction.** A fake cannot establish the foreign key, the
-/// `>=` on the delete, or that a gauge never derived answers `None`.
+/// **Replacing the increments after an instant keeps that instant's own and what came
+/// before it, and stores the walk's checkpoint in the same transaction.** A fake cannot
+/// establish the foreign key, the `>` on the delete, that a gauge never derived answers
+/// `None`, or that a walk with no depth yet round-trips as NULLs rather than zeros.
 #[tokio::test]
 #[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
-async fn snow_increments_are_replaced_from_an_instant_and_the_watermark_moves() {
-    use mw_component::{SnowCache, SnowIncrement};
+async fn snow_increments_are_replaced_after_an_instant_and_the_checkpoint_is_stored() {
+    use mw_component::{SnowCache, SnowIncrement, WalkCheckpoint};
 
     let station_id = "db-tests:snow-increments";
     let pool = prepare(&[station_id]).await;
@@ -3568,47 +3569,65 @@ async fn snow_increments_are_replaced_from_an_instant_and_the_watermark_moves() 
     let station = StationKey::new(station_id);
 
     let t = |h: i64| at(1_796_000_000 + h * 3600);
-    assert_eq!(cache.increments_through(&station).await.unwrap(), None);
+    assert_eq!(cache.walk_checkpoint(&station).await.unwrap(), None);
     let rows = [
         SnowIncrement {
             at: t(0),
             amount_mm: 50.0,
         },
         SnowIncrement {
+            at: t(3),
+            amount_mm: 10.0,
+        },
+        SnowIncrement {
             at: t(5),
             amount_mm: 20.0,
         },
     ];
+    // A walk that has seen no depth yet: both levels absent, not zero.
+    let unstarted = WalkCheckpoint {
+        at: t(-1),
+        baseline_mm: None,
+        previous_mm: None,
+        counting: false,
+    };
     cache
-        .replace_increments(&station, t(0), t(6), &rows)
+        .replace_increments(&station, t(-1), &rows, unstarted)
         .await
         .unwrap();
     assert_eq!(
-        cache.increments_through(&station).await.unwrap(),
-        Some(t(6))
+        cache.walk_checkpoint(&station).await.unwrap(),
+        Some(unstarted)
     );
-    // Replacing from t(3) keeps t(0), drops t(5), and moves the watermark.
+    // Replacing after t(3) keeps t(0) and t(3) itself, drops t(5), and moves the
+    // checkpoint with the walk's state.
     let later = [SnowIncrement {
         at: t(7),
         amount_mm: 5.0,
     }];
+    let resumed = WalkCheckpoint {
+        at: t(3),
+        baseline_mm: Some(60.25),
+        previous_mm: Some(61.5),
+        counting: true,
+    };
     cache
-        .replace_increments(&station, t(3), t(8), &later)
+        .replace_increments(&station, t(3), &later, resumed)
         .await
         .unwrap();
     let got = cache.increments_since(&station, t(0)).await.unwrap();
-    assert_eq!(got, vec![rows[0], later[0]]);
+    assert_eq!(got, vec![rows[0], rows[1], later[0]]);
     assert_eq!(
-        cache.increments_since(&station, t(1)).await.unwrap(),
+        cache.increments_since(&station, t(4)).await.unwrap(),
         vec![later[0]]
     );
     assert_eq!(
-        cache.increments_through(&station).await.unwrap(),
-        Some(t(8))
+        cache.walk_checkpoint(&station).await.unwrap(),
+        Some(resumed)
     );
     touched(
         &pool,
-        "snow_increments_are_replaced_from_an_instant_and_the_watermark_moves",
+        "snow_increments_are_replaced_after_an_instant_and_the_checkpoint_is_stored",
     )
     .await;
 }

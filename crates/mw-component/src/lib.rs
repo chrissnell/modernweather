@@ -119,7 +119,7 @@ pub use store::{
     Forecast, ForecastQuery, ForecastStore, LatestQuery, MeanBucket, MeanSeriesQuery, Piece,
     RawExtreme, RawExtremeQuery, ReadingSink, ReadingStore, SeriesQuery, SnowCache, SnowEvent,
     SnowIncrement, SnowPatch, SnowTotals, Span, SpanBucket, SpanColumn, SpanQuery, Store,
-    StoreError, Stored, TotalsQuery,
+    StoreError, Stored, TotalsQuery, WalkCheckpoint,
 };
 pub use stream::{ReadingStream, ReadingSubscription, StreamError};
 pub use trigger::{

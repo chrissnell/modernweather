@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use mw_component::{Access, DepthEstimate, SnowIncrement, SnowTotals, Strength};
+use mw_component::{Access, DepthEstimate, SnowIncrement, SnowTotals, Strength, WalkCheckpoint};
 
 use super::*;
 use crate::clock::TestClock;
@@ -212,7 +212,7 @@ struct Cache {
     patches: Mutex<Vec<SnowPatch>>,
     events: Mutex<Vec<(u32, Vec<SnowEvent>)>>,
     increments: Mutex<BTreeMap<DateTime<Utc>, f32>>,
-    through: Mutex<Option<DateTime<Utc>>>,
+    checkpoint: Mutex<Option<WalkCheckpoint>>,
     derivations: Mutex<usize>,
 }
 
@@ -237,13 +237,37 @@ impl Cache {
             .sum()
     }
 
-    /// Counted snowfall as an earlier derivation left it, `through` included.
+    /// Counted snowfall as an earlier derivation left it, with the walk's checkpoint at
+    /// `through` and no depth seen yet.
     fn counted(&self, through: DateTime<Utc>, rows: &[(DateTime<Utc>, f32)]) {
         self.increments
             .lock()
             .expect("not poisoned")
             .extend(rows.iter().copied());
-        *self.through.lock().expect("not poisoned") = Some(through);
+        self.checkpointed(WalkCheckpoint {
+            at: through,
+            baseline_mm: None,
+            previous_mm: None,
+            counting: false,
+        });
+    }
+
+    fn checkpointed(&self, checkpoint: WalkCheckpoint) {
+        *self.checkpoint.lock().expect("not poisoned") = Some(checkpoint);
+    }
+
+    fn checkpoint(&self) -> Option<WalkCheckpoint> {
+        *self.checkpoint.lock().expect("not poisoned")
+    }
+
+    /// The stored increments, oldest first.
+    fn rows(&self) -> Vec<(DateTime<Utc>, f32)> {
+        self.increments
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .map(|(&at, &mm)| (at, mm))
+            .collect()
     }
 
     fn derivations(&self) -> usize {
@@ -307,28 +331,28 @@ impl SnowCache for Cache {
         })
     }
 
-    fn increments_through<'a>(
+    fn walk_checkpoint<'a>(
         &'a self,
         _station: &'a StationKey,
-    ) -> BoxFuture<'a, Result<Option<DateTime<Utc>>, StoreError>> {
-        let through = *self.through.lock().expect("not poisoned");
-        Box::pin(async move { Ok(through) })
+    ) -> BoxFuture<'a, Result<Option<WalkCheckpoint>, StoreError>> {
+        let checkpoint = self.checkpoint();
+        Box::pin(async move { Ok(checkpoint) })
     }
 
     fn replace_increments<'a>(
         &'a self,
         _station: &'a StationKey,
-        from: DateTime<Utc>,
-        through: DateTime<Utc>,
+        after: DateTime<Utc>,
         rows: &'a [SnowIncrement],
+        checkpoint: WalkCheckpoint,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         *self.derivations.lock().expect("not poisoned") += 1;
         let mut increments = self.increments.lock().expect("not poisoned");
-        increments.retain(|&at, _| at < from);
+        increments.retain(|&at, _| at <= after);
         for row in rows {
             increments.insert(row.at, row.amount_mm);
         }
-        *self.through.lock().expect("not poisoned") = Some(through);
+        self.checkpointed(checkpoint);
         Box::pin(async { Ok(()) })
     }
 
@@ -947,7 +971,7 @@ mod driven {
         }
     }
 
-    /// A re-derivation replaces the trailing day's estimates and leaves the older ones.
+    /// A later pass replaces the estimates after its checkpoint and leaves the older ones.
     #[tokio::test]
     async fn a_re_derivation_replaces_only_the_recent_estimates() {
         let cache = Arc::new(Cache::default());
@@ -1194,11 +1218,11 @@ mod driven {
         assert_eq!(patch.season, Some(3.7));
     }
 
-    /// The same history, derived a second time once the bare ground has left the context:
-    /// the gauge's first reading is then the walk's baseline, and the increment counted
-    /// there on the first pass must survive the replace.
+    /// The same history, derived a second time once the bare ground has left the read:
+    /// the gauge's first reading is then the first the pass sees, and it still counts,
+    /// because the walk resumes with the bare ground as its baseline.
     #[tokio::test]
-    async fn a_re_derivation_keeps_what_was_counted_at_the_first_reading_after_a_gap() {
+    async fn a_later_pass_keeps_what_was_counted_at_the_first_reading_after_a_gap() {
         // Bare ground, then nothing for two days, then 94 mm.
         let mut values = vec![Some(0.0), Some(0.0)];
         values.extend([None; 576]);
@@ -1219,7 +1243,12 @@ mod driven {
         body.tick(&cx()).await.expect("a successful occurrence");
         assert_eq!(cache.only_patch().season, Some(3.7));
 
-        // Thirty-three hours on, the re-derived day and its context begin after the gap.
+        // Thirty-three hours on, the checkpoint and the read before it are inside the gap.
+        assert_eq!(
+            cache.checkpoint().and_then(|c| c.previous_mm),
+            Some(0.0),
+            "the walk was left on bare ground"
+        );
         clock.advance(chrono::Duration::hours(33));
         body.tick(&cx()).await.expect("a successful occurrence");
         assert_eq!(cache.derivations(), 2);
@@ -1309,9 +1338,9 @@ mod driven {
         assert!(asked[0].starts_with("1m "), "{}", asked[0]);
         assert!(asked[1].starts_with("1h "), "{}", asked[1]);
         assert!(asked[2].starts_with("5m "), "{}", asked[2]);
-        // The dip filter's memory before the season's first instant, as context.
+        // Twice the dip filter's memory before the season's first instant, as context.
         let season = units::season_start(now(), denver()).expect("a real boundary");
-        let context = season - chrono::Duration::hours(dips::MEMORY_HOURS);
+        let context = season - chrono::Duration::hours(2 * dips::MEMORY_HOURS);
         assert!(
             asked[1].contains(&format!("since={context} ")),
             "{}",
@@ -1330,8 +1359,8 @@ mod driven {
         }
     }
 
-    /// A gauge with nothing to derive is not recorded as derived, so without a memory of
-    /// the attempt every 30-second tick would repeat the season-long read.
+    /// A gauge with nothing to derive gets no checkpoint, so without a memory of the
+    /// attempt every 30-second tick would repeat the season-long read.
     #[tokio::test]
     async fn a_gauge_with_nothing_to_derive_is_retried_once_per_bucket() {
         let store = Arc::new(Series::default());
@@ -1362,10 +1391,10 @@ mod driven {
         assert_eq!(depth_reads(), once * 2, "the next bucket is the retry");
     }
 
-    /// Once derived, a tick reads the trailing day and the filter's memory before it, at
+    /// Once derived, a tick reads from twice the filter's memory before the checkpoint, at
     /// the 5-minute level alone.
     #[tokio::test]
-    async fn a_derived_gauge_re_reads_only_the_trailing_day() {
+    async fn a_derived_gauge_reads_from_sixteen_hours_before_its_checkpoint() {
         let cache = Arc::new(Cache::default());
         let through = now() - chrono::Duration::minutes(5);
         cache.counted(through, &[]);
@@ -1380,12 +1409,360 @@ mod driven {
         body.tick(&cx()).await.expect("a successful occurrence");
         let asked = store.asked();
         assert_eq!(asked.len(), 2, "{asked:#?}");
-        let since = through - chrono::Duration::hours(24 + dips::MEMORY_HOURS);
+        let since = through - chrono::Duration::hours(16);
+        assert_eq!(
+            chrono::Duration::from_std(CONTEXT).ok(),
+            Some(through - since)
+        );
         assert!(
             asked[1].starts_with(&format!("5m SnowDepth since={since} ")),
             "{}",
             asked[1]
         );
+    }
+
+    // -----------------------------------------------------------------------------------
+    // The walk across passes: the real body, ticked every five minutes over a seeded series.
+
+    /// Tick `body` every five minutes until the clock reads `until`, handing `each` the
+    /// instant of every tick after it has run.
+    async fn ticked(
+        body: &mut Depth,
+        clock: &TestClock,
+        until: DateTime<Utc>,
+        mut each: impl FnMut(DateTime<Utc>),
+    ) {
+        loop {
+            let at = clock.now();
+            body.tick(&cx()).await.expect("a successful occurrence");
+            each(at);
+            if at >= until {
+                return;
+            }
+            clock.advance(chrono::Duration::minutes(5));
+        }
+    }
+
+    /// A gauge over `knots`, ticked from the series' first bucket to five minutes after
+    /// its last. Returns the cache and the counted total after every tick, by hour.
+    async fn lived(five: Vec<MeanBucket>) -> (Arc<Cache>, Vec<(f64, f64)>) {
+        let first = five[0].bucket;
+        let last = five[five.len() - 1].bucket;
+        let cache = Arc::new(Cache::default());
+        let clock = TestClock::new(first);
+        let mut body = depth_for(
+            gauge("snowgauge"),
+            Series::default().with(BucketLevel::FiveMinute, five),
+            &cache,
+            &clock,
+        );
+        let mut totals = Vec::new();
+        ticked(
+            &mut body,
+            &clock,
+            last + chrono::Duration::minutes(5),
+            |at| totals.push(((at - first).num_minutes() as f64 / 60.0, cache.counted_mm())),
+        )
+        .await;
+        (cache, totals)
+    }
+
+    /// The counted total at the first tick at or after `hour`.
+    fn total_at(totals: &[(f64, f64)], hour: f64) -> f64 {
+        totals
+            .iter()
+            .find(|&&(h, _)| h >= hour)
+            .map(|&(_, mm)| mm)
+            .expect("a tick that late")
+    }
+
+    /// **The first bug the review reproduced.** A storm slower than 15 mm in eight hours
+    /// was counted live and deleted a day later, by the last pass able to rewrite it: that
+    /// pass started eight hours before with no memory of where the rise began.
+    #[tokio::test]
+    async fn a_slow_storm_stays_counted() {
+        // Flat for 12 h, 1.5 mm an hour for 24 h, flat for 72 h.
+        let knots = [(0.0, 100.0), (12.0, 100.0), (36.0, 136.0), (108.0, 136.0)];
+        let (cache, totals) = lived(ramp(now(), &knots)).await;
+        let risen = total_at(&totals, 36.25);
+        assert!(
+            (risen - 36.0).abs() < 1.0,
+            "at the end of the rise: {risen}"
+        );
+        let settled = cache.counted_mm();
+        assert!(
+            (settled - 36.0).abs() < 1.0,
+            "at the end of the run: {settled}"
+        );
+        let after: Vec<f64> = totals
+            .iter()
+            .filter(|&&(h, _)| h >= 36.25)
+            .map(|&(_, mm)| mm)
+            .collect();
+        for pair in after.windows(2) {
+            assert!(
+                pair[1] > pair[0] - 1.0,
+                "it fell from {} to {}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    /// A storm that pauses for longer than a pass can see back is still one walk: the
+    /// second burst is counted from the high the first left, not from a new baseline.
+    #[tokio::test]
+    async fn a_storm_that_pauses_is_counted_once_and_whole() {
+        // Flat for 6 h, +30 mm in 3 h, a 12-hour pause, +12 mm in 3 h, flat for 48 h.
+        let knots = [
+            (0.0, 100.0),
+            (6.0, 100.0),
+            (9.0, 130.0),
+            (21.0, 130.0),
+            (24.0, 142.0),
+            (72.0, 142.0),
+        ];
+        let (cache, totals) = lived(ramp(now(), &knots)).await;
+        let settled = cache.counted_mm();
+        assert!((settled - 42.0).abs() < 0.01, "{settled}");
+        let peak = totals.iter().map(|&(_, mm)| mm).fold(0.0, f64::max);
+        assert!(peak <= 43.0, "it read {peak} mm on the way");
+        assert!(
+            (total_at(&totals, 24.25) - 42.0).abs() < 0.01,
+            "as soon as it had fallen"
+        );
+    }
+
+    /// **The second bug the review reproduced.** A dropout as the first reading after a
+    /// long gap read as bare ground, and the reading after it as the whole pack falling.
+    ///
+    /// Ten hours is the gap it was reproduced with. Thirty is the one that needs the walk's
+    /// own memory of the pack: by then the checkpoint is inside the gap and nothing a pass
+    /// reads says there was ever snow.
+    #[tokio::test]
+    async fn a_dropout_after_a_gap_counts_nothing() {
+        for gap_hours in [10, 30] {
+            // 300 mm for 12 h, no readings, one bucket at 1 mm, 300 mm for 48 h.
+            let mut values = vec![Some(300.0); 144];
+            values.extend(vec![None; gap_hours * 12]);
+            values.push(Some(1.0));
+            values.extend([Some(300.0); 576]);
+            let five = buckets(now(), chrono::Duration::minutes(5), &values);
+            let (cache, totals) = lived(five).await;
+            for &(hour, mm) in &totals {
+                assert!(
+                    mm.abs() < 1e-9,
+                    "{mm} mm counted at hour {hour}, after {gap_hours} h offline"
+                );
+            }
+            assert!(cache.derivations() > 800, "and it was derived throughout");
+            assert_eq!(cache.checkpoint().and_then(|c| c.previous_mm), Some(300.0));
+        }
+    }
+
+    /// The other side of the same rule: snow that fell on bare ground while the gauge was
+    /// offline is counted from zero, and is still counted when the bare ground is days
+    /// behind the checkpoint.
+    #[tokio::test]
+    async fn snow_on_bare_ground_after_a_gap_stays_counted() {
+        // Bare for 2 h, 10 h with no readings, 94 mm rising to 219 over 5 h, then flat.
+        let mut values = vec![Some(-2.0); 24];
+        values.extend([None; 120]);
+        values.extend((0..60).map(|i| Some(94.0 + 125.0 * f64::from(i) / 60.0)));
+        values.extend([Some(219.0); 900]);
+        let five = buckets(now(), chrono::Duration::minutes(5), &values);
+        let (cache, totals) = lived(five).await;
+        let fallen = total_at(&totals, 17.25);
+        assert!(
+            (fallen - 219.0).abs() < 0.01,
+            "when it had fallen: {fallen}"
+        );
+        assert!(
+            (total_at(&totals, 89.25) - 219.0).abs() < 0.01,
+            "72 hours later"
+        );
+        let settled = cache.counted_mm();
+        assert!(
+            (settled - 219.0).abs() < 0.01,
+            "at the end of the run: {settled}"
+        );
+        let peak = totals.iter().map(|&(_, mm)| mm).fold(0.0, f64::max);
+        assert!(peak < 219.01, "and never more: {peak}");
+    }
+
+    /// The owner's gauge, 2026-12-05 to 12-11, as `(instant, depth mm, temperature °F)`.
+    fn suncrest() -> Vec<(DateTime<Utc>, Option<f64>, Option<f64>)> {
+        include_str!("testdata/suncrest-2026-12.csv")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(|l| {
+                let mut f = l.split(',');
+                let at = f.next().and_then(|s| s.parse::<i64>().ok()).expect("epoch");
+                let depth = f.next().and_then(|s| s.parse::<f64>().ok());
+                let temp = f.next().and_then(|s| s.parse::<f64>().ok());
+                (DateTime::from_timestamp(at, 0).expect("valid"), depth, temp)
+            })
+            .collect()
+    }
+
+    /// The fixture as a store, and the gauge that reads it.
+    fn suncrest_store(with_temps: bool) -> (Series, Gauge) {
+        let rows = suncrest();
+        let depth = rows
+            .iter()
+            .map(|&(bucket, mean, _)| MeanBucket { bucket, mean })
+            .collect();
+        let temps = rows
+            .iter()
+            .map(|&(bucket, _, mean)| MeanBucket { bucket, mean })
+            .collect();
+        let series = Series::default()
+            .with(BucketLevel::FiveMinute, depth)
+            .with_reading("wx", MetricKey::OutTemp, temps);
+        let gauge = Gauge {
+            reference_temp: with_temps.then(|| ReferenceTemp {
+                station: StationKey::new("wx"),
+                metric: MetricKey::OutTemp,
+            }),
+            ..gauge("snowgauge")
+        };
+        (series, gauge)
+    }
+
+    /// **The walk has no seams.** A gauge derived every five minutes for six days and one
+    /// derived once, cold, at the end of them hold the same increments: where the passes
+    /// happened to fall leaves no mark on what was counted.
+    #[tokio::test]
+    async fn the_real_history_counts_the_same_however_the_passes_fall() {
+        let rows = suncrest();
+        let first = rows[0].0;
+        let last = rows[rows.len() - 1].0;
+        // 2026-12-06 06:00 UTC: the storm is over.
+        let storm_over = DateTime::from_timestamp(1_796_536_800, 0).expect("valid");
+        let day = chrono::Duration::hours(24);
+        for with_temps in [true, false] {
+            // Lived: a tick every five minutes, from the first reading to the last.
+            let lived = Arc::new(Cache::default());
+            let (series, gauge) = suncrest_store(with_temps);
+            let clock = TestClock::new(first);
+            let mut body = depth_for(gauge, series, &lived, &clock);
+            let mut written = 0;
+            let mut quiet_ticks = 0;
+            ticked(&mut body, &clock, last, |at| {
+                let patches = lived.patches();
+                let newest = lived.rows().last().map(|&(at, _)| at);
+                if newest.is_some_and(|newest| at - newest > day) {
+                    assert_eq!(patches.len(), written + 1, "a patch every tick, at {at}");
+                    let patch = patches[patches.len() - 1];
+                    assert_eq!(patch.last24, Some(0.0), "at {at} (temps: {with_temps})");
+                    assert_eq!(patch.storm, Some(0.0), "at {at} (temps: {with_temps})");
+                    quiet_ticks += 1;
+                }
+                written = patches.len();
+            })
+            .await;
+            assert!(
+                quiet_ticks > 1_000,
+                "most of the week is quiet: {quiet_ticks}"
+            );
+
+            // Cold: one tick at the last reading, with nothing stored.
+            let cold = Arc::new(Cache::default());
+            let (series, gauge) = suncrest_store(with_temps);
+            let mut body = depth_for(gauge, series, &cold, &TestClock::new(last));
+            body.tick(&cx()).await.expect("a successful occurrence");
+
+            let (lived_rows, cold_rows) = (lived.rows(), cold.rows());
+            assert_eq!(
+                lived_rows.iter().map(|&(at, _)| at).collect::<Vec<_>>(),
+                cold_rows.iter().map(|&(at, _)| at).collect::<Vec<_>>(),
+                "the same instants (temps: {with_temps})"
+            );
+            for (&(at, a), &(_, b)) in lived_rows.iter().zip(&cold_rows) {
+                assert!((a - b).abs() < 0.01, "{a} mm lived, {b} mm cold, at {at}");
+            }
+            assert_eq!(
+                lived.checkpoint(),
+                cold.checkpoint(),
+                "and the same checkpoint"
+            );
+            assert_eq!(
+                lived.estimates(),
+                cold.estimates(),
+                "and the same chart line"
+            );
+
+            let total = lived.counted_mm();
+            assert!(
+                (290.0..=315.0).contains(&total),
+                "storm total {total} mm (temps: {with_temps})"
+            );
+            assert!(
+                lived_rows.iter().all(|&(at, _)| at <= storm_over),
+                "counted after the storm (temps: {with_temps})"
+            );
+        }
+    }
+
+    /// A checkpoint ahead of the clock (a clock that was wrong when it was stored) does not
+    /// stop the derivation being attempted, is never moved back, and is resumed from once
+    /// the clock has passed it.
+    #[tokio::test]
+    async fn a_checkpoint_in_the_future_does_not_stop_the_derivation() {
+        let ahead = now() + chrono::Duration::hours(30);
+        let cache = Arc::new(Cache::default());
+        cache.checkpointed(WalkCheckpoint {
+            at: ahead,
+            baseline_mm: Some(100.0),
+            previous_mm: Some(100.0),
+            counting: false,
+        });
+        // 100 mm for four days, with a 50 mm step two hours after the checkpoint.
+        let mut values = vec![Some(100.0); 12 * 44];
+        values.extend([Some(150.0); 12 * 52]);
+        let five = buckets(
+            now() - chrono::Duration::hours(12),
+            chrono::Duration::minutes(5),
+            &values,
+        );
+        let clock = TestClock::new(now());
+        let mut body = depth_for(
+            gauge("snowgauge"),
+            Series::default().with(BucketLevel::FiveMinute, five),
+            &cache,
+            &clock,
+        );
+        let mut ticks = 0;
+        ticked(
+            &mut body,
+            &clock,
+            now() + chrono::Duration::hours(29),
+            |_| {
+                ticks += 1;
+                let stored = cache.checkpoint().expect("still there");
+                assert_eq!(stored.at, ahead, "not moved back");
+                assert_eq!(stored.previous_mm, Some(100.0));
+            },
+        )
+        .await;
+        assert_eq!(cache.derivations(), ticks, "attempted on every bucket");
+        assert_eq!(cache.patches().len(), ticks, "and the totals were written");
+        assert_eq!(cache.patches()[ticks - 1].last24, Some(0.0));
+
+        // Once the clock is past it, the walk goes on from where the checkpoint left it.
+        clock.advance(chrono::Duration::hours(4));
+        body.tick(&cx()).await.expect("a successful occurrence");
+        assert!(
+            (cache.counted_mm() - 50.0).abs() < 0.01,
+            "{}",
+            cache.counted_mm()
+        );
+        clock.advance(chrono::Duration::hours(30));
+        body.tick(&cx()).await.expect("a successful occurrence");
+        let stored = cache.checkpoint().expect("still there");
+        assert!(stored.at > ahead, "and the checkpoint moves on");
+        assert_eq!(stored.previous_mm, Some(150.0));
+        assert!((cache.counted_mm() - 50.0).abs() < 0.01);
     }
 
     /// Four windows per gauge, each written — including an empty one, which is what removes the
@@ -1466,7 +1843,7 @@ mod driven {
         }
     }
 
-    /// The totals a gauge with these increments, derived through [`now`], is served.
+    /// The totals a gauge with these increments, its checkpoint at [`now`], is served.
     async fn snowfall_of(gauge: Gauge, rows: &[(DateTime<Utc>, f32)]) -> SnowPatch {
         let cache = Arc::new(Cache::default());
         cache.counted(now(), rows);
@@ -1650,7 +2027,7 @@ mod driven {
     /// Without the bands, a node commissioned in February reads `observations_5m` from
     /// 1 October, finds nothing before the retention horizon, counts nothing there, and
     /// `snowseason` reports the newest fortnight -- 3" instead of 60" -- until the next
-    /// October, because the incremental path never looks back past a day again.
+    /// October, because the incremental path never looks back past its checkpoint again.
     #[tokio::test]
     async fn a_season_older_than_the_five_minute_retention_is_still_counted() {
         let season = units::season_start(now(), denver()).expect("a real boundary");

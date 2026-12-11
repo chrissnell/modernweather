@@ -56,7 +56,8 @@ pub enum Capability {
     /// deliberately lacks, as its own capability because its consumer (`api:legacy`) and
     /// `AlertStore`'s (the `aeris:alerts:*` components) are different components.
     AlertReader,
-    /// Snow depth / event / smoothing cache rows.
+    /// The snow totals row, the counted snowfall behind it, the dip-erased depth and the
+    /// classified events.
     SnowCache,
     /// The all-time extremes `/almanac` serves. **Write-only**, like
     /// [`Capability::AlertStore`]: the read half is `ReadingStore::almanac`, which the

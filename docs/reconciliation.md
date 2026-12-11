@@ -4352,11 +4352,12 @@ which missed a second storm on a part-melted pack.
 
 *What was chosen.* `snow:depth` erases every drop that recovers within eight hours
 (`snow::dips`), walks what is left (`snow::threshold`) and stores each counted rise in
-`snow_increments`, re-deriving the trailing day once per 5-minute bucket. All five totals are sums
-over that list (`snow::totals`) and `snow:depth` writes them all. `snow:season:<station>` is
-removed, `snow:smoothing` writes no total, and `SnowCache::estimate_window` is gone. The dip
-filter reads eight hours before the range it derives, which is what the six context buckets were
-for.
+`snow_increments`, once per 5-minute bucket. It is one continuous walk: each pass resumes from a
+stored checkpoint a day back (an instant and the walk's state there) and replaces only the rows
+after it. All five totals are sums over that list (`snow::totals`) and `snow:depth` writes them
+all. `snow:season:<station>` is removed, `snow:smoothing` writes no total, and
+`SnowCache::estimate_window` is gone. The dip filter reads sixteen hours before the checkpoint,
+which is what the six context buckets were for.
 
 *What that leaves.* `snowstorm` is the most recent run of increments with no 12-hour gap, shown
 for 24 hours after its last, where it was a walk over the last 24 hourly buckets. A gauge that

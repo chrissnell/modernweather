@@ -42,7 +42,7 @@ use chrono::{DateTime, Utc};
 use mw_component::{
     Alert, AlertReader, AlertStore, AlmanacCache, AlmanacRecord, BoxFuture, DepthEstimate,
     Forecast, ForecastQuery, ForecastStore, SnowCache, SnowEvent, SnowIncrement, SnowPatch,
-    SnowTotals, StoreError,
+    SnowTotals, StoreError, WalkCheckpoint,
 };
 use mw_types::StationKey;
 use sqlx::{PgPool, Row};
@@ -545,17 +545,28 @@ impl SnowCache for FrozenReads {
         })
     }
 
-    fn increments_through<'a>(
+    fn walk_checkpoint<'a>(
         &'a self,
         station: &'a StationKey,
-    ) -> BoxFuture<'a, Result<Option<DateTime<Utc>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<WalkCheckpoint>, StoreError>> {
         Box::pin(async move {
-            sqlx::query_scalar(
-                "SELECT derived_through FROM snow_increment_progress WHERE station_id = $1",
+            let row = sqlx::query(
+                "SELECT checkpoint_at, baseline_mm, previous_mm, counting \
+                 FROM snow_increment_progress WHERE station_id = $1",
             )
             .bind(station.as_str())
             .fetch_optional(&self.pool)
             .await
+            .map_err(classify)?;
+            row.map(|row| {
+                Ok(WalkCheckpoint {
+                    at: row.try_get("checkpoint_at")?,
+                    baseline_mm: row.try_get("baseline_mm")?,
+                    previous_mm: row.try_get("previous_mm")?,
+                    counting: row.try_get("counting")?,
+                })
+            })
+            .transpose()
             .map_err(classify)
         })
     }
@@ -563,15 +574,15 @@ impl SnowCache for FrozenReads {
     fn replace_increments<'a>(
         &'a self,
         station: &'a StationKey,
-        from: DateTime<Utc>,
-        through: DateTime<Utc>,
+        after: DateTime<Utc>,
         rows: &'a [SnowIncrement],
+        checkpoint: WalkCheckpoint,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async move {
             let mut tx = self.pool.begin().await.map_err(classify)?;
-            sqlx::query("DELETE FROM snow_increments WHERE station_id = $1 AND at >= $2")
+            sqlx::query("DELETE FROM snow_increments WHERE station_id = $1 AND at > $2")
                 .bind(station.as_str())
-                .bind(from)
+                .bind(after)
                 .execute(&mut *tx)
                 .await
                 .map_err(classify)?;
@@ -591,12 +602,20 @@ impl SnowCache for FrozenReads {
                 .map_err(classify)?;
             }
             sqlx::query(
-                "INSERT INTO snow_increment_progress (station_id, derived_through) \
-                 VALUES ($1, $2) \
-                 ON CONFLICT (station_id) DO UPDATE SET derived_through = EXCLUDED.derived_through",
+                "INSERT INTO snow_increment_progress \
+                     (station_id, checkpoint_at, baseline_mm, previous_mm, counting) \
+                 VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (station_id) DO UPDATE SET \
+                     checkpoint_at = EXCLUDED.checkpoint_at, \
+                     baseline_mm = EXCLUDED.baseline_mm, \
+                     previous_mm = EXCLUDED.previous_mm, \
+                     counting = EXCLUDED.counting",
             )
             .bind(station.as_str())
-            .bind(through)
+            .bind(checkpoint.at)
+            .bind(checkpoint.baseline_mm)
+            .bind(checkpoint.previous_mm)
+            .bind(checkpoint.counting)
             .execute(&mut *tx)
             .await
             .map_err(classify)?;

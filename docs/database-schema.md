@@ -413,10 +413,11 @@ putting it in a column comment is how it stops being a surprise.
 
 #### `snow_increments` and `snow_increment_progress` — what the totals are summed from
 
-The counted snowfall `snow:depth` derives, and how far it has derived. Every snowfall total
-`/snow` serves is a sum over `snow_increments`. Rows newer than a day are re-derived as
-hindsight arrives (a dip is only known to be a dip once the depth has come back); older rows
-are final.
+The counted snowfall `snow:depth` derives, and where its walk has got to. Every snowfall total
+`/snow` serves is a sum over `snow_increments`. The rows are the output of one continuous walk
+over the gauge's depth, resumed on each pass from the checkpoint in `snow_increment_progress`.
+Rows after the checkpoint are re-derived as hindsight arrives (a dip is only known to be a dip
+once the depth has come back); rows at or before it are final.
 
 ```sql
 CREATE TABLE snow_increments (
@@ -429,10 +430,17 @@ CREATE TABLE snow_increments (
 );
 
 CREATE TABLE snow_increment_progress (
-    station_id      text        PRIMARY KEY REFERENCES stations (station_id) ON DELETE CASCADE,
-    -- Increments are final before this instant less a day. Absent for a gauge that has
-    -- never been derived, which is what triggers the whole-season pass.
-    derived_through timestamptz NOT NULL
+    station_id    text             PRIMARY KEY REFERENCES stations (station_id) ON DELETE CASCADE,
+    -- Increments at or before this instant are final. It trails the present by a day,
+    -- which is more than the sixteen hours of hindsight a dip needs. No row for a gauge
+    -- that has never been derived, which is what starts the walk at the season's start.
+    checkpoint_at timestamptz      NOT NULL,
+    -- The walk's state after the last depth at or before `checkpoint_at`, so the next pass
+    -- resumes the same walk: the level the next rise is measured from, the last depth
+    -- seen (both NULL before any depth), and whether a rise was being counted.
+    baseline_mm   double precision,
+    previous_mm   double precision,
+    counting      boolean          NOT NULL DEFAULT false
 );
 ```
 

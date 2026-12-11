@@ -120,9 +120,9 @@ const DECLARED: &[&str] = &[
     // A just-added snow gauge's totals before its first reading: skipped, not a foreign-key
     // failure that faults `snow:depth`.
     "snow_totals_for_a_station_with_no_reading_yet_are_skipped",
-    // `snow_increments` and its watermark: the delete's `>=`, the foreign key, and the
-    // `None` a gauge never derived answers.
-    "snow_increments_are_replaced_from_an_instant_and_the_watermark_moves",
+    // `snow_increments` and the walk's checkpoint: the delete's `>`, the foreign key, the
+    // `None` a gauge never derived answers, and a state with no depth yet as NULLs.
+    "snow_increments_are_replaced_after_an_instant_and_the_checkpoint_is_stored",
     // `/span`'s read of the estimates: `time_bucket`'s grid, the width binding and the
     // exclusive upper bound.
     "snow_estimates_are_read_back_as_a_mean_per_bucket",

@@ -208,18 +208,18 @@ impl SnowCache for Estimates {
             .collect();
         Box::pin(async move { Ok(rows) })
     }
-    fn increments_through<'a>(
+    fn walk_checkpoint<'a>(
         &'a self,
         _station: &'a StationKey,
-    ) -> BoxFuture<'a, Result<Option<chrono::DateTime<chrono::Utc>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<mw_component::WalkCheckpoint>, StoreError>> {
         Recording::gone()
     }
     fn replace_increments<'a>(
         &'a self,
         _station: &'a StationKey,
-        _from: chrono::DateTime<chrono::Utc>,
-        _through: chrono::DateTime<chrono::Utc>,
+        _after: chrono::DateTime<chrono::Utc>,
         _rows: &'a [mw_component::SnowIncrement],
+        _checkpoint: mw_component::WalkCheckpoint,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Recording::gone()
     }

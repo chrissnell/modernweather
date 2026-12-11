@@ -1116,21 +1116,25 @@ pub trait SnowCache: Send + Sync + 'static {
         width: std::time::Duration,
     ) -> BoxFuture<'a, Result<Vec<DepthEstimate>, StoreError>>;
 
-    /// How far `snow:depth` has derived this gauge's increments. `None` for a gauge it
-    /// has never derived.
-    fn increments_through<'a>(
+    /// Where `snow:depth`'s walk over this gauge's depth has got to, and the state it was
+    /// in there. `None` for a gauge it has never derived.
+    fn walk_checkpoint<'a>(
         &'a self,
         station: &'a mw_types::StationKey,
-    ) -> BoxFuture<'a, Result<Option<chrono::DateTime<chrono::Utc>>, StoreError>>;
+    ) -> BoxFuture<'a, Result<Option<WalkCheckpoint>, StoreError>>;
 
-    /// Replace every increment at or after `from` with `rows`, and record `through`, in
+    /// Replace every increment **after** `after` with `rows`, and store `checkpoint`, in
     /// one transaction.
+    ///
+    /// One transaction because the two are one fact: the rows after the checkpoint are what
+    /// the walk counts when it resumes from the checkpoint's state, so a checkpoint stored
+    /// without its rows would resume a walk whose earlier output was never written.
     fn replace_increments<'a>(
         &'a self,
         station: &'a mw_types::StationKey,
-        from: chrono::DateTime<chrono::Utc>,
-        through: chrono::DateTime<chrono::Utc>,
+        after: chrono::DateTime<chrono::Utc>,
         rows: &'a [SnowIncrement],
+        checkpoint: WalkCheckpoint,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
 
     /// Every increment at or after `from`, oldest first.
@@ -1315,6 +1319,25 @@ pub struct SnowIncrement {
     pub at: chrono::DateTime<chrono::Utc>,
     /// Millimetres.
     pub amount_mm: f32,
+}
+
+/// Where the walk that counts a gauge's snowfall has got to: a `snow_increment_progress`
+/// row.
+///
+/// Every increment at or before `at` is final. The other three fields are the walk's own
+/// state after the last depth at or before `at`, which is what lets the next pass resume
+/// the same walk rather than start a new one. Plain data here; `mw-pipeline`'s
+/// `snow::threshold::Walk` is what gives the fields their meaning.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WalkCheckpoint {
+    /// The instant the walk is final through.
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// The level the next rise is measured from, millimetres. `None` before any depth.
+    pub baseline_mm: Option<f64>,
+    /// The last depth the walk saw, millimetres. `None` before any depth.
+    pub previous_mm: Option<f64>,
+    /// Whether a rise was being counted.
+    pub counting: bool,
 }
 
 /// One classified segment of the depth series — a `snow_events` row.
