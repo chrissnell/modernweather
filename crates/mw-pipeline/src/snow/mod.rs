@@ -65,8 +65,8 @@ pub mod threshold;
 pub mod totals;
 pub mod units;
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -528,6 +528,7 @@ fn depth_spec(gauges: Arc<[Gauge]>) -> Result<ComponentSpec, SnowPlanError> {
                     cache,
                     store,
                     clock: Arc::new(SystemClock),
+                    attempted: Mutex::default(),
                 })
             }
         }),
@@ -622,6 +623,10 @@ struct Depth {
     cache: Arc<dyn SnowCache>,
     store: Arc<dyn ReadingStore>,
     clock: Arc<dyn Clock>,
+    /// When each gauge's derivation last found nothing to derive. In memory only: the
+    /// stored progress cannot say it, because a gauge with no readings must stay "never
+    /// derived" so that its first reading starts a season-long pass.
+    attempted: Mutex<HashMap<StationKey, DateTime<Utc>>>,
 }
 
 impl std::fmt::Debug for Depth {
@@ -700,6 +705,14 @@ impl Depth {
         if through.is_some_and(|t| now - t < every) {
             return Ok(());
         }
+        // The same pacing for a gauge with nothing to derive, which `through` never
+        // records: without it every 30-second tick repeats the season-long read.
+        if self.last_attempt(&gauge.key).is_some_and(|t| {
+            let since = now - t;
+            since >= chrono::Duration::zero() && since < every
+        }) {
+            return Ok(());
+        }
         let rederive = chrono::Duration::from_std(REDERIVE).unwrap_or(chrono::Duration::hours(24));
         let start = match through {
             Some(t) => t.min(now) - rederive,
@@ -741,6 +754,9 @@ impl Depth {
         let Some(first) = points.first() else {
             // Nothing the gauge reported in the window. Not recorded as derived, so a
             // gauge that has never reported is still "never derived" when it starts.
+            if let Ok(mut attempted) = self.attempted.lock() {
+                attempted.insert(gauge.key.clone(), now);
+            }
             return Ok(());
         };
         // The walk's first sample is its baseline and can never be counted. When the
@@ -767,6 +783,11 @@ impl Depth {
         self.cache
             .replace_increments(&gauge.key, from, now, &rows)
             .await
+    }
+
+    /// When this gauge's derivation last found nothing to derive, if it has.
+    fn last_attempt(&self, station: &StationKey) -> Option<DateTime<Utc>> {
+        self.attempted.lock().ok()?.get(station).copied()
     }
 
     /// The five snowfall totals, from the counted increments.

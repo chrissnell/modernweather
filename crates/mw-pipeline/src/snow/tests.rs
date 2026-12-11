@@ -617,6 +617,7 @@ fn depth_body(series: Series, cache: Arc<Cache>) -> Depth {
         cache: cache as Arc<dyn SnowCache>,
         store: Arc::new(series) as Arc<dyn ReadingStore>,
         clock: Arc::new(TestClock::new(now())),
+        attempted: Mutex::default(),
     }
 }
 
@@ -882,6 +883,7 @@ mod driven {
             cache: Arc::clone(cache) as Arc<dyn SnowCache>,
             store: Arc::new(series) as Arc<dyn ReadingStore>,
             clock: Arc::new(clock.clone()),
+            attempted: Mutex::default(),
         }
     }
 
@@ -1271,6 +1273,7 @@ mod driven {
             cache: Arc::new(Cache::default()) as Arc<dyn SnowCache>,
             store: Arc::clone(&store) as Arc<dyn ReadingStore>,
             clock: Arc::new(TestClock::new(now())),
+            attempted: Mutex::default(),
         };
         body.tick(&cx()).await.expect("a successful occurrence");
         let asked = store.asked();
@@ -1299,6 +1302,38 @@ mod driven {
         }
     }
 
+    /// A gauge with nothing to derive is not recorded as derived, so without a memory of
+    /// the attempt every 30-second tick would repeat the season-long read.
+    #[tokio::test]
+    async fn a_gauge_with_nothing_to_derive_is_retried_once_per_bucket() {
+        let store = Arc::new(Series::default());
+        let clock = TestClock::new(now());
+        let mut body = Depth {
+            gauges: Arc::from(vec![gauge("snowgauge")]),
+            cache: Arc::new(Cache::default()) as Arc<dyn SnowCache>,
+            store: Arc::clone(&store) as Arc<dyn ReadingStore>,
+            clock: Arc::new(clock.clone()),
+            attempted: Mutex::default(),
+        };
+        let depth_reads = || {
+            store
+                .asked()
+                .iter()
+                .filter(|q| !q.starts_with("1m "))
+                .count()
+        };
+        body.tick(&cx()).await.expect("a successful occurrence");
+        let once = depth_reads();
+        assert_eq!(once, 2, "the season, by level: {:#?}", store.asked());
+        clock.advance(chrono::Duration::seconds(30));
+        body.tick(&cx()).await.expect("a successful occurrence");
+        assert_eq!(depth_reads(), once, "not again thirty seconds later");
+
+        clock.advance(chrono::Duration::minutes(5));
+        body.tick(&cx()).await.expect("a successful occurrence");
+        assert_eq!(depth_reads(), once * 2, "the next bucket is the retry");
+    }
+
     /// Once derived, a tick reads the trailing day and the filter's memory before it, at
     /// the 5-minute level alone.
     #[tokio::test]
@@ -1312,6 +1347,7 @@ mod driven {
             cache: Arc::clone(&cache) as Arc<dyn SnowCache>,
             store: Arc::clone(&store) as Arc<dyn ReadingStore>,
             clock: Arc::new(TestClock::new(now())),
+            attempted: Mutex::default(),
         };
         body.tick(&cx()).await.expect("a successful occurrence");
         let asked = store.asked();
