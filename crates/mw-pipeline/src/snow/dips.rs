@@ -53,9 +53,15 @@ pub struct Filled {
 
 /// The closing of the depth series: every valley narrower than the memory, filled to the
 /// lower of its two shoulders. `points` is ascending by instant.
+///
+/// Points that are not ascending come back as they were, with nothing filled: both
+/// windows below slide forwards only, and there is no closing of a series with no order.
 pub fn close(points: &[Point]) -> Vec<f64> {
     let memory = Duration::hours(MEMORY_HOURS);
     let n = points.len();
+    if points.windows(2).any(|pair| pair[1].at < pair[0].at) {
+        return points.iter().map(|p| p.depth_mm).collect();
+    }
     // The highest depth in the memory ending at each sample.
     let mut trailing = Vec::with_capacity(n);
     let mut lo = 0;
@@ -305,6 +311,120 @@ mod tests {
         .concat();
         let filled = depths(&fill(&points));
         assert!(filled[0].abs() < 1e-9 && (filled[filled.len() - 1] - 5.0 * IN).abs() < 1e-6);
+    }
+
+    /// Out of order, the windows would index backwards. The depths come back untouched.
+    #[test]
+    fn points_out_of_order_are_returned_as_they_were() {
+        let mut points = series(&[
+            (0.0, 7.4, None),
+            (12.0, 7.4, None),
+            (13.0, 6.6, None),
+            (15.0, 7.4, None),
+            (30.0, 7.4, None),
+        ]);
+        points.swap(3, 200);
+        points.reverse();
+        let raw: Vec<f64> = points.iter().map(|p| p.depth_mm).collect();
+        assert_eq!(close(&points), raw);
+        let filled = fill(&points);
+        assert_eq!(depths(&filled), raw);
+        assert!(filled.iter().all(|f| !f.not_snow));
+    }
+
+    /// A series with a little of everything, from a seed: plateaus, dips that recover, slow
+    /// and sudden rises, melt, gaps in the readings and a thermometer that comes and goes.
+    fn wandering(seed: u64, hours: i64) -> Vec<Point> {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let start = DateTime::from_timestamp(1_796_000_000, 0).expect("valid");
+        let mut out = Vec::new();
+        let (mut depth, mut slope, mut temp) = (150.0_f64, 0.0_f64, 30.0_f64);
+        let (mut left, mut silent) = (0_i64, false);
+        for i in 0..hours * 12 {
+            if left == 0 {
+                left = 1 + (next() * 60.0) as i64;
+                silent = next() < 0.08;
+                slope = match (next() * 6.0) as u32 {
+                    0 => 0.0,
+                    1 => 3.0 * next(),
+                    2 => -3.0 * next(),
+                    3 => 0.2 * next(),
+                    4 => -0.2 * next(),
+                    _ => {
+                        depth += 60.0 * (next() - 0.5);
+                        0.0
+                    }
+                };
+                temp = 20.0 + 25.0 * next();
+            }
+            left -= 1;
+            depth = (depth + slope).max(20.0);
+            if !silent {
+                out.push(Point {
+                    at: start + Duration::minutes(5 * i),
+                    depth_mm: depth + next(),
+                    temp_f: (next() < 0.9).then_some(temp),
+                });
+            }
+        }
+        out
+    }
+
+    /// **What the stored checkpoint rests on.** A sample's filled depth and its not-snow
+    /// mark depend on nothing more than sixteen hours before it and sixteen after, so a
+    /// pass that reads from sixteen hours before its checkpoint gets, for every sample
+    /// after the checkpoint, what a pass over the whole history gets; and a sample more
+    /// than sixteen hours old no longer changes.
+    #[test]
+    fn a_sample_is_decided_by_sixteen_hours_either_side_of_it() {
+        let reach = Duration::hours(2 * MEMORY_HOURS);
+        let mut compared = 0;
+        let mut filled_differently = 0;
+        for seed in 1..=60 {
+            let points = wandering(seed, 96);
+            let whole = fill(&points);
+            filled_differently += points
+                .iter()
+                .zip(&whole)
+                .filter(|(p, f)| f.not_snow || (f.depth_mm - p.depth_mm).abs() > 1.0)
+                .count();
+            for cut in (20..76).step_by(7) {
+                let checkpoint = points[0].at + Duration::hours(cut) + Duration::minutes(2);
+                // Resuming: only what is within reach before the checkpoint.
+                let tail: Vec<Point> = points
+                    .iter()
+                    .copied()
+                    .filter(|p| p.at >= checkpoint - reach)
+                    .collect();
+                let resumed = fill(&tail);
+                let after = |f: &&Filled| f.at > checkpoint;
+                let expected: Vec<&Filled> = whole.iter().filter(after).collect();
+                let got: Vec<&Filled> = resumed.iter().filter(after).collect();
+                assert_eq!(got, expected, "seed {seed}, resumed from hour {cut}");
+                // Hindsight: only what is within reach after it.
+                let head: Vec<Point> = points
+                    .iter()
+                    .copied()
+                    .filter(|p| p.at <= checkpoint + reach)
+                    .collect();
+                let early = fill(&head);
+                let before = |f: &&Filled| f.at <= checkpoint;
+                let expected: Vec<&Filled> = whole.iter().filter(before).collect();
+                let got: Vec<&Filled> = early.iter().filter(before).collect();
+                assert_eq!(got, expected, "seed {seed}, final at hour {cut}");
+                compared += expected.len();
+            }
+        }
+        assert!(
+            compared > 10_000 && filled_differently > 1_000,
+            "the series exercise the filter"
+        );
     }
 
     /// The owner's gauge, 2026-12-05 to 12-11: one 11.9" storm, then six days of melt with
