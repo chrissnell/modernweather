@@ -481,9 +481,9 @@ pub struct SeriesQuery {
 /// Which series [`ReadingStore::mean_series`] should return.
 ///
 /// Carries an `until` where [`SeriesQuery`] does not, because its callers read *closed*
-/// windows: the smoothing pass re-derives a trailing overlap and must not include buckets
-/// a later pass will revise, and the snowfall rate reads a two-minute window around an
-/// instant thirty minutes ago. A caller that had to trim the tail itself would be a caller
+/// windows: the snow derivation reads each age of history from one aggregate level and
+/// must stop where the next level's band begins, and the snowfall rate reads a two-minute
+/// window around an instant thirty minutes ago. A caller that had to trim the tail itself would be a caller
 /// paging rows across the network to drop them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeanSeriesQuery {
@@ -1043,7 +1043,7 @@ pub struct Alert {
     pub data: String,
 }
 
-/// The snow depth, event and smoothing cache rows — `Capability::SnowCache`.
+/// The snow totals, increments, estimates and events — `Capability::SnowCache`.
 ///
 /// One row per station and every column `NOT NULL DEFAULT 0`, because `/snow` emits all
 /// seven numbers unconditionally and a configured-but-never-reporting gauge returns an
@@ -1065,16 +1065,11 @@ pub trait SnowCache: Send + Sync + 'static {
 
     /// Write the columns one component owns, leaving every other column alone.
     ///
-    /// **A patch and not a row, because four components write this table.**
-    /// `docs/component-model.md` §4.3 gives `snow:depth`, `snow:events`, `snow:smoothing`
-    /// and `snow:season` one row each, with different periods and independent failures —
-    /// which is W2a **D-33** ("one component, one trigger") applied to the snow cache. If
-    /// the handle took a whole [`SnowTotals`], each of the four would have to read the
-    /// other three's columns and write them back, and a tick that raced another would
-    /// silently revert it. A `None` field here is "not mine", and the implementation
-    /// coalesces it against the stored value.
+    /// **A patch and not a row**: a `None` field is "leave it", and the implementation
+    /// coalesces it against the stored value. That is what lets a tick that found no
+    /// reading leave the stored depth alone while it writes the totals.
     ///
-    /// Which component owns which column is [`SnowPatch`]'s documentation.
+    /// Which component writes the row is [`SnowPatch`]'s documentation.
     ///
     /// `source_through` is the newest bucket the computation consumed, or `None` to leave
     /// it. It is **not** a recency filter and must never become one: `/snow` has none and
@@ -1086,49 +1081,20 @@ pub trait SnowCache: Send + Sync + 'static {
         patch: SnowPatch,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
 
-    /// The newest smoothed depth estimate for one station, if there is one.
-    ///
-    /// `None` is a station the smoother has never run for, which is what makes the next
-    /// pass a **backfill from the season start** rather than an incremental update. The
-    /// distinction is the whole of why this is its own method and not an
-    /// [`SnowCache::estimate_window`] with a one-bucket range: the answer "there is nothing
-    /// at all" selects a different algorithm, and a `max()` that returned the epoch would
-    /// hide it.
-    fn newest_estimate<'a>(
-        &'a self,
-        station: &'a mw_types::StationKey,
-    ) -> BoxFuture<'a, Result<Option<DepthEstimate>, StoreError>>;
-
-    /// The newest estimate strictly **before** `at`.
-    ///
-    /// The rate limiter's carried state. An incremental pass re-derives a trailing overlap,
-    /// so it needs the last estimate *outside* that overlap to limit the first one inside
-    /// it against — without which every pass would restart the limiter at its own first
-    /// smoothed value and a step the limiter had flattened would reappear at the seam.
-    fn estimate_before<'a>(
-        &'a self,
-        station: &'a mw_types::StationKey,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> BoxFuture<'a, Result<Option<DepthEstimate>, StoreError>>;
-
     /// Replace the estimates in `[from, until)` with `rows`, in one transaction.
     ///
     /// Delete-then-insert rather than upsert, and the reason is that a pass can produce
-    /// **fewer** rows than it replaces: the source query drops a bucket whose distance is
-    /// within 2 mm of the base, so a gauge that goes bare mid-window leaves estimates
-    /// behind that an upsert would never remove. One transaction, because the window is
-    /// empty between the two statements and a reader in that gap would compute
-    /// `max - min` over nothing.
+    /// **fewer** rows than it replaces: a bucket read as a dropout is not in the series, so
+    /// an upsert would leave its old estimate behind. One transaction, because the window
+    /// is empty between the two statements and a chart read in that gap would lose the
+    /// newest day of its line.
     ///
-    /// `until` is **exclusive** and `None` is "everything from `from` onward". It is not
-    /// decoration: the smoother backfills in phases, each reading a different aggregate
-    /// level over its own slice of history, and a coarse phase whose delete was unbounded
-    /// would erase the finer estimates of every phase after it. `mw_pipeline::snow`'s
-    /// `BACKFILL` has why the phases exist.
+    /// `until` is **exclusive** and `None` is "everything from `from` onward", which is
+    /// what `snow:depth` passes: it re-derives a trailing window that ends at the present.
     ///
     /// `rows` must be sorted by bucket and must all lie inside the window; the
-    /// implementation does not sort them, because the smoother's output is already in order
-    /// and a re-sort here would hide a caller that had lost it.
+    /// implementation does not sort them, because the derivation's output is already in
+    /// order and a re-sort here would hide a caller that had lost it.
     fn replace_estimates<'a>(
         &'a self,
         station: &'a mw_types::StationKey,
@@ -1137,25 +1103,46 @@ pub trait SnowCache: Send + Sync + 'static {
         rows: &'a [DepthEstimate],
     ) -> BoxFuture<'a, Result<(), StoreError>>;
 
-    /// The first, smallest and largest estimate at or after `from`, in one statement.
+    /// The mean estimate per bucket of `width` over `[from, until)`, oldest first, keyed
+    /// by the bucket's start. Buckets with no estimate are absent.
     ///
-    /// Four numbers because three different totals are three different combinations of
-    /// them, and asking for them separately would be three round trips against a window
-    /// that is advancing underneath:
-    ///
-    /// | Total | Expression |
-    /// |---|---|
-    /// | `snowlast24`, `snowlast72` | `max - min` over the window |
-    /// | `snowseason` | `max - first` since the season's start |
-    ///
-    /// `None` is a window with no estimates in it, which the caller renders as zero
-    /// *without writing* — see [`SnowPatch`]. An empty window and a flat one are different
-    /// facts and collapsing them here would make the first unobservable.
-    fn estimate_window<'a>(
+    /// `/span`'s read: the estimates are stored at the cadence they were derived at, and
+    /// a chart range is served at its own.
+    fn estimate_series<'a>(
         &'a self,
         station: &'a mw_types::StationKey,
         from: chrono::DateTime<chrono::Utc>,
-    ) -> BoxFuture<'a, Result<Option<EstimateWindow>, StoreError>>;
+        until: chrono::DateTime<chrono::Utc>,
+        width: std::time::Duration,
+    ) -> BoxFuture<'a, Result<Vec<DepthEstimate>, StoreError>>;
+
+    /// Where `snow:depth`'s walk over this gauge's depth has got to, and the state it was
+    /// in there. `None` for a gauge it has never derived.
+    fn walk_checkpoint<'a>(
+        &'a self,
+        station: &'a mw_types::StationKey,
+    ) -> BoxFuture<'a, Result<Option<WalkCheckpoint>, StoreError>>;
+
+    /// Replace every increment **after** `after` with `rows`, and store `checkpoint`, in
+    /// one transaction.
+    ///
+    /// One transaction because the two are one fact: the rows after the checkpoint are what
+    /// the walk counts when it resumes from the checkpoint's state, so a checkpoint stored
+    /// without its rows would resume a walk whose earlier output was never written.
+    fn replace_increments<'a>(
+        &'a self,
+        station: &'a mw_types::StationKey,
+        after: chrono::DateTime<chrono::Utc>,
+        rows: &'a [SnowIncrement],
+        checkpoint: WalkCheckpoint,
+    ) -> BoxFuture<'a, Result<(), StoreError>>;
+
+    /// Every increment at or after `from`, oldest first.
+    fn increments_since<'a>(
+        &'a self,
+        station: &'a mw_types::StationKey,
+        from: chrono::DateTime<chrono::Utc>,
+    ) -> BoxFuture<'a, Result<Vec<SnowIncrement>, StoreError>>;
 
     /// Replace one `(station, hours)` window's classified events, in one transaction.
     ///
@@ -1229,24 +1216,18 @@ impl CapabilityHandle for Arc<dyn AlmanacCache> {
     const CAPABILITY: Capability = Capability::AlmanacCache;
 }
 
-/// The columns of one `snow_totals_cache` row that one component owns.
+/// The columns of one `snow_totals_cache` row that one write carries.
 ///
 /// Every field is `None` by default ([`SnowPatch::NOTHING`]) and a `Some` is a column this
-/// write owns. Which component owns which, from `docs/component-model.md` §4.3 as
-/// reconciled with `docs/service-architecture.md` §2a.7:
+/// write sets. Which component writes which, from `docs/component-model.md` §4.3:
 ///
 /// | Component | Trigger | Columns |
 /// |---|---|---|
-/// | `snow:depth` | `Every { 30 s }` | `depth`, `today`, `storm`, `fall_rate` |
-/// | `snow:smoothing` | `Every { 15 min }` | `last24`, `last72` |
-/// | `snow:season` | `Calendar { daily 00:10, Station }` | `season` |
+/// | `snow:depth` | `Every { 30 s }` | every column |
 /// | `snow:events` | `Every { 15 min }` | *none* — it writes `snow_events` |
 ///
-/// `source_through` is **`snow:depth`'s alone**, and that is a choice rather than an
-/// omission from the table: it is one column with one meaning — "the newest bucket this
-/// row's numbers were computed from" — and two components whose newest buckets are at two
-/// cadences would write two different answers to it every half-minute, which is worse than
-/// one approximate answer. The fastest tier's is the one a staleness display wants.
+/// The five snowfall totals are sums over one list of counted snowfall (`snow_increments`),
+/// which is why one component writes them all: they cannot then disagree with each other.
 ///
 /// **A `None` is "leave it", which is also how a failed sub-computation is reported.** The
 /// Go cache refresh reads its own previous row and writes the old value back when a
@@ -1317,30 +1298,46 @@ impl SnowPatch {
     }
 }
 
-/// One `snow_depth_estimates` row: a smoothed, rate-limited depth in **inches**.
+/// One `snow_depth_estimates` row: the snow depth with the gauge's dips erased, in
+/// **inches**.
 ///
 /// Inches and not the millimetres `observations.snowdepth` carries, which is Q-4's unit
-/// split arriving one layer earlier than the DTO: the rate limit is expressed in inches per
-/// hour, so converting at the end would mean limiting in one unit and storing in another.
+/// split arriving one layer earlier than the DTO: `/span` serves this series in inches.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DepthEstimate {
-    /// The 5-minute bucket.
+    /// The bucket: a 5-minute one, or an hourly or daily one for history older than the
+    /// finer level is retained.
     pub bucket: chrono::DateTime<chrono::Utc>,
     /// The estimated depth, inches.
     pub depth_in: f32,
 }
 
-/// What [`SnowCache::estimate_window`] answers: a window's first, smallest and largest.
+/// One counted rise in snow depth.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct EstimateWindow {
-    /// The oldest bucket in the window.
-    pub first_at: chrono::DateTime<chrono::Utc>,
-    /// The depth at `first_at` — the season total's subtrahend.
-    pub first_in: f32,
-    /// The smallest depth in the window.
-    pub min_in: f32,
-    /// The largest depth in the window.
-    pub max_in: f32,
+pub struct SnowIncrement {
+    /// The bucket the rise was counted in.
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// Millimetres.
+    pub amount_mm: f32,
+}
+
+/// Where the walk that counts a gauge's snowfall has got to: a `snow_increment_progress`
+/// row.
+///
+/// Every increment at or before `at` is final. The other three fields are the walk's own
+/// state after the last depth at or before `at`, which is what lets the next pass resume
+/// the same walk rather than start a new one. Plain data here; `mw-pipeline`'s
+/// `snow::threshold::Walk` is what gives the fields their meaning.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WalkCheckpoint {
+    /// The instant the walk is final through.
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// The level the next rise is measured from, millimetres. `None` before any depth.
+    pub baseline_mm: Option<f64>,
+    /// The last depth the walk saw, millimetres. `None` before any depth.
+    pub previous_mm: Option<f64>,
+    /// Whether a rise was being counted.
+    pub counting: bool,
 }
 
 /// One classified segment of the depth series — a `snow_events` row.

@@ -908,6 +908,21 @@ impl mw_pipeline::snow::SnowConfig for Config {
                         amount_mm,
                         set_at,
                     }),
+                // A station key with no reading, or a reading the registry does not name,
+                // is no reference.
+                reference_temp: r
+                    .snow_reference_temp_station
+                    .as_deref()
+                    .zip(r.snow_reference_temp_metric.as_deref())
+                    .and_then(|(station, metric)| {
+                        Some(mw_pipeline::snow::ReferenceTemp {
+                            station: StationKey::new(station),
+                            metric: mw_types::METRICS
+                                .iter()
+                                .find(|m| m.name == metric)
+                                .map(|m| m.key)?,
+                        })
+                    }),
             })
             .collect()
     }

@@ -1827,6 +1827,22 @@ export interface components {
        */
       snow_base_distance_mm?: (number | null);
       /**
+       * Which of that station's readings, as a registry name. `out_temp` when a station is
+       * given without one.
+       */
+      snow_reference_temp_metric?: (string | null);
+      /**
+       * The station whose thermometer a snow gauge's totals consult, as its key.
+       *
+       * **Three states**, for the reason the adjustment above has them: a body that does not
+       * mention the setting must not clear it.
+       *
+       * * **absent** -- not supplied. The stored thermometer is left alone.
+       * * **`null`** or `""` -- none.
+       * * **a key** -- that station, with the reading named below.
+       */
+      snow_reference_temp_station?: (string | null);
+      /**
        * Snowfall to add to this gauge's season total, in **inches**.
        *
        * What the operator types, which is why it is inches: a storm report is in inches and
@@ -1945,6 +1961,14 @@ export interface components {
        * The distance a snow gauge reads with no snow under it, in millimetres.
        */
       snow_base_distance_mm?: (number | null);
+      /**
+       * Which of that station's readings, as a registry name.
+       */
+      snow_reference_temp_metric?: (string | null);
+      /**
+       * The station whose thermometer this snow gauge's totals consult, as its key.
+       */
+      snow_reference_temp_station?: (string | null);
       /**
        * Snowfall added to this gauge's season total by hand, in **inches**.
        *

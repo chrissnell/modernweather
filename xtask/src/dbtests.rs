@@ -118,8 +118,14 @@ const DECLARED: &[&str] = &[
     "the_almanac_extremes_are_the_argmax_of_the_history",
     "the_almanac_cache_replaces_rows_and_accepts_every_permitted_record_name",
     // A just-added snow gauge's totals before its first reading: skipped, not a foreign-key
-    // failure that faults `snow:season` until its next daily occurrence.
+    // failure that faults `snow:depth`.
     "snow_totals_for_a_station_with_no_reading_yet_are_skipped",
+    // `snow_increments` and the walk's checkpoint: the delete's `>`, the foreign key, the
+    // `None` a gauge never derived answers, and a state with no depth yet as NULLs.
+    "snow_increments_are_replaced_after_an_instant_and_the_checkpoint_is_stored",
+    // `/span`'s read of the estimates: `time_bucket`'s grid, the width binding and the
+    // exclusive upper bound.
+    "snow_estimates_are_read_back_as_a_mean_per_bucket",
     // The weather page's alerts: `alert_fetches` and `AlertReader::current_alerts`. A fake
     // store cannot establish the transaction's shared `now()`, the foreign key, or the
     // `updated_at >= fetched_at` filter that hides a cancelled warning.

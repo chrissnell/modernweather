@@ -115,11 +115,11 @@ pub use spec::{ComponentSpec, ConfigDigest, SpecFingerprint, DEFAULT_GRACE};
 pub use state::{ComponentStatus, Counters, ScheduleState, State, WaitingOn};
 pub use store::{
     Alert, AlertReader, AlertStore, AlmanacCache, AlmanacQuery, AlmanacRecord, Bucket, BucketLevel,
-    BucketQuery, Bucketed, DepthEstimate, EstimateWindow, EventClass, ExtremeBucket, ExtremeQuery,
-    Extremum, Forecast, ForecastQuery, ForecastStore, LatestQuery, MeanBucket, MeanSeriesQuery,
-    Piece, RawExtreme, RawExtremeQuery, ReadingSink, ReadingStore, SeriesQuery, SnowCache,
-    SnowEvent, SnowPatch, SnowTotals, Span, SpanBucket, SpanColumn, SpanQuery, Store, StoreError,
-    Stored, TotalsQuery,
+    BucketQuery, Bucketed, DepthEstimate, EventClass, ExtremeBucket, ExtremeQuery, Extremum,
+    Forecast, ForecastQuery, ForecastStore, LatestQuery, MeanBucket, MeanSeriesQuery, Piece,
+    RawExtreme, RawExtremeQuery, ReadingSink, ReadingStore, SeriesQuery, SnowCache, SnowEvent,
+    SnowIncrement, SnowPatch, SnowTotals, Span, SpanBucket, SpanColumn, SpanQuery, Store,
+    StoreError, Stored, TotalsQuery, WalkCheckpoint,
 };
 pub use stream::{ReadingStream, ReadingSubscription, StreamError};
 pub use trigger::{

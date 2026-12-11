@@ -1,65 +1,50 @@
-//! The four `snow:*` components — `docs/component-model.md` §4.3, W3 §2a.7, **W2a D-33**.
+//! The two `snow:*` components — `docs/component-model.md` §4.3, W3 §2a.7, **W2a D-33**.
 //!
 //! ```text
-//!                observations_1m / _5m / _1h           snow_depth_estimates
-//!                         │                                    ▲   │
-//!     ┌───────────────────┼────────────────────┐                │   │
-//!     ▼                   ▼                    ▼                │   ▼
-//!  snow:depth        snow:smoothing        snow:events     snow:season
-//!  Every { 30s }     Every { 15m }         Every { 15m }   Calendar { 00:10, Station }
-//!     │                   │                    │                │
-//!     │ depth             │ last24 last72      │ snow_events    │ season
-//!     │ today             │ season (re-derived)│                │
-//!     │ storm fall_rate   │                    │                │
-//!     └───────────────────┴────────┬───────────┴────────────────┘
-//!                                  ▼
-//!                        snow_totals_cache  ──▶ /snow
+//!        observations_1m / _5m / _1h / _1d
+//!                         │
+//!     ┌───────────────────┴────────────────────┐
+//!     ▼                                        ▼
+//!  snow:depth                             snow:events
+//!  Every { 30s }                          Every { 15m }
+//!     │                                        │
+//!     │ snow_increments                        │ snow_events
+//!     │ snow_depth_estimates ──▶ /span
+//!     ▼
+//!  snow_totals_cache  ──▶ /snow
 //! ```
 //!
-//! # Four components, and which columns each owns
+//! # Two components, and one of them owns every total
 //!
-//! **D-33**: *"the snow cache becomes three, because they have independent periods,
-//! failures and rate budgets"* — three being the Go controller's three tickers (a 30-second
-//! depth refresh, a 15-minute event pass and a 15-minute smoothing pass), plus
-//! `snow:season`, which comes from a different place entirely
-//! (`calculate_total_season_snowfall()`, which the Go `/snow` handler calls **per request**
-//! on a cache miss and which scans months).
+//! **D-33** split the Go controller's three tickers (a 30-second depth refresh, a
+//! 15-minute event pass and a 15-minute smoothing pass) into three components, *"because
+//! they have independent periods, failures and rate budgets"*. Two are left.
 //!
-//! `mw_component::SnowPatch` is what makes four writers of one row safe: each component
-//! writes the columns it owns and leaves the rest alone, so a 30-second depth refresh
-//! cannot revert a 15-minute total. Which component owns which column is that type's own
-//! documentation, and the one column with two writers is `season` — see below.
+//! `snow:depth` writes every column of the totals row. Once per 5-minute bucket it erases
+//! the gauge's dips ([`dips`]), walks what is left ([`threshold`]) and stores each counted
+//! rise in `snow_increments`; the five snowfall totals are sums over that one list
+//! ([`totals`]), so they cannot disagree with each other. The same pass stores the
+//! dip-erased depth itself in `snow_depth_estimates`, which is the chart's estimated line:
+//! `/span` serves it as a snow gauge's `extrafloat1`.
 //!
-//! # Two places where the two design documents disagree, and what was done
+//! The walk is one walk per gauge, continued from pass to pass. Each pass loads a
+//! **checkpoint** -- an instant a day back, and the walk's state there -- re-reads from
+//! sixteen hours before it, erases the dips, and walks on from the checkpoint's state.
+//! Everything at or before the checkpoint is final; everything after it is replaced, which
+//! is where hindsight lands (a dip is only known to be one once the depth has come back).
 //!
-//! `docs/component-model.md` §4.3 and `docs/service-architecture.md` §2a.7 both decompose
-//! the snow cache and they do not agree. Recorded as `docs/reconciliation.md`
-//! **A-M6-3-3**; the resolutions are:
+//! The season total used to be a fourth component, `snow:season:<station>`, and the
+//! estimates used to be `snow:smoothing`'s: a local upper quantile and a rate limit over the
+//! raw depth, which followed the gauge into every dip.
 //!
-//! 1. **`snowstorm` and `snowfallrate` are `snow:depth`'s, not a fifth component's.** §2a.7
-//!    gives them `snow:storm` at `Every { 5 min }` and calls them "the fast-moving members
-//!    of the expensive set"; §4.3 has no such row and gives `snow:depth` the 30-second
-//!    tier. They are folded into `snow:depth` because they are **cheaper than the column it
-//!    already computes**: the storm total is a dual-threshold walk over 24 hourly buckets
-//!    and the rate is a subtraction between two 1-minute buckets, against `snowtoday`'s walk
-//!    over up to 288. A separate component at 5 minutes would be strictly staler than the
-//!    30-second tick that already reads the same buckets, and §4.3's four rows are what
-//!    `docs/reconciliation.md` names as the count.
-//! 2. **`season` has two writers, which is §2a.7's own request.** §4.3 gives `snow:season`
-//!    `Calendar { daily 00:10, Station }`; §2a.7 asks for `Every { 15 min }` **plus** that
-//!    `Calendar`, which is two triggers on one component and therefore forbidden by D-33.
-//!    So the `Calendar` component is `snow:season` as §4.3 writes it, and the 15-minute
-//!    re-derivation is done by `snow:smoothing` — which has just rewritten the very series
-//!    the season total is a function of, so it is one more statement on a handle it already
-//!    holds. Without it, a storm would show `snowtoday = 12"` beside a `snowseason` from
-//!    yesterday, on a frozen response, for up to a day.
+//! `mw_component::SnowPatch` is still a patch rather than a row: a tick that finds no
+//! reading writes no depth, and leaves the stored one alone.
 //!
 //! # What these components are **not**
 //!
 //! - **Not `OnReading`.** Every one of the seven numbers is a function of a *window* of
 //!   readings, which is **R2** (`docs/service-architecture.md` §2.5): maintained by a
-//!   component, read from memory, never computed per request. A reading-driven version
-//!   would recompute a season total per reading.
+//!   component, read from memory, never computed per request.
 //! - **Not a wait-for-data loop.** The Go controller opens with
 //!   `for !dataAvailable { select { case <-time.After(30 * time.Second): ... } }`, which is
 //!   a component hand-rolling the scheduler. "Is this gauge producing data" is **data
@@ -79,23 +64,25 @@
 //! `mw_component::ReadingStore`, and written through `mw_component::SnowCache`. Go evaluates
 //! the same arithmetic as four PL/pgSQL functions, two Go computers and a changepoint
 //! detector, with the PL/pgSQL half reachable only through a live TimescaleDB — so none of
-//! it had a unit test. `super::threshold`, `super::smoothing`, `super::pelt` and
-//! `super::units` are the arithmetic, each tested against a constructed series.
+//! it had a unit test. `super::dips`, `super::threshold`, `super::totals`, `super::pelt`
+//! and `super::units` are the arithmetic, each tested against a constructed series.
 
+pub mod dips;
 pub mod pelt;
-pub mod smoothing;
 pub mod threshold;
+pub mod totals;
 pub mod units;
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use mw_component::{
     BoxFuture, BucketLevel, Builder, Capability, ComponentError, ComponentId, ComponentIdError,
-    ComponentSpec, ConfigDigest, CronSpec, Cx, DepthEstimate, EventClass, FirstRun, LocalTime,
-    MeanBucket, MeanSeriesQuery, Misfire, Need, Phase, ReadingStore, SnowCache, SnowEvent,
-    SnowPatch, Store, StoreError, Tick, Trigger, TzSource, Zone,
+    ComponentSpec, ConfigDigest, Cx, DepthEstimate, EventClass, FirstRun, MeanBucket,
+    MeanSeriesQuery, Need, Phase, ReadingStore, SnowCache, SnowEvent, SnowIncrement, SnowPatch,
+    Store, StoreError, Tick, Trigger, WalkCheckpoint, Zone,
 };
 use mw_types::{MetricKey, StationKey};
 use tracing::{debug, info};
@@ -105,52 +92,25 @@ use crate::clock::{Clock, SystemClock};
 /// `snow:depth`'s component id.
 pub const DEPTH_ID: &str = "snow:depth";
 
-/// `snow:smoothing`'s component id.
-pub const SMOOTHING_ID: &str = "snow:smoothing";
-
 /// `snow:events`' component id.
 pub const EVENTS_ID: &str = "snow:events";
-
-/// The prefix of a `snow:season:<station>` component id.
-///
-/// The one id in §4.3's table that needs a station suffix, for `rain:rollover:<station>`'s
-/// reason: a `Calendar { ..., TzSource::Station }` is bound to **one** station's zone, so one
-/// component cannot serve two. The other three iterate every gauge inside one tick, which is
-/// `window:rollup`'s shape.
-pub const SEASON_PREFIX: &str = "snow:season";
 
 /// `snow:depth`'s period — §4.3's `Every { 30s }`.
 pub const DEPTH_PERIOD: Duration = Duration::from_secs(30);
 
 /// `snow:depth`'s per-tick deadline.
 ///
-/// Four round trips per gauge: three bucket reads and an upsert. Twenty seconds is inside
-/// the period and two orders of magnitude more than the reads take, so a miss means the
-/// database is not answering.
+/// Up to nine round trips per gauge on a tick that derives: the minute read, the banded
+/// depth and temperature reads, the estimates, the increments and the upsert. Twenty seconds is inside the
+/// period and two orders of magnitude more than those take, so a miss means the database is
+/// not answering.
 pub const DEPTH_DEADLINE: Duration = Duration::from_secs(20);
 
-/// The period of the two 15-minute passes — §4.3 and W3 §2a.7 agree on this one.
+/// The period of the 15-minute event pass — §4.3 and W3 §2a.7 agree on this one.
 pub const SLOW_PERIOD: Duration = Duration::from_secs(900);
 
-/// Their per-tick deadline — W3 §2a.7's `deadline 60 s`.
+/// Its per-tick deadline — W3 §2a.7's `deadline 60 s`.
 pub const SLOW_DEADLINE: Duration = Duration::from_secs(60);
-
-/// When `snow:season` runs, in the station's zone — §4.3's `Calendar { daily 00:10 }`.
-///
-/// Ten past midnight and not midnight: the 1-day aggregate's refresh policy and the
-/// rainfall rollover both land on the boundary, and the season total reads the smoothed
-/// series rather than either, so ten minutes of clearance costs nothing and keeps three
-/// things off one instant.
-pub const SEASON_AT: LocalTime = LocalTime::new(0, 10);
-
-/// `snow:season`'s per-occurrence deadline.
-///
-/// One aggregate over a season of estimates. `min(depth_in)`/`max(depth_in)` is **not** an
-/// index lookup — no index covers `depth_in`, so it is a scan of the range across the
-/// hypertable's chunks, which at the end of a long winter is on the order of tens of
-/// thousands of rows. Two minutes is three orders of magnitude of slack on that, and Go's
-/// equivalent is a PL/pgSQL loop over the same range with a 10-second timeout.
-pub const SEASON_DEADLINE: Duration = Duration::from_secs(120);
 
 /// How far back `snow:depth` looks for a reading, for the depth and the rate.
 ///
@@ -176,40 +136,33 @@ pub const RATE_LAG: Duration = Duration::from_secs(1800);
 /// `bucket BETWEEN past_ts - interval '2 minutes' AND past_ts + interval '2 minutes'`.
 pub const RATE_TOLERANCE: Duration = Duration::from_secs(120);
 
-/// How long the storm total's window is.
+/// How old a sample must be before what the walk made of it is final.
 ///
-/// `calculate_storm_snowfall`'s `'24 hours'::interval`, over the hourly level — which is
-/// what `get_new_snow_dual_threshold` reads.
-pub const STORM_WINDOW: Duration = Duration::from_secs(24 * 3600);
+/// Hindsight reaches forward the dip filter's memory twice over (a valley, then the rise
+/// that decides it): sixteen hours. A day is that with margin, and the checkpoint trails
+/// the present by it.
+pub const FINAL_AFTER: Duration = Duration::from_secs(24 * 3600);
 
-/// How far the smoothing pass re-derives behind its last estimate.
+/// How far before the checkpoint a pass reads, so that the dip filter's answer for every
+/// sample after the checkpoint is the one the whole history would give.
 ///
-/// `startTime = lastEstTime.Time.Add(-6 * time.Hour)` — "overlap by 6 hours for smoothing
-/// boundary". The quantile window is ±30 minutes, so six hours is an order of magnitude of
-/// clearance, and the rate limiter's continuity across the seam is
-/// `SnowCache::estimate_before`'s job rather than the overlap's.
-pub const SMOOTHING_OVERLAP: Duration = Duration::from_secs(6 * 3600);
+/// Twice the filter's memory: a valley that straddles the checkpoint begins at most one
+/// memory before it, and the level it is filled to is decided by one memory before that.
+/// `dips`' `a_sample_is_decided_by_sixteen_hours_either_side_of_it` holds it to that.
+pub const CONTEXT: Duration = Duration::from_secs(2 * dips::MEMORY_HOURS as u64 * 3600);
 
-/// How many buckets one smoothing pass reads.
+/// How often the increments are re-derived: once per 5-minute bucket.
+pub const DERIVE_EVERY: Duration = Duration::from_secs(300);
+
+/// How many buckets one banded read asks for.
 ///
 /// Under `mw_store::reader::MAX_ROWS` (10 000), which is the store's own cap on a bucket
-/// read: a pass that asked for more would be silently truncated to the **oldest** 8 000 and
-/// the newest buckets would never be estimated.
+/// read: a read that asked for more would be silently truncated to the **oldest** rows and
+/// the newest buckets would never be derived. Each band of [`BACKFILL`] fits in one read: a
+/// whole season is 315 daily, 1 730 hourly and 3 744 five-minute buckets.
 pub const PASS_BUCKETS: usize = 8_000;
 
-/// How many passes one smoothing tick will make, per level.
-///
-/// The steady state is **one** — a 15-minute tick plus a six-hour overlap is about 80
-/// buckets. The rest is the backfill, which [`BACKFILL`] bounds: at those levels a whole
-/// season is 315 daily, 1 730 hourly and 3 744 five-minute buckets, so one pass per level
-/// covers it and eight is slack rather than the operating point.
-///
-/// Go attempts the whole season in one pass, with its own `O(n²)` smoother, inside the same
-/// 15-minute tick. Chunking it is what makes the work per tick bounded — and what makes
-/// the deadline above a real bound rather than an aspiration.
-pub const MAX_PASSES: usize = 8;
-
-/// Which aggregate level the smoother reads for history of a given age, newest first.
+/// Which aggregate level the derivation reads for history of a given age, newest first.
 ///
 /// **This is a retention constraint, not a resolution preference**, and getting it wrong is
 /// the one way the season total can be silently too small.
@@ -223,9 +176,9 @@ pub const MAX_PASSES: usize = 8;
 ///
 /// A backfill that read the 5-minute level from the season's first instant — which is what
 /// the obvious one-level loop does — would find **nothing** before the retention horizon,
-/// write no estimate for it, and `snowseason` would then report only the newest fortnight:
+/// count nothing for it, and `snowseason` would then report only the newest fortnight:
 /// 3″ instead of 60″ on a node commissioned in February, permanently, because the
-/// incremental path never looks back further than [`SMOOTHING_OVERLAP`] again. Go does not
+/// incremental path never looks back further than its checkpoint again. Go does not
 /// have this problem because its own `weather_5m` retention is six months.
 ///
 /// Each horizon is inside its level's policy with margin, for the reason that migration
@@ -327,6 +280,17 @@ pub struct SnowStation {
     /// recover. The instant is what scopes the amount to one season — its migration has
     /// why — and both are `None` in the ordinary case.
     pub season_adjustment: Option<SeasonAdjustment>,
+    /// The thermometer this gauge's totals consult, if the operator named one.
+    pub reference_temp: Option<ReferenceTemp>,
+}
+
+/// The thermometer a gauge's totals consult: another station and one of its readings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReferenceTemp {
+    /// Whose thermometer.
+    pub station: StationKey,
+    /// Which of its readings.
+    pub metric: MetricKey,
 }
 
 /// An operator's correction to one season's snowfall total.
@@ -371,7 +335,7 @@ pub trait SnowConfig {
     fn snow_stations(&self) -> Vec<SnowStation>;
 }
 
-/// Declare the four snow components.
+/// Declare the two snow components.
 ///
 /// # Every enabled gauge gets components, and a gauge with no zone is refused
 ///
@@ -391,8 +355,8 @@ pub trait SnowConfig {
 ///   station-local (**D-24**) — and a silent fallback to UTC is the defect W3 §2.5's
 ///   consequence 2 records for the rainfall rollovers. `mw_pipeline::rollup::register` has
 ///   the full argument; the only difference is that this registrar refuses directly rather
-///   than planning a zoneless `TzSource` for `plan()` to refuse, because three of the four
-///   components here are not `Calendar` and would otherwise start without a zone.
+///   than planning a zoneless `TzSource` for `plan()` to refuse, because none of the
+///   components here is a `Calendar` and they would otherwise start without a zone.
 pub fn register<C: SnowConfig + ?Sized>(
     cfg: &C,
     out: &mut Vec<ComponentSpec>,
@@ -411,6 +375,7 @@ pub fn register<C: SnowConfig + ?Sized>(
             key: station.key,
             zone,
             season_adjustment: station.season_adjustment,
+            reference_temp: station.reference_temp,
         });
     }
     if gauges.is_empty() {
@@ -421,15 +386,10 @@ pub fn register<C: SnowConfig + ?Sized>(
     }
     let shared = Arc::<[Gauge]>::from(gauges);
     out.push(depth_spec(Arc::clone(&shared))?);
-    out.push(smoothing_spec(Arc::clone(&shared))?);
     out.push(events_spec(Arc::clone(&shared))?);
-    for gauge in shared.iter() {
-        out.push(season_spec(gauge.clone())?);
-    }
     info!(
         gauges = shared.len(),
-        "planned the snow components: one depth refresh, one smoothing pass, one event pass, \
-         and one season total per gauge"
+        "planned the snow components: one depth refresh and one event pass"
     );
     Ok(())
 }
@@ -466,13 +426,14 @@ struct Gauge {
     key: StationKey,
     zone: Zone,
     season_adjustment: Option<SeasonAdjustment>,
+    reference_temp: Option<ReferenceTemp>,
 }
 
 /// What goes into a shared component's [`ConfigDigest`].
 ///
-/// The gauges, their zones and their season adjustments: a gauge added, moved to another
-/// zone, or given a missed-storm correction restarts the component, and a change elsewhere
-/// does not.
+/// The gauges, their zones, their season adjustments and their reference thermometers: a
+/// gauge added, moved to another zone, given a missed-storm correction or pointed at another
+/// thermometer restarts the component, and a change elsewhere does not.
 ///
 /// **The calibration is not in here any more.** It used to be — every depth was
 /// `base - snowdistance` computed on this side — and the gauge holds its own calibration
@@ -494,6 +455,12 @@ fn digest_of(gauges: &[Gauge]) -> ConfigDigest {
                 adjustment.amount_mm,
                 adjustment.set_at.timestamp()
             ));
+        }
+        if let Some(reference) = &gauge.reference_temp {
+            s.push('~');
+            s.push_str(reference.station.as_str());
+            s.push('/');
+            s.push_str(&format!("{:?}", reference.metric));
         }
         s.push(';');
     }
@@ -554,6 +521,7 @@ fn depth_spec(gauges: Arc<[Gauge]>) -> Result<ComponentSpec, SnowPlanError> {
                     cache,
                     store,
                     clock: Arc::new(SystemClock),
+                    attempted: Mutex::default(),
                 })
             }
         }),
@@ -574,37 +542,6 @@ fn depth_spec(gauges: Arc<[Gauge]>) -> Result<ComponentSpec, SnowPlanError> {
         populated_by: component_id(DEPTH_ID)?,
         expected_max_age: DEPTH_PERIOD * 2,
     }])
-    .config_digest(digest))
-}
-
-/// Declare `snow:smoothing`.
-fn smoothing_spec(gauges: Arc<[Gauge]>) -> Result<ComponentSpec, SnowPlanError> {
-    let id = component_id(SMOOTHING_ID)?;
-    let digest = digest_of(&gauges);
-    Ok(ComponentSpec::new(
-        id,
-        Trigger::Every {
-            period: SLOW_PERIOD,
-            deadline: SLOW_DEADLINE,
-            first: FirstRun::AtPhase,
-            phase: Phase::Spread,
-            floor: Duration::ZERO,
-        },
-        Builder::tick(move |cx| {
-            let gauges = Arc::clone(&gauges);
-            async move {
-                let cache = cx.hard::<Arc<dyn SnowCache>>()?;
-                let store: Arc<dyn ReadingStore> = cx.hard::<Arc<dyn Store>>()?;
-                Ok(Smoothing {
-                    gauges,
-                    cache,
-                    store,
-                    clock: Arc::new(SystemClock),
-                })
-            }
-        }),
-    )
-    .requires(needs())
     .config_digest(digest))
 }
 
@@ -639,65 +576,20 @@ fn events_spec(gauges: Arc<[Gauge]>) -> Result<ComponentSpec, SnowPlanError> {
     .config_digest(digest))
 }
 
-/// Declare `snow:season:<station>`.
-fn season_spec(gauge: Gauge) -> Result<ComponentSpec, SnowPlanError> {
-    let name = format!("{SEASON_PREFIX}:{}", gauge.key);
-    let id = component_id(&name)?;
-    let digest = digest_of(std::slice::from_ref(&gauge));
-    let station = gauge.key.clone();
-    let zone = gauge.zone;
-    Ok(ComponentSpec::new(
-        id,
-        Trigger::Calendar {
-            // One slot, so the occurrence key's slot index is always 0 and the key is
-            // effectively the local date -- which is what makes a fall-back hour's second
-            // pass recognisable as already completed (W2a Decision 13).
-            spec: CronSpec::daily_at(SEASON_AT),
-            tz: TzSource::Station {
-                station: station.clone(),
-                // Resolved: `register` refuses a gauge with no zone, so this is never
-                // `None` -- which is also why `plan()` cannot report
-                // `PlanError::MissingTimeZone` for this component and why the registrar
-                // has to.
-                zone: Some(zone),
-            },
-            // The default, and what makes this correct after a restart at noon: the
-            // supervisor makes up the most recent missed occurrence, so a node that was off
-            // at ten past midnight recomputes the season total on the way up rather than
-            // waiting a day.
-            misfire: Misfire::DEFAULT,
-            deadline: SEASON_DEADLINE,
-        },
-        Builder::tick(move |cx| {
-            let gauge = gauge.clone();
-            async move {
-                let cache = cx.hard::<Arc<dyn SnowCache>>()?;
-                Ok(Season {
-                    gauge,
-                    cache,
-                    clock: Arc::new(SystemClock),
-                })
-            }
-        }),
-    )
-    // **`ReadingStore` is declared and not used by this one**, which is §4.3's table and is
-    // deliberate rather than copied: the season total is `max - first` over
-    // `snow_depth_estimates`, which is `SnowCache`'s. Declaring a capability this body does
-    // not resolve would make the ordering graph claim an edge that is not there, so it
-    // declares `SnowCache` alone.
-    .requires([Need::hard_write(Capability::SnowCache)])
-    .config_digest(digest))
-}
-
 // ---------------------------------------------------------------------------------------
 // The bodies.
 
-/// `snow:depth`'s body: the current depth, today's new snow, the storm total and the rate.
+/// `snow:depth`'s body: the current depth, the rate, the five snowfall totals and the
+/// dip-erased depth series behind them.
 struct Depth {
     gauges: Arc<[Gauge]>,
     cache: Arc<dyn SnowCache>,
     store: Arc<dyn ReadingStore>,
     clock: Arc<dyn Clock>,
+    /// When each gauge's derivation was last attempted, whatever came of it, which is what
+    /// paces it to once per [`DERIVE_EVERY`]. In memory only: a stored instant would have to
+    /// be trusted against the clock, and one in the future would stop the derivation.
+    attempted: Mutex<HashMap<StationKey, DateTime<Utc>>>,
 }
 
 impl std::fmt::Debug for Depth {
@@ -713,19 +605,27 @@ impl Tick for Depth {
         Box::pin(async move {
             let now = self.clock.now();
             for gauge in self.gauges.iter() {
-                // Four round trips per gauge, so cancellation is observed between them
-                // (**D-24**): a stop during a tick over six gauges should not wait for all
-                // twenty-four.
+                // Several round trips per gauge, so cancellation is observed between gauges
+                // (**D-24**): a stop during a tick over six should not wait for all of them.
                 if cx.is_cancelled() {
                     return Err(ComponentError::Cancelled);
                 }
-                let patch = self.patch(gauge, now).await.map_err(|e| {
+                let (patch, failed) = self.patch(gauge, now).await.map_err(|e| {
                     // The station is in the message, not only in a log field: a shared
                     // component with two gauges fails for one of them, and an operator
                     // reading `last_error` has no other way to learn which.
                     ComponentError::tick(format!("read snow gauge `{}`'s buckets", gauge.key), e)
                 })?;
+                // Written before the failure is reported: the depth and the rate do not
+                // depend on the snowfall, and a thermometer that cannot be read must not
+                // freeze them.
                 write(&self.cache, gauge, patch).await?;
+                if let Some(e) = failed {
+                    return Err(ComponentError::tick(
+                        format!("count snow gauge `{}`'s snowfall", gauge.key),
+                        e,
+                    ));
+                }
             }
             Ok(())
         })
@@ -733,8 +633,15 @@ impl Tick for Depth {
 }
 
 impl Depth {
-    /// The four columns this component owns, for one gauge.
-    async fn patch(&self, gauge: &Gauge, now: DateTime<Utc>) -> Result<SnowPatch, StoreError> {
+    /// Every column of one gauge's totals row that could be computed, and the failure that
+    /// kept the snowfall totals out of it, if one did.
+    ///
+    /// `Err` is the minute read alone: with no depth and no rate there is nothing to write.
+    async fn patch(
+        &self,
+        gauge: &Gauge,
+        now: DateTime<Utc>,
+    ) -> Result<(SnowPatch, Option<StoreError>), StoreError> {
         // One minute-level read serves both the depth and the rate: the rate's older
         // sample is thirty minutes back and the lookback is an hour.
         let minutes = self
@@ -759,59 +666,251 @@ impl Depth {
         let depth = newest.and_then(|bucket| bucket.mean.map(units::serving_inches));
         let fall_rate = rate(&minutes, now);
 
-        // Today, from the station's own local midnight -- not the database server's, and
-        // not Colorado's, which is what `get_new_snow_midnight` hard-codes.
-        let today = match units::local_midnight(now, gauge.zone) {
-            Some(midnight) => {
-                let series = self
-                    .store
-                    .mean_series(MeanSeriesQuery {
-                        station: gauge.key.clone(),
-                        metric: MetricKey::SnowDepth,
-                        level: BucketLevel::FiveMinute,
-                        since: with_context(midnight, BucketLevel::FiveMinute),
-                        until: None,
-                        limit: buckets_in(Duration::from_secs(25 * 3600), BucketLevel::FiveMinute)
-                            + CONTEXT_BUCKETS,
-                    })
-                    .await?;
-                accumulated(&series, midnight)
-            }
-            // Unreachable: `register` refuses a gauge with no zone. Answered rather than
-            // asserted, because a component body may not panic over a configuration value.
-            None => None,
+        let derived = self.derive(gauge, now).await;
+        // Summed even when the derivation failed: the increments already stored are still
+        // the counted snowfall, and the windows over them move with the clock.
+        let (snowfall, failed) = match (derived, self.snowfall(gauge, now).await) {
+            (Ok(()), Ok(snowfall)) => (snowfall, None),
+            (Err(e), Ok(snowfall)) => (snowfall, Some(e)),
+            (Ok(()), Err(e)) | (Err(e), Err(_)) => (SnowPatch::NOTHING, Some(e)),
         };
+        Ok((
+            SnowPatch {
+                depth,
+                fall_rate,
+                source_through: newest.map(|b| b.bucket),
+                ..snowfall
+            },
+            failed,
+        ))
+    }
 
-        // The storm total: the same walk over the last twenty-four hourly buckets.
-        //
-        // **Go uses a hard-coded base distance here and this does not.**
-        // `calculate_storm_snowfall` carries `base_dist := 1798.0; -- TODO: Pass this as
-        // parameter from application`, so every station's storm total is computed against
-        // the owner's own gauge height -- which for any other gauge is a depth series
-        // offset by the difference between the two. The station's own calibration is used
-        // instead; `docs/reconciliation.md` records it.
-        let storm_series = self
-            .store
-            .mean_series(MeanSeriesQuery {
-                station: gauge.key.clone(),
-                metric: MetricKey::SnowDepth,
-                level: BucketLevel::Hour,
-                since: with_context(now - STORM_WINDOW, BucketLevel::Hour),
-                until: None,
-                limit: buckets_in(STORM_WINDOW, BucketLevel::Hour) + CONTEXT_BUCKETS,
+    /// Continue this gauge's walk from its checkpoint, if a 5-minute bucket has passed:
+    /// replace the increments and the dip-erased depth after the checkpoint, and move it
+    /// up to a day behind `now`.
+    async fn derive(&self, gauge: &Gauge, now: DateTime<Utc>) -> Result<(), StoreError> {
+        if !self.due(&gauge.key, now) {
+            return Ok(());
+        }
+        let stored = self.cache.walk_checkpoint(&gauge.key).await?;
+        let (checkpoint, walk) = match stored {
+            Some(c) => (
+                c.at,
+                threshold::Walk::from_parts(c.baseline_mm, c.previous_mm, c.counting),
+            ),
+            // Never derived: the whole season, once, from the walk's beginning.
+            None => match units::season_start(now, gauge.zone) {
+                Some(season) => (season, threshold::Walk::default()),
+                // Unreachable: `register` refuses a gauge with no zone. Answered rather
+                // than asserted, because a component body may not panic over a
+                // configuration value.
+                None => return Ok(()),
+            },
+        };
+        let context =
+            checkpoint - chrono::Duration::from_std(CONTEXT).unwrap_or(chrono::Duration::hours(16));
+        let depths = banded(&self.store, &gauge.key, MetricKey::SnowDepth, context, now).await?;
+        let temps: BTreeMap<DateTime<Utc>, f64> = match &gauge.reference_temp {
+            Some(reference) => banded(
+                &self.store,
+                &reference.station,
+                reference.metric,
+                context,
+                now,
+            )
+            .await?
+            .into_iter()
+            .filter_map(|b| b.mean.map(|t| (b.bucket, t)))
+            .collect(),
+            None => BTreeMap::new(),
+        };
+        let pairs: Vec<(DateTime<Utc>, Option<f64>)> =
+            depths.iter().map(|b| (b.bucket, b.mean)).collect();
+        // Read against the last depth the walk saw, which may be older than anything in
+        // this read: after a long gap, a dropout in the first bucket back is a dropout
+        // under the pack that was there, not bare ground for the pack to fall on.
+        let points: Vec<dips::Point> = threshold::depths_from(&pairs, walk.previous())
+            .into_iter()
+            .map(|(at, depth_mm)| dips::Point {
+                at,
+                depth_mm,
+                temp_f: temps.get(&at).copied(),
             })
+            .collect();
+        if points.is_empty() && stored.is_none() {
+            // A gauge that has never reported stays "never derived", so the walk still
+            // starts at the season's start when it does.
+            return Ok(());
+        }
+        // Never backwards: a checkpoint ahead of the clock stays where it is, and the
+        // walk waits there for the clock to catch up.
+        let final_after =
+            chrono::Duration::from_std(FINAL_AFTER).unwrap_or(chrono::Duration::hours(24));
+        let next = checkpoint.max(whole_second(now - final_after));
+        let fresh: Vec<dips::Filled> = dips::fill(&points)
+            .into_iter()
+            .filter(|f| f.at > checkpoint)
+            .collect();
+        // The depth with the dips erased, which is the chart's estimated line. Written
+        // before the increments, because that call is what moves the checkpoint: a
+        // failure here leaves the pass to be repeated whole.
+        let estimates: Vec<DepthEstimate> = fresh
+            .iter()
+            .map(|f| DepthEstimate {
+                bucket: f.at,
+                depth_in: units::inches_from_mm(f.depth_mm) as f32,
+            })
+            .collect();
+        self.cache
+            .replace_estimates(&gauge.key, just_after(checkpoint), None, &estimates)
             .await?;
-        let storm = accumulated(&storm_series, now - STORM_WINDOW);
+        let series: Vec<(DateTime<Utc>, f64, bool)> = fresh
+            .into_iter()
+            .map(|f| (f.at, f.depth_mm, f.not_snow))
+            .collect();
+        // One walk, with its state noted on the way past the new checkpoint.
+        let settled = series.partition_point(|&(at, _, _)| at <= next);
+        let (mut counted, at_next) = threshold::resume(walk, &series[..settled]);
+        counted.extend(threshold::resume(at_next, &series[settled..]).0);
+        let rows: Vec<SnowIncrement> = counted
+            .into_iter()
+            .map(|(at, mm)| SnowIncrement {
+                at,
+                amount_mm: mm as f32,
+            })
+            .collect();
+        self.cache
+            .replace_increments(
+                &gauge.key,
+                checkpoint,
+                &rows,
+                WalkCheckpoint {
+                    at: next,
+                    baseline_mm: at_next.baseline(),
+                    previous_mm: at_next.previous(),
+                    counting: at_next.counting(),
+                },
+            )
+            .await
+    }
 
+    /// Whether this gauge's derivation is due, recording the attempt if it is.
+    ///
+    /// Every attempt counts, whatever comes of it: a gauge with nothing to derive and a
+    /// read that fails are both retried on the next bucket rather than the next tick.
+    fn due(&self, station: &StationKey, now: DateTime<Utc>) -> bool {
+        let every =
+            chrono::Duration::from_std(DERIVE_EVERY).unwrap_or(chrono::Duration::minutes(5));
+        let Ok(mut attempted) = self.attempted.lock() else {
+            return true;
+        };
+        let recent = attempted.get(station).is_some_and(|&last| {
+            let since = now - last;
+            since >= chrono::Duration::zero() && since < every
+        });
+        if !recent {
+            attempted.insert(station.clone(), now);
+        }
+        !recent
+    }
+
+    /// The five snowfall totals, from the counted increments.
+    ///
+    /// `NOTHING` for a gauge whose increments have never been derived, which leaves the
+    /// stored totals alone and writes no row for a gauge that has never reported. Once they
+    /// have been, every total is known, and a window nothing fell in is a zero.
+    async fn snowfall(&self, gauge: &Gauge, now: DateTime<Utc>) -> Result<SnowPatch, StoreError> {
+        let (Some(midnight), Some(season)) = (
+            units::local_midnight(now, gauge.zone),
+            units::season_start(now, gauge.zone),
+        ) else {
+            return Ok(SnowPatch::NOTHING);
+        };
+        // The operator's correction for snow that fell before the gauge measured it, and
+        // only if it belongs to this season ([`SeasonAdjustment::within`]).
+        let added_in = gauge
+            .season_adjustment
+            .and_then(|a| a.within(season))
+            .map(units::inches_from_mm);
+        if self.cache.walk_checkpoint(&gauge.key).await?.is_none() {
+            // Never derived, so nothing is known -- except the correction, which does not
+            // depend on the sensor (the deployed-late case it exists for).
+            return Ok(SnowPatch {
+                season: added_in.map(units::serving_from_inches),
+                ..SnowPatch::NOTHING
+            });
+        }
+        let h72 = now - chrono::Duration::hours(72);
+        let rows = self
+            .cache
+            .increments_since(&gauge.key, season.min(h72))
+            .await?;
+        let counted: Vec<(DateTime<Utc>, f64)> = rows
+            .iter()
+            .map(|r| (r.at, f64::from(r.amount_mm)))
+            .collect();
+        let season_mm = totals::since(&counted, season);
+        let season_in = match added_in {
+            // One sum, one serving threshold: thresholding each half would let a hundredth
+            // of an inch of correction survive where a hundredth of an inch of snow does
+            // not.
+            Some(added) => units::serving_from_inches(units::inches_from_mm(season_mm) + added),
+            // The same rounding as the other four, so the five cannot disagree by a tenth.
+            None => units::serving_inches(season_mm),
+        };
         Ok(SnowPatch {
-            depth,
-            today,
-            storm,
-            fall_rate,
-            source_through: newest.map(|b| b.bucket),
+            today: Some(units::serving_inches(totals::since(&counted, midnight))),
+            last24: Some(units::serving_inches(totals::since(
+                &counted,
+                now - chrono::Duration::hours(24),
+            ))),
+            last72: Some(units::serving_inches(totals::since(&counted, h72))),
+            storm: Some(units::serving_inches(totals::storm(&counted, now))),
+            season: Some(season_in),
             ..SnowPatch::NOTHING
         })
     }
+}
+
+/// One metric's bucket means over `[from, now]`, each age read from the level that still
+/// holds it ([`BACKFILL`]), oldest first.
+///
+/// Shared by the depth and the reference temperature, so their buckets line up.
+async fn banded(
+    store: &Arc<dyn ReadingStore>,
+    station: &StationKey,
+    metric: MetricKey,
+    from: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<Vec<MeanBucket>, StoreError> {
+    let mut bands = Vec::new();
+    let mut end = now;
+    for (level, horizon) in BACKFILL {
+        let start = horizon_start(now, horizon).map_or(from, |h| h.max(from));
+        if start < end {
+            bands.push((level, start, end));
+        }
+        end = start;
+        if end <= from {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for (level, start, end) in bands.into_iter().rev() {
+        out.extend(
+            store
+                .mean_series(MeanSeriesQuery {
+                    station: station.clone(),
+                    metric,
+                    level,
+                    since: start,
+                    until: Some(end),
+                    limit: PASS_BUCKETS,
+                })
+                .await?,
+        );
+    }
+    Ok(out)
 }
 
 /// The current snowfall rate, inches per hour — `calculate_current_snowfall_rate`.
@@ -856,63 +955,6 @@ fn rate(minutes: &[MeanBucket], now: DateTime<Utc>) -> Option<f32> {
     Some(units::serving_inches(fell_mm * 2.0))
 }
 
-/// The dual-threshold walk over one bucket series, as the inches `/snow` serves.
-///
-/// `None` only for a window **the gauge reported nothing in**, which leaves the stored total
-/// alone; `Some(0.0)` for a window it reported in and that holds no accumulation. That
-/// distinction is the one the depth column makes and for the same reason: a gauge that has
-/// stopped reporting has an *unknown* total, and writing zero would claim the snow had gone.
-///
-/// # The predicate is "did the gauge report", **not** "did the filter keep anything"
-///
-/// `threshold::depths_from` drops a bucket for unrelated reasons — no reading in it, a
-/// dropout under snow, and a calibration fault. Treating an empty *filtered* series as
-/// "unknown" conflates them, and the conflation is not harmless on `snowtoday`: that window
-/// **resets at local midnight**, so a gauge that reports nothing the filter keeps all day
-/// (a mis-calibrated one, or, before bare ground read as zero, a clear one) never writes a
-/// column, and `/snow` serves yesterday's `snowtoday` — 2.0 inches on a clear Wednesday,
-/// and on every day after it until the next snowfall. The other
-/// totals slide continuously and reach `Some(0.0)` before their window empties, which is why
-/// this only ever showed up here.
-///
-/// So the emptiness that means "unknown" is counted on the **unfiltered** series, and bare
-/// ground is a known zero. Go answers `0.0` for both, which is the other half of the same
-/// trade: its gauge that goes offline at noon reports no snow today by one o'clock.
-///
-/// `series` starts up to [`CONTEXT_BUCKETS`] before `since`. Those buckets are not walked;
-/// they tell [`threshold::depths_from`] whether snow was on the ground when the window
-/// opened, so a dropout in its first bucket is not read as bare ground.
-fn accumulated(series: &[MeanBucket], since: DateTime<Utc>) -> Option<f32> {
-    let split = series.partition_point(|b| b.bucket < since);
-    let (context, window) = series.split_at(split);
-    if !window.iter().any(|bucket| bucket.mean.is_some()) {
-        return None;
-    }
-    let pairs = |buckets: &[MeanBucket]| -> Vec<(DateTime<Utc>, Option<f64>)> {
-        buckets.iter().map(|b| (b.bucket, b.mean)).collect()
-    };
-    let prior = threshold::depths_from(&pairs(context), None)
-        .last()
-        .map(|&(_, mm)| mm);
-    let depths: Vec<f64> = threshold::depths_from(&pairs(window), prior)
-        .into_iter()
-        .map(|(_, mm)| mm)
-        .collect();
-    Some(units::serving_inches(threshold::accumulated_mm(&depths)))
-}
-
-/// How many buckets before a total's window are read for [`accumulated`]'s context.
-///
-/// Six, so a dropout has to last six buckets to look like bare ground at a window's start.
-const CONTEXT_BUCKETS: usize = 6;
-
-/// `since`, moved back by [`CONTEXT_BUCKETS`] of `level`.
-fn with_context(since: DateTime<Utc>, level: BucketLevel) -> DateTime<Utc> {
-    let span = chrono::Duration::from_std(level.span() * CONTEXT_BUCKETS as u32)
-        .unwrap_or_else(|_| chrono::Duration::hours(6));
-    since - span
-}
-
 /// How many buckets a window holds at one level, as a read's `limit`.
 ///
 /// One more than the window needs, because the window's own first and last buckets are both
@@ -949,309 +991,24 @@ async fn write(
     })
 }
 
-/// `snow:smoothing`'s body: the estimated depth series, and the totals read off it.
-struct Smoothing {
-    gauges: Arc<[Gauge]>,
-    cache: Arc<dyn SnowCache>,
-    store: Arc<dyn ReadingStore>,
-    clock: Arc<dyn Clock>,
+/// `at` with its fraction of a second dropped.
+///
+/// A checkpoint is compared with bucket instants here and stored at the database's own
+/// resolution; on a whole second the two comparisons cannot come out differently.
+fn whole_second(at: DateTime<Utc>) -> DateTime<Utc> {
+    at - chrono::Duration::nanoseconds(i64::from(at.timestamp_subsec_nanos()))
 }
 
-impl std::fmt::Debug for Smoothing {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Smoothing")
-            .field("gauges", &self.gauges.len())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Tick for Smoothing {
-    fn tick<'a>(&'a mut self, cx: &'a Cx) -> BoxFuture<'a, Result<(), ComponentError>> {
-        Box::pin(async move {
-            let now = self.clock.now();
-            for gauge in self.gauges.iter() {
-                // Cancellation observed between gauges (**D-24**): the backfill can be
-                // several passes long and a stop should not have to wait for all of them.
-                if cx.is_cancelled() {
-                    return Err(ComponentError::Cancelled);
-                }
-                let estimated = self.estimate(gauge, now, cx).await.map_err(|e| {
-                    ComponentError::tick(
-                        format!("estimate snow gauge `{}`'s depth series", gauge.key),
-                        e,
-                    )
-                })?;
-                let patch = self.totals(gauge, now).await.map_err(|e| {
-                    ComponentError::tick(
-                        format!("read snow gauge `{}`'s estimated depth series", gauge.key),
-                        e,
-                    )
-                })?;
-                if estimated > 0 {
-                    debug!(
-                        station = %gauge.key,
-                        estimates = estimated,
-                        "re-derived the smoothed depth series"
-                    );
-                }
-                write(&self.cache, gauge, patch).await?;
-            }
-            Ok(())
-        })
-    }
-}
-
-impl Smoothing {
-    /// Re-derive the estimate series, in bounded passes. Returns how many rows were written.
-    ///
-    /// One phase per level in [`BACKFILL`], oldest history first, each phase chunked into at
-    /// most [`MAX_PASSES`] passes of [`PASS_BUCKETS`]. In the steady state only the last
-    /// phase has anything to do and it is one pass of about eighty buckets; the earlier
-    /// phases exist for the cold start, where reading the 5-minute level over a whole season
-    /// would read a level the schema deletes after fourteen days.
-    async fn estimate(
-        &self,
-        gauge: &Gauge,
-        now: DateTime<Utc>,
-        cx: &Cx,
-    ) -> Result<usize, StoreError> {
-        // Where this tick starts: six hours behind the newest estimate, or the season's
-        // first instant for a station that has none.
-        let start = match self.cache.newest_estimate(&gauge.key).await? {
-            Some(newest) => newest.bucket - overlap(),
-            None => match units::season_start(now, gauge.zone) {
-                Some(season) => {
-                    info!(
-                        station = %gauge.key,
-                        from = %season,
-                        "no smoothed depth estimates for this gauge, so backfilling from \
-                         the season's first instant"
-                    );
-                    season
-                }
-                // Unreachable for the same reason `Depth::patch`'s is.
-                None => return Ok(0),
-            },
-        };
-        let mut written = 0;
-        // Each phase's window ends where the next finer level's begins, so the phases
-        // partition `[start, now]` with no gap and no double coverage beyond the overlap.
-        // Walked coarsest first, so the rate limiter's carried state always exists by the
-        // time a finer phase needs it.
-        let mut phases: Vec<(BucketLevel, DateTime<Utc>, DateTime<Utc>)> = Vec::new();
-        let mut phase_end = now;
-        for (level, horizon) in BACKFILL {
-            let phase_start = match horizon_start(now, horizon) {
-                // A bounded level: this phase covers its own band, and anything older
-                // belongs to the next, coarser one.
-                Some(boundary) => boundary.max(start),
-                // The unbounded level takes whatever is left.
-                None => start,
-            };
-            if phase_start < phase_end {
-                phases.push((level, phase_start, phase_end));
-            }
-            phase_end = phase_start;
-            if phase_end <= start {
-                break;
-            }
-        }
-        phases.reverse();
-        for (level, phase_start, phase_end) in phases {
-            let pass = Duration::from_secs(level.span().as_secs() * PASS_BUCKETS as u64);
-            let mut from = phase_start;
-            for _ in 0..MAX_PASSES {
-                // Observed inside the loop and not only between gauges: a cold-start
-                // backfill is three phases of up to eight passes, and a stop should not
-                // have to wait for all of them (**D-24**).
-                if cx.is_cancelled() {
-                    return Ok(written);
-                }
-                let until = (from + pass).min(phase_end);
-                let series = self
-                    .store
-                    .mean_series(MeanSeriesQuery {
-                        station: gauge.key.clone(),
-                        metric: MetricKey::SnowDepth,
-                        level,
-                        since: from,
-                        until: Some(until),
-                        limit: PASS_BUCKETS,
-                    })
-                    .await?;
-                // The rate limiter's carried state: the newest estimate from **before** this
-                // pass's window. Re-read per pass, because the previous pass wrote one.
-                let previous = self.cache.estimate_before(&gauge.key, from).await?;
-                let rows = estimates(&series, previous);
-                // **The replace is bounded above as well as below**, which the one-level
-                // version did not need: a coarse phase must not delete the finer estimates
-                // that follow it, and `until` is where the next phase begins.
-                self.cache
-                    .replace_estimates(&gauge.key, from, Some(until), &rows)
-                    .await?;
-                written += rows.len();
-                if until >= phase_end {
-                    break;
-                }
-                // The next pass starts inside this one, by the smoothing overlap: its first
-                // samples are then limited against an estimate that is outside its own
-                // window.
-                from = until - overlap();
-            }
-        }
-        Ok(written)
-    }
-
-    /// `snowlast24`, `snowlast72` and the re-derived `snowseason`.
-    async fn totals(&self, gauge: &Gauge, now: DateTime<Utc>) -> Result<SnowPatch, StoreError> {
-        let last24 = self
-            .spread(gauge, now - chrono::Duration::hours(24))
-            .await?;
-        let last72 = self
-            .spread(gauge, now - chrono::Duration::hours(72))
-            .await?;
-        // §2a.7's 15-minute re-derivation of the season total. `snow:season` owns the
-        // column's daily recomputation; this is the same expression over the same handle,
-        // and the module documentation has why both exist.
-        let season = match units::season_start(now, gauge.zone) {
-            Some(start) => {
-                season_total(&self.cache, &gauge.key, start, gauge.season_adjustment).await?
-            }
-            None => None,
-        };
-        // **No `source_through`.** It has one owner, `snow:depth`, and the handle's own
-        // documentation has why: it is one column with one meaning, and two components whose
-        // newest buckets are at two cadences would overwrite each other's answer four times
-        // a minute -- 11:59 from the depth refresh, 11:45 from this one, 11:59 again. The
-        // fastest tier's is the one a staleness display wants.
-        Ok(SnowPatch {
-            last24,
-            last72,
-            season,
-            ..SnowPatch::NOTHING
-        })
-    }
-
-    /// `max - min` over one window of the estimate series, as served inches.
-    ///
-    /// `SmoothedComputer::computeAccumulation`. `None` for a window with no estimates in it,
-    /// which leaves the stored total alone rather than zeroing it — a gauge whose readings
-    /// stopped an hour ago has an *unknown* 24-hour total, and Go's `return 0, nil` on an
-    /// empty window claims it had no snow.
-    async fn spread(&self, gauge: &Gauge, from: DateTime<Utc>) -> Result<Option<f32>, StoreError> {
-        let Some(window) = self.cache.estimate_window(&gauge.key, from).await? else {
-            return Ok(None);
-        };
-        let spread = f64::from(window.max_in) - f64::from(window.min_in);
-        Ok(Some(units::serving_from_inches(spread.max(0.0))))
-    }
+/// The first instant after `at` that a stored timestamp can hold: the inclusive lower
+/// bound that means "after `at`".
+fn just_after(at: DateTime<Utc>) -> DateTime<Utc> {
+    at + chrono::Duration::microseconds(1)
 }
 
 /// The instant a retention horizon begins, or `None` for an unbounded level.
 fn horizon_start(now: DateTime<Utc>, horizon: Duration) -> Option<DateTime<Utc>> {
     let horizon = chrono::Duration::from_std(horizon).ok()?;
     now.checked_sub_signed(horizon)
-}
-
-/// The smoothing overlap as a `chrono` duration.
-fn overlap() -> chrono::Duration {
-    chrono::Duration::from_std(SMOOTHING_OVERLAP).unwrap_or_else(|_| chrono::Duration::hours(6))
-}
-
-/// One pass's estimates: the stored depth series, converted, smoothed and rate-limited.
-fn estimates(series: &[MeanBucket], previous: Option<DepthEstimate>) -> Vec<DepthEstimate> {
-    let pairs: Vec<(DateTime<Utc>, Option<f64>)> =
-        series.iter().map(|b| (b.bucket, b.mean)).collect();
-    // The carried estimate is the depth before this pass, so a dropout in the pass's first
-    // bucket reads against it rather than as bare ground.
-    let prior = previous.map(|p| f64::from(p.depth_in) * units::MM_PER_INCH);
-    let samples: Vec<smoothing::Sample> = threshold::depths_from(&pairs, prior)
-        .into_iter()
-        .map(|(at, depth_mm)| smoothing::Sample {
-            at,
-            depth_in: depth_mm / units::MM_PER_INCH,
-        })
-        .collect();
-    if samples.is_empty() {
-        return Vec::new();
-    }
-    let carried = previous.map(|prior| smoothing::Sample {
-        at: prior.bucket,
-        depth_in: f64::from(prior.depth_in),
-    });
-    let limited = smoothing::estimate(&samples, carried);
-    samples
-        .iter()
-        .zip(limited)
-        .map(|(sample, depth_in)| DepthEstimate {
-            bucket: sample.at,
-            depth_in: depth_in as f32,
-        })
-        .collect()
-}
-
-/// `max - first` over the estimate series since the season's start, as served inches.
-///
-/// `SmoothedComputer::ComputeSeasonal`, and the subtrahend is the **first** estimate rather
-/// than the smallest: a season that began with snow on the ground did not have that pack
-/// fall during it.
-///
-/// # An empty window is a known zero when the gauge has a series at all
-///
-/// `None` here leaves the stored total alone, and the only state that deserves it is a gauge
-/// the smoother has never run for. A gauge **with** a series and nothing in this season is
-/// the 1 October case, and it is the one that bites: on the day the season boundary moves,
-/// every estimate is suddenly older than it, so an unconditional `None` leaves last season's
-/// 182 inches on a frozen response — beside a correct `snowtoday: 0` — for the whole of
-/// October, until the first flake. Go reports zero.
-///
-/// So the two are told apart by whether the gauge has a newest estimate at all, which is one
-/// indexed lookup and the same question `Smoothing::estimate` already asks.
-async fn season_total(
-    cache: &Arc<dyn SnowCache>,
-    station: &StationKey,
-    start: DateTime<Utc>,
-    adjustment: Option<SeasonAdjustment>,
-) -> Result<Option<f32>, StoreError> {
-    // The operator's correction for snow that fell before the gauge measured it, in
-    // inches, and only if it belongs to the season being totalled
-    // ([`SeasonAdjustment::within`]).
-    //
-    // **Stays an `Option` rather than becoming a zero**, which is `ci/layers.toml`'s
-    // `one-zero-fill` rule and is right here for its own reason as well as the rule's:
-    // "there is no adjustment" and "the adjustment is zero" are different facts, the
-    // second is unrepresentable (the column's `CHECK` is `> 0`), and the branches below
-    // read differently for each.
-    let added_in: Option<f64> = adjustment
-        .and_then(|a| a.within(start))
-        .map(units::inches_from_mm);
-
-    let Some(window) = cache.estimate_window(station, start).await? else {
-        return match (cache.newest_estimate(station).await?, added_in) {
-            // Nothing measured in this season, so an adjustment is the whole of the total.
-            // This covers both the gauge with a series that predates the season and the
-            // gauge the smoother has never run for -- the deployed-late case, which is the
-            // one this setting exists for, and where the correction is an answer precisely
-            // because it does not depend on the sensor.
-            (_, Some(added)) => Ok(Some(units::serving_from_inches(added))),
-            // A series exists and none of it is in this season: nothing has fallen yet.
-            (Some(_), None) => Ok(Some(0.0)),
-            // The smoother has never run for this gauge, so the total is unknown and the
-            // stored one is left alone rather than overwritten.
-            (None, None) => Ok(None),
-        };
-    };
-    let accumulated = f64::from(window.max_in) - f64::from(window.first_in);
-    let measured = accumulated.max(0.0);
-    // **Added before the serving threshold, not after.** `serving_from_inches` zeroes
-    // anything under a tenth of an inch, and applying that to the measured and the added
-    // separately would let a hundredth of an inch of correction survive where a hundredth
-    // of an inch of snow does not. One sum, one threshold.
-    let total = match added_in {
-        Some(added) => measured + added,
-        None => measured,
-    };
-    Ok(Some(units::serving_from_inches(total)))
 }
 
 /// `snow:events`' body: the classified accumulation segments per chart range.
@@ -1366,64 +1123,6 @@ impl Events {
                 accumulation_mm: Some(segment.snow_mm as f32),
             })
             .collect())
-    }
-}
-
-/// `snow:season:<station>`'s body: the season total, recomputed at the station's own
-/// local 00:10.
-struct Season {
-    gauge: Gauge,
-    cache: Arc<dyn SnowCache>,
-    clock: Arc<dyn Clock>,
-}
-
-impl std::fmt::Debug for Season {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Season")
-            .field("station", &self.gauge.key)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Tick for Season {
-    fn tick<'a>(&'a mut self, _cx: &'a Cx) -> BoxFuture<'a, Result<(), ComponentError>> {
-        Box::pin(async move {
-            let now = self.clock.now();
-            let Some(start) = units::season_start(now, self.gauge.zone) else {
-                // Unreachable: `register` refuses a gauge with no zone.
-                return Ok(());
-            };
-            let season = season_total(
-                &self.cache,
-                &self.gauge.key,
-                start,
-                self.gauge.season_adjustment,
-            )
-            .await
-            .map_err(|e| {
-                ComponentError::tick(
-                    format!(
-                        "read snow gauge `{}`'s estimated depth series",
-                        self.gauge.key
-                    ),
-                    e,
-                )
-            })?;
-            let patch = SnowPatch {
-                season,
-                ..SnowPatch::NOTHING
-            };
-            write(&self.cache, &self.gauge, patch).await?;
-            if let Some(total) = season {
-                info!(
-                    station = %self.gauge.key,
-                    season_start = %start,
-                    inches = total,
-                    "recomputed the season snowfall total"
-                );
-            }
-            Ok(())
-        })
     }
 }
 

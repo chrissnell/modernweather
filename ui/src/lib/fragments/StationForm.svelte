@@ -12,7 +12,14 @@
   import { untrack } from 'svelte';
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
-  import { common, receivedFromPeer, stationKinds, stations as copy } from '$lib/copy';
+  import {
+    common,
+    receivedFromPeer,
+    referenceTemperatures,
+    stationKinds,
+    stations as copy
+  } from '$lib/copy';
+  import { config } from '$lib/live/config.svelte';
   import { shapeFor } from '$lib/live/stationform';
   import { Field, Notice, Section, Switch } from '$lib/ui';
 
@@ -75,11 +82,28 @@
       : storedSeason === 'ended'
         ? 'inches · that season has ended, so this no longer counts. Retype it or clear it.'
         : `inches · counting toward the ${storedSeason} season`;
+  // The station whose thermometer the snowfall totals consult; empty is none.
+  let snowRefStation = $state(seed?.snow_reference_temp_station ?? '');
+  let snowRefMetric = $state(seed?.snow_reference_temp_metric ?? 'out_temp');
+  // Every other station that is not itself a snow gauge -- and the stored choice, whatever
+  // it is, so opening the form never changes it.
+  const thermometerStations = $derived(
+    config.stations.filter(
+      (s) =>
+        s.key !== (seed?.key ?? key) &&
+        (s.kind !== 'snowgauge' || s.key === seed?.snow_reference_temp_station)
+    )
+  );
   let pollInterval = $state(seed?.poll_interval_seconds?.toString() ?? '');
   let sensorMapping = $state(seed?.sensor_mapping ?? '');
   let presentedKey = $state(seed?.presented_key ?? '');
 
   const shape = $derived(shapeFor(kind));
+
+  // The add page opened directly has not loaded the other stations yet.
+  $effect(() => {
+    if (shape.snow && !config.value) void config.load();
+  });
 
   // On a create, picking a type sets the connection that type uses. Tracked against the
   // type it was derived from (not emptiness), so switching Davis -> AirGradient re-derives.
@@ -151,6 +175,10 @@
       timezone: timezone || null,
       wind_dir_correction_degrees: shape.wind ? (num(windCorrection) ?? 0) : 0,
       snow_base_distance_mm: shape.snow ? num(snowBase) : null,
+      // Always sent, unlike the adjustment: `null` is "None", and leaving it out would
+      // keep whatever is stored.
+      snow_reference_temp_station: shape.snow && snowRefStation ? snowRefStation : null,
+      snow_reference_temp_metric: shape.snow && snowRefStation ? snowRefMetric : null,
       poll_interval_seconds: shape.polled ? num(pollInterval) : null,
       sensor_mapping: shape.sensorMapping ? sensorMapping || null : null,
       presented_key: shape.presentsIdentity ? presentedKey || null : null,
@@ -594,6 +622,45 @@
                 />
               {/snippet}
             </Field>
+            <Field
+              copy={copy.fields.snowReferenceStation}
+              error={err('snow_reference_temp_station')}
+            >
+              {#snippet children({ id, describedBy, invalid })}
+                <select
+                  {id}
+                  class="w-sm"
+                  bind:value={snowRefStation}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                >
+                  <option value="">{copy.thermometer.none}</option>
+                  {#each thermometerStations as s (s.key)}
+                    <option value={s.key}>{s.name}</option>
+                  {/each}
+                </select>
+              {/snippet}
+            </Field>
+            {#if snowRefStation}
+              <Field
+                copy={copy.fields.snowReferenceMetric}
+                error={err('snow_reference_temp_metric')}
+              >
+                {#snippet children({ id, describedBy, invalid })}
+                  <select
+                    {id}
+                    class="w-sm"
+                    bind:value={snowRefMetric}
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
+                  >
+                    {#each referenceTemperatures as m (m.name)}
+                      <option value={m.name}>{m.label}</option>
+                    {/each}
+                  </select>
+                {/snippet}
+              </Field>
+            {/if}
           {/if}
         </div>
       </Section>

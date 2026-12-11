@@ -41,8 +41,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use mw_component::{
     Alert, AlertReader, AlertStore, AlmanacCache, AlmanacRecord, BoxFuture, DepthEstimate,
-    EstimateWindow, Forecast, ForecastQuery, ForecastStore, SnowCache, SnowEvent, SnowPatch,
-    SnowTotals, StoreError,
+    Forecast, ForecastQuery, ForecastStore, SnowCache, SnowEvent, SnowIncrement, SnowPatch,
+    SnowTotals, StoreError, WalkCheckpoint,
 };
 use mw_types::StationKey;
 use sqlx::{PgPool, Row};
@@ -458,10 +458,8 @@ impl SnowCache for FrozenReads {
             // **No `stations` row yet is not a failure.** The row is created by the
             // station's first stored reading, and a gauge just added can be asked for its
             // season total (the operator's adjustment alone) before that lands. The foreign
-            // key used to refuse it, and `snow:season` then reported a fault until its next
-            // daily occurrence. Skipping is not a catch-up: the row is next created by
-            // `snow:depth` or `snow:smoothing`, whose insert writes `snowseason` as 0, and the
-            // season total arrives at `snow:season`'s next occurrence -- as it did before.
+            // key used to refuse it, and the component then reported a fault. Skipping loses
+            // nothing: `snow:depth` writes the same total again on its next tick.
             if done.rows_affected() == 0 {
                 tracing::info!(
                     station = %station,
@@ -470,45 +468,6 @@ impl SnowCache for FrozenReads {
                 );
             }
             Ok(())
-        })
-    }
-
-    fn newest_estimate<'a>(
-        &'a self,
-        station: &'a StationKey,
-    ) -> BoxFuture<'a, Result<Option<DepthEstimate>, StoreError>> {
-        Box::pin(async move {
-            // The `(station_id, bucket DESC)` index's whole purpose, and the reason this is
-            // not `max(bucket)`: the depth at that bucket is wanted too, and a `max()` plus
-            // a lookup is two statements against a table a writer is replacing rows in.
-            let row = sqlx::query(
-                "SELECT bucket, depth_in FROM snow_depth_estimates \
-                 WHERE station_id = $1 ORDER BY bucket DESC LIMIT 1",
-            )
-            .bind(station.as_str())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(classify)?;
-            estimate(row)
-        })
-    }
-
-    fn estimate_before<'a>(
-        &'a self,
-        station: &'a StationKey,
-        at: DateTime<Utc>,
-    ) -> BoxFuture<'a, Result<Option<DepthEstimate>, StoreError>> {
-        Box::pin(async move {
-            let row = sqlx::query(
-                "SELECT bucket, depth_in FROM snow_depth_estimates \
-                 WHERE station_id = $1 AND bucket < $2 ORDER BY bucket DESC LIMIT 1",
-            )
-            .bind(station.as_str())
-            .bind(at)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(classify)?;
-            estimate(row)
         })
     }
 
@@ -555,53 +514,135 @@ impl SnowCache for FrozenReads {
         })
     }
 
-    fn estimate_window<'a>(
+    fn estimate_series<'a>(
         &'a self,
         station: &'a StationKey,
         from: DateTime<Utc>,
-    ) -> BoxFuture<'a, Result<Option<EstimateWindow>, StoreError>> {
+        until: DateTime<Utc>,
+        width: std::time::Duration,
+    ) -> BoxFuture<'a, Result<Vec<DepthEstimate>, StoreError>> {
         Box::pin(async move {
-            // The first depth is a correlated `ORDER BY bucket LIMIT 1` rather than
-            // `min(depth_in)`: the season total is "the maximum, less the depth we started
-            // the season at", and on a season that began with snow on the ground those two
-            // are different numbers -- taking the minimum would count the existing pack as
-            // having fallen this season.
-            let row = sqlx::query(
-                "SELECT min(bucket), min(depth_in), max(depth_in), \
-                        (SELECT depth_in FROM snow_depth_estimates \
-                         WHERE station_id = $1 AND bucket >= $2 ORDER BY bucket LIMIT 1) \
-                 FROM snow_depth_estimates WHERE station_id = $1 AND bucket >= $2",
+            // The untimezoned `time_bucket`, which is the fixed grid from the epoch every
+            // aggregate level is on, so a bucket here is a bucket of `/span`'s.
+            let rows: Vec<(DateTime<Utc>, f32)> = sqlx::query_as(
+                "SELECT time_bucket(make_interval(secs => $4), bucket) AS b, \
+                        avg(depth_in)::real \
+                 FROM snow_depth_estimates \
+                 WHERE station_id = $1 AND bucket >= $2 AND bucket < $3 \
+                 GROUP BY b ORDER BY b",
             )
             .bind(station.as_str())
             .bind(from)
-            .fetch_one(&self.pool)
+            .bind(until)
+            .bind(width.as_secs_f64())
+            .fetch_all(&self.pool)
             .await
             .map_err(classify)?;
-            // An aggregate over no rows is one row of NULLs, so the emptiness is read off
-            // `min(bucket)` rather than off `fetch_optional`.
-            let Some(first_at): Option<DateTime<Utc>> =
-                row.try_get(0).map_err(StoreError::rejected)?
-            else {
-                return Ok(None);
-            };
-            let min_in: Option<f32> = row.try_get(1).map_err(StoreError::rejected)?;
-            let max_in: Option<f32> = row.try_get(2).map_err(StoreError::rejected)?;
-            let first_in: Option<f32> = row.try_get(3).map_err(StoreError::rejected)?;
-            // `depth_in` is `NOT NULL`, so a bucket exists and these do not: the three
-            // are `Some` whenever the first is, and a `None` here means this build and its
-            // schema disagree about the column's nullability.
-            match (min_in, max_in, first_in) {
-                (Some(min_in), Some(max_in), Some(first_in)) => Ok(Some(EstimateWindow {
-                    first_at,
-                    first_in,
-                    min_in,
-                    max_in,
-                })),
-                _ => Err(StoreError::rejected(std::io::Error::other(
-                    "snow_depth_estimates.depth_in answered NULL for a bucket that exists, \
-                     so this build and the schema disagree about that column being NOT NULL",
-                ))),
+            Ok(rows
+                .into_iter()
+                .map(|(bucket, depth_in)| DepthEstimate { bucket, depth_in })
+                .collect())
+        })
+    }
+
+    fn walk_checkpoint<'a>(
+        &'a self,
+        station: &'a StationKey,
+    ) -> BoxFuture<'a, Result<Option<WalkCheckpoint>, StoreError>> {
+        Box::pin(async move {
+            let row = sqlx::query(
+                "SELECT checkpoint_at, baseline_mm, previous_mm, counting \
+                 FROM snow_increment_progress WHERE station_id = $1",
+            )
+            .bind(station.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(classify)?;
+            row.map(|row| {
+                Ok(WalkCheckpoint {
+                    at: row.try_get("checkpoint_at")?,
+                    baseline_mm: row.try_get("baseline_mm")?,
+                    previous_mm: row.try_get("previous_mm")?,
+                    counting: row.try_get("counting")?,
+                })
+            })
+            .transpose()
+            .map_err(classify)
+        })
+    }
+
+    fn replace_increments<'a>(
+        &'a self,
+        station: &'a StationKey,
+        after: DateTime<Utc>,
+        rows: &'a [SnowIncrement],
+        checkpoint: WalkCheckpoint,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(classify)?;
+            sqlx::query("DELETE FROM snow_increments WHERE station_id = $1 AND at > $2")
+                .bind(station.as_str())
+                .bind(after)
+                .execute(&mut *tx)
+                .await
+                .map_err(classify)?;
+            if !rows.is_empty() {
+                let ats: Vec<DateTime<Utc>> = rows.iter().map(|r| r.at).collect();
+                let amounts: Vec<f32> = rows.iter().map(|r| r.amount_mm).collect();
+                sqlx::query(
+                    "INSERT INTO snow_increments (station_id, at, amount_mm) \
+                     SELECT $1, i.at, i.amount_mm \
+                     FROM UNNEST($2::timestamptz[], $3::real[]) AS i(at, amount_mm)",
+                )
+                .bind(station.as_str())
+                .bind(&ats)
+                .bind(&amounts)
+                .execute(&mut *tx)
+                .await
+                .map_err(classify)?;
             }
+            sqlx::query(
+                "INSERT INTO snow_increment_progress \
+                     (station_id, checkpoint_at, baseline_mm, previous_mm, counting) \
+                 VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (station_id) DO UPDATE SET \
+                     checkpoint_at = EXCLUDED.checkpoint_at, \
+                     baseline_mm = EXCLUDED.baseline_mm, \
+                     previous_mm = EXCLUDED.previous_mm, \
+                     counting = EXCLUDED.counting",
+            )
+            .bind(station.as_str())
+            .bind(checkpoint.at)
+            .bind(checkpoint.baseline_mm)
+            .bind(checkpoint.previous_mm)
+            .bind(checkpoint.counting)
+            .execute(&mut *tx)
+            .await
+            .map_err(classify)?;
+            tx.commit().await.map_err(classify)?;
+            Ok(())
+        })
+    }
+
+    fn increments_since<'a>(
+        &'a self,
+        station: &'a StationKey,
+        from: DateTime<Utc>,
+    ) -> BoxFuture<'a, Result<Vec<SnowIncrement>, StoreError>> {
+        Box::pin(async move {
+            let rows: Vec<(DateTime<Utc>, f32)> = sqlx::query_as(
+                "SELECT at, amount_mm FROM snow_increments \
+                 WHERE station_id = $1 AND at >= $2 ORDER BY at",
+            )
+            .bind(station.as_str())
+            .bind(from)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(classify)?;
+            Ok(rows
+                .into_iter()
+                .map(|(at, amount_mm)| SnowIncrement { at, amount_mm })
+                .collect())
         })
     }
 
@@ -723,15 +764,4 @@ impl AlmanacCache for FrozenReads {
             Ok(written)
         })
     }
-}
-
-/// One `(bucket, depth_in)` row as a [`DepthEstimate`].
-fn estimate(row: Option<sqlx::postgres::PgRow>) -> Result<Option<DepthEstimate>, StoreError> {
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    Ok(Some(DepthEstimate {
-        bucket: row.try_get(0).map_err(StoreError::rejected)?,
-        depth_in: row.try_get(1).map_err(StoreError::rejected)?,
-    }))
 }

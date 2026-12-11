@@ -276,22 +276,15 @@ impl SnowCache for DeadPool {
     ) -> mw_component::BoxFuture<'a, Result<(), mw_component::StoreError>> {
         Self::gone()
     }
-    fn newest_estimate<'a>(
+    fn estimate_series<'a>(
         &'a self,
         _station: &'a StationKey,
+        _from: chrono::DateTime<chrono::Utc>,
+        _until: chrono::DateTime<chrono::Utc>,
+        _width: std::time::Duration,
     ) -> mw_component::BoxFuture<
         'a,
-        Result<Option<mw_component::DepthEstimate>, mw_component::StoreError>,
-    > {
-        Self::gone()
-    }
-    fn estimate_before<'a>(
-        &'a self,
-        _station: &'a StationKey,
-        _at: chrono::DateTime<chrono::Utc>,
-    ) -> mw_component::BoxFuture<
-        'a,
-        Result<Option<mw_component::DepthEstimate>, mw_component::StoreError>,
+        Result<Vec<mw_component::DepthEstimate>, mw_component::StoreError>,
     > {
         Self::gone()
     }
@@ -304,13 +297,31 @@ impl SnowCache for DeadPool {
     ) -> mw_component::BoxFuture<'a, Result<(), mw_component::StoreError>> {
         Self::gone()
     }
-    fn estimate_window<'a>(
+    fn walk_checkpoint<'a>(
+        &'a self,
+        _station: &'a StationKey,
+    ) -> mw_component::BoxFuture<
+        'a,
+        Result<Option<mw_component::WalkCheckpoint>, mw_component::StoreError>,
+    > {
+        Self::gone()
+    }
+    fn replace_increments<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        _after: chrono::DateTime<chrono::Utc>,
+        _rows: &'a [mw_component::SnowIncrement],
+        _checkpoint: mw_component::WalkCheckpoint,
+    ) -> mw_component::BoxFuture<'a, Result<(), mw_component::StoreError>> {
+        Self::gone()
+    }
+    fn increments_since<'a>(
         &'a self,
         _station: &'a StationKey,
         _from: chrono::DateTime<chrono::Utc>,
     ) -> mw_component::BoxFuture<
         'a,
-        Result<Option<mw_component::EstimateWindow>, mw_component::StoreError>,
+        Result<Vec<mw_component::SnowIncrement>, mw_component::StoreError>,
     > {
         Self::gone()
     }

@@ -68,6 +68,8 @@ fn row(key: &str, claim: &str) -> StationRow {
         snow_base_distance_mm: None,
         snow_season_adjustment_mm: None,
         snow_season_adjustment_set_at: None,
+        snow_reference_temp_station: None,
+        snow_reference_temp_metric: None,
         wind_dir_correction_degrees: 0,
         presented_key: Some(claim.to_string()),
         ingest_secret_hash: None,

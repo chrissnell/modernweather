@@ -130,6 +130,116 @@ impl mw_component::ReadingStore for Recording {
     }
 }
 
+/// One `estimate_series` call: the range and the width it asked for.
+type EstimateQuery = (
+    chrono::DateTime<chrono::Utc>,
+    chrono::DateTime<chrono::Utc>,
+    std::time::Duration,
+);
+
+/// A snow cache that answers `estimate_series` from a list and records what it was asked.
+#[derive(Debug, Default)]
+struct Estimates {
+    rows: Vec<mw_component::DepthEstimate>,
+    asked: Mutex<Vec<EstimateQuery>>,
+    broken: bool,
+}
+
+impl Estimates {
+    fn of(rows: Vec<(chrono::DateTime<chrono::Utc>, f32)>) -> Arc<Self> {
+        Arc::new(Self {
+            rows: rows
+                .into_iter()
+                .map(|(bucket, depth_in)| mw_component::DepthEstimate { bucket, depth_in })
+                .collect(),
+            ..Self::default()
+        })
+    }
+
+    fn asked(&self) -> Vec<EstimateQuery> {
+        self.asked.lock().expect("not poisoned").clone()
+    }
+}
+
+impl SnowCache for Estimates {
+    fn totals<'a>(
+        &'a self,
+        _station: &'a StationKey,
+    ) -> BoxFuture<'a, Result<Option<mw_component::SnowTotals>, StoreError>> {
+        Recording::gone()
+    }
+    fn store_totals<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        _patch: mw_component::SnowPatch,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Recording::gone()
+    }
+    fn replace_estimates<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        _from: chrono::DateTime<chrono::Utc>,
+        _until: Option<chrono::DateTime<chrono::Utc>>,
+        _rows: &'a [mw_component::DepthEstimate],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Recording::gone()
+    }
+    fn estimate_series<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        from: chrono::DateTime<chrono::Utc>,
+        until: chrono::DateTime<chrono::Utc>,
+        width: std::time::Duration,
+    ) -> BoxFuture<'a, Result<Vec<mw_component::DepthEstimate>, StoreError>> {
+        self.asked
+            .lock()
+            .expect("not poisoned")
+            .push((from, until, width));
+        if self.broken {
+            return Recording::gone();
+        }
+        // The rows are seeded on the grid the test asks at, so the range is the whole of
+        // the bucketing.
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|r| r.bucket >= from && r.bucket < until)
+            .copied()
+            .collect();
+        Box::pin(async move { Ok(rows) })
+    }
+    fn walk_checkpoint<'a>(
+        &'a self,
+        _station: &'a StationKey,
+    ) -> BoxFuture<'a, Result<Option<mw_component::WalkCheckpoint>, StoreError>> {
+        Recording::gone()
+    }
+    fn replace_increments<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        _after: chrono::DateTime<chrono::Utc>,
+        _rows: &'a [mw_component::SnowIncrement],
+        _checkpoint: mw_component::WalkCheckpoint,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Recording::gone()
+    }
+    fn increments_since<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        _from: chrono::DateTime<chrono::Utc>,
+    ) -> BoxFuture<'a, Result<Vec<mw_component::SnowIncrement>, StoreError>> {
+        Recording::gone()
+    }
+    fn replace_events<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        _hours: u32,
+        _events: &'a [mw_component::SnowEvent],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Recording::gone()
+    }
+}
+
 #[derive(Debug)]
 struct Nowhere;
 
@@ -214,7 +324,22 @@ fn station() -> StationView {
     }
 }
 
+/// The snow gauge, by its configured type.
+fn snow_gauge() -> StationView {
+    StationView {
+        id: 2,
+        key: StationKey::new("snowgauge"),
+        name: "snowgauge".into(),
+        kind: "snowgauge".into(),
+        ..station()
+    }
+}
+
 fn handlers(store: Arc<Recording>) -> Arc<Handlers> {
+    handlers_with(store, None)
+}
+
+fn handlers_with(store: Arc<Recording>, snow: Option<Arc<Estimates>>) -> Arc<Handlers> {
     let access = CapabilityAccess::new(
         Arc::from(vec![
             Need::hard(Capability::LatestSnapshot),
@@ -238,7 +363,10 @@ fn handlers(store: Arc<Recording>) -> Arc<Handlers> {
             ),
             slot(Capability::ForecastStore, None),
             slot(Capability::AlertReader, None),
-            slot(Capability::SnowCache, None),
+            slot(
+                Capability::SnowCache,
+                snow.map(|s| published(Arc::new(s as Arc<dyn SnowCache>))),
+            ),
         ],
         Arc::new(Nowhere) as Arc<dyn CapabilityPublisher>,
     );
@@ -256,7 +384,7 @@ fn handlers(store: Arc<Recording>) -> Arc<Handlers> {
     Arc::new(Handlers {
         directory: Arc::new(Directory::new(
             vec![website()],
-            vec![station()],
+            vec![station(), snow_gauge()],
             Listener {
                 port: 18080,
                 tls: false,
@@ -411,4 +539,206 @@ async fn a_zero_span_is_an_empty_array() {
         "an empty window needs no query, and asking for one is how the sentinel got \
          confused with a real range"
     );
+}
+
+/// The instant `bucket(n, .., width)` is at.
+fn bucket_at(buckets_ago: i64, width: i64) -> chrono::DateTime<chrono::Utc> {
+    bucket(buckets_ago, 0.0, width).bucket
+}
+
+/// A bucket whose own `extrafloat1` column is `own`.
+fn bucket_with_float1(buckets_ago: i64, own: f64, width: i64) -> SpanBucket {
+    let column = mw_api_legacy::span::SPAN_COLUMNS
+        .iter()
+        .position(|c| *c == (mw_types::MetricKey::ExtraFloat1, mw_types::Agg::Mean))
+        .expect("declared");
+    let mut values = vec![None; column + 1];
+    values[column] = Some(own);
+    SpanBucket {
+        bucket: bucket_at(buckets_ago, width),
+        values,
+    }
+}
+
+/// Every element's `extrafloat1`, in order.
+fn float1s(body: &str) -> Vec<f64> {
+    let elements: Vec<serde_json::Value> = serde_json::from_str(body).expect("a JSON array");
+    elements
+        .iter()
+        .map(|e| e["extrafloat1"].as_f64().expect("a number"))
+        .collect()
+}
+
+/// **Q-7: a snow gauge's `extrafloat1` is the estimated depth for the element's bucket**,
+/// in inches, on the closed buckets and the still-filling one alike.
+#[tokio::test]
+async fn a_snow_gauges_span_carries_the_estimate_in_extrafloat1() {
+    // Twelve hours is the 5-minute band.
+    let store = Recording::new(Span {
+        prefix: vec![
+            bucket_with_float1(3, 9.0, 300),
+            bucket_with_float1(2, 9.0, 300),
+        ],
+        backfill: vec![bucket_with_float1(1, 9.0, 300)],
+        tail: Some(bucket_with_float1(0, 9.0, 300)),
+    });
+    let snow = Estimates::of(vec![
+        (bucket_at(3, 300), 7.4803),
+        // No estimate for the second bucket.
+        (bucket_at(1, 300), 7.52),
+        (bucket_at(0, 300), 0.04),
+    ]);
+    let h = handlers_with(Arc::clone(&store), Some(Arc::clone(&snow)));
+
+    let (status, body) = get(&h, "/span/12h?station=snowgauge").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        float1s(&body),
+        vec![7.5, 0.0, 7.5, 0.0],
+        "tenths of an inch; nothing where there is no estimate or under a tenth; and \
+         never the gauge's own column: {body}"
+    );
+    let asked = snow.asked();
+    assert_eq!(asked.len(), 1, "one read for the whole range");
+    assert_eq!(asked[0].2, std::time::Duration::from_secs(300));
+    assert_eq!(
+        asked[0].0,
+        store.queries()[0].since,
+        "from the first bucket"
+    );
+    assert!(asked[0].1 > bucket_at(0, 300), "through the filling one");
+}
+
+/// **Every other station's `extrafloat1` is its own reading**, and the estimates are not
+/// read for it: on an AirGradient that key is PM1.0.
+#[tokio::test]
+async fn a_station_that_is_not_a_snow_gauge_keeps_its_own_extrafloat1() {
+    let store = Recording::new(Span {
+        prefix: vec![bucket_with_float1(1, 3.5, 300)],
+        backfill: Vec::new(),
+        tail: Some(bucket_with_float1(0, 4.25, 300)),
+    });
+    let snow = Estimates::of(vec![(bucket_at(1, 300), 7.5), (bucket_at(0, 300), 7.5)]);
+    let h = handlers_with(Arc::clone(&store), Some(Arc::clone(&snow)));
+
+    let (status, body) = get(&h, "/span/12h?station=davis-full").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(float1s(&body), vec![3.5, 4.25], "{body}");
+    assert!(snow.asked().is_empty(), "nothing to join");
+
+    // And the bytes are the ones served with no snow cache at all.
+    let bare = handlers(Arc::clone(&store));
+    let (_, without) = get(&bare, "/span/12h?station=davis-full").await;
+    assert_eq!(body, without);
+}
+
+/// A snow gauge with no estimates serves `0` there, which the chart does not draw.
+#[tokio::test]
+async fn a_snow_gauge_with_no_estimates_serves_zero() {
+    let store = Recording::new(Span {
+        prefix: vec![bucket_with_float1(1, 9.0, 300)],
+        backfill: Vec::new(),
+        tail: Some(bucket_with_float1(0, 9.0, 300)),
+    });
+    let h = handlers_with(Arc::clone(&store), Some(Estimates::of(Vec::new())));
+    let (status, body) = get(&h, "/span/12h?station=snowgauge").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(float1s(&body), vec![0.0, 0.0], "{body}");
+}
+
+/// The 1-minute band is finer than the estimates, so each minute takes the estimate of the
+/// 5-minute bucket it falls in.
+#[tokio::test]
+async fn a_one_minute_span_reads_the_five_minute_estimate_it_falls_in() {
+    let store = Recording::new(Span {
+        prefix: (1..=6).rev().map(|n| bucket(n, 10.0, 60)).collect(),
+        backfill: Vec::new(),
+        tail: None,
+    });
+    let floor5 = |at: chrono::DateTime<chrono::Utc>| {
+        let s = at.timestamp();
+        chrono::DateTime::from_timestamp(s - s.rem_euclid(300), 0).expect("a real instant")
+    };
+    // An estimate for the 5-minute bucket the newest closed minute is in, and none before.
+    let newest = floor5(bucket_at(1, 60));
+    let snow = Estimates::of(vec![(newest, 7.5)]);
+    let h = handlers_with(Arc::clone(&store), Some(Arc::clone(&snow)));
+
+    let (status, body) = get(&h, "/span/1h?station=snowgauge").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let expected: Vec<f64> = (1..=6)
+        .rev()
+        .map(|n| {
+            if floor5(bucket_at(n, 60)) == newest {
+                7.5
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    assert_eq!(float1s(&body), expected, "{body}");
+    let asked = snow.asked();
+    assert_eq!(asked[0].2, std::time::Duration::from_secs(300));
+    assert_eq!(asked[0].0, floor5(asked[0].0), "from a 5-minute boundary");
+    assert!(asked[0].0 <= store.queries()[0].since);
+}
+
+/// **A cached prefix carries its estimates, and a hit reads them for the tail alone.**
+#[tokio::test]
+async fn a_cache_hit_reads_the_estimates_for_what_follows_the_prefix() {
+    let store = Recording::new(Span {
+        prefix: vec![bucket(2, 10.0, 300), bucket(1, 11.0, 300)],
+        backfill: Vec::new(),
+        tail: Some(bucket(0, 12.0, 300)),
+    });
+    let snow = Estimates::of(vec![
+        (bucket_at(2, 300), 7.5),
+        (bucket_at(1, 300), 7.5),
+        (bucket_at(0, 300), 7.6),
+    ]);
+    let h = handlers_with(Arc::clone(&store), Some(Arc::clone(&snow)));
+
+    let (_, first) = get(&h, "/span/12h?station=snowgauge").await;
+    let (_, second) = get(&h, "/span/12h?station=snowgauge").await;
+    assert_eq!(float1s(&first), vec![7.5, 7.5, 7.6], "{first}");
+    assert_eq!(first, second);
+    let queries = store.queries();
+    assert_eq!(
+        queries[1].since, queries[1].tail_start,
+        "the second was a hit"
+    );
+    let asked = snow.asked();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1].0, bucket_at(0, 300), "the tail's bucket alone");
+}
+
+/// **A prefix rendered while the estimates could not be read is not cached**, so the line
+/// comes back on the next request rather than after the TTL. The response is still a `200`
+/// with the rest of the element intact (**D-48**).
+#[tokio::test]
+async fn a_prefix_rendered_without_the_estimates_is_not_cached() {
+    let span = || Span {
+        prefix: vec![bucket(2, 10.0, 300), bucket(1, 11.0, 300)],
+        backfill: Vec::new(),
+        tail: None,
+    };
+    let broken = Arc::new(Estimates {
+        broken: true,
+        ..Estimates::default()
+    });
+    for snow in [None, Some(broken)] {
+        let store = Recording::new(span());
+        let h = handlers_with(Arc::clone(&store), snow);
+        for _ in 0..2 {
+            let (status, body) = get(&h, "/span/12h?station=snowgauge").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(float1s(&body), vec![0.0, 0.0], "{body}");
+            assert!(body.contains("\"otemp\":10"), "{body}");
+        }
+        let queries = store.queries();
+        assert!(
+            queries[1].since < queries[1].tail_start,
+            "the second request must miss"
+        );
+    }
 }

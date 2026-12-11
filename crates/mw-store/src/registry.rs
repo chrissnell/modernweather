@@ -818,6 +818,8 @@ mod tests {
             snow_base_distance_mm: Some(1500.0),
             snow_season_adjustment_mm: None,
             snow_season_adjustment_set_at: None,
+            snow_reference_temp_station: None,
+            snow_reference_temp_metric: None,
             wind_dir_correction_degrees: 0,
             transport_kind: Some("udp_in".into()),
             transport_dev: None,

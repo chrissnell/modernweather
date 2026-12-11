@@ -95,7 +95,7 @@
 //!
 //! **The snow tiers.** `/snow` is a second hot path with its own capability and its own
 //! refresh rates (W3 §2a.7), and `SnowCache` has no provider: `snapshot:snow`,
-//! `snow:events`, `snow:smoothing`, `snow:storm` and `snow:season` are M6-3's. So a
+//! `snow:depth` and `snow:events` are M6-3's. So a
 //! snapshot's `Staleness` can name `WindowedView` and not `SnowCache` today, which is the
 //! honest set rather than a capability nothing can revoke.
 //!

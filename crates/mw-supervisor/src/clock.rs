@@ -804,7 +804,7 @@ mod tests {
         let mut clock = Clock::new();
         let now = at("2026-11-10T04:00:00Z");
         let periodic = ComponentId::new("wu:backyard").unwrap();
-        let rollover = ComponentId::new("snow:season").unwrap();
+        let rollover = ComponentId::new("rain:rollover").unwrap();
         clock.arm(
             &periodic,
             &Trigger::every(Duration::from_secs(60), Duration::from_secs(30)),

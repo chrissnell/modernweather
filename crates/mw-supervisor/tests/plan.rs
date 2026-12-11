@@ -699,7 +699,7 @@ fn two_components_with_one_id_are_rejected() {
 #[test]
 fn a_calendar_without_a_time_zone_is_rejected() {
     let rollover = spec(
-        "snow:season",
+        "rain:rollover",
         Trigger::Calendar {
             spec: CronSpec::daily_at(LocalTime::new(0, 10)),
             tz: TzSource::Station {
@@ -736,7 +736,7 @@ fn a_calendar_without_a_time_zone_is_rejected() {
     );
 
     let with_zone = spec(
-        "snow:season",
+        "rain:rollover",
         Trigger::Calendar {
             spec: CronSpec::daily_at(LocalTime::new(0, 10)),
             tz: TzSource::Station {

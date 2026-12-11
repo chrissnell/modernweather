@@ -348,7 +348,7 @@ W1 assumption 12: these are not an optimisation that could be removed. `/almanac
 them directly, and `/almanac` returns `{}` rather than computing anything when its cache is empty.
 
 **Each one needs a writer, and for two milestones only one of them had one.** `snow_totals_cache`
-is maintained by the four `snow:*` components; `almanac_cache` was maintained by nothing, so the
+is maintained by `snow:depth`; `almanac_cache` was maintained by nothing, so the
 table existed with the right shape, held zero rows, and `/almanac` answered `{}` with a `200` —
 which is this very paragraph's required behaviour for an empty cache, reached by a route nobody
 intended. `almanac:records` (`mw_pipeline::almanac`) is the writer; `docs/reconciliation.md`
@@ -410,6 +410,50 @@ something filters on them, a shipped behaviour changes.
 Values are inches, which is what `/snow` serves — not the millimetres `snowdepth` carries on
 `/latest` (Q-4). The cache stores what its endpoint returns; the unit seam is W1's and W3's, and
 putting it in a column comment is how it stops being a surprise.
+
+#### `snow_increments` and `snow_increment_progress` — what the totals are summed from
+
+The counted snowfall `snow:depth` derives, and where its walk has got to. Every snowfall total
+`/snow` serves is a sum over `snow_increments`. The rows are the output of one continuous walk
+over the gauge's depth, resumed on each pass from the checkpoint in `snow_increment_progress`.
+Rows after the checkpoint are re-derived as hindsight arrives (a dip is only known to be a dip
+once the depth has come back); rows at or before it are final.
+
+```sql
+CREATE TABLE snow_increments (
+    station_id text        NOT NULL REFERENCES stations (station_id) ON DELETE CASCADE,
+    -- The bucket in which the rise was counted.
+    at         timestamptz NOT NULL,
+    -- Millimetres, like every snow quantity below the serving layer.
+    amount_mm  real        NOT NULL CHECK (amount_mm > 0),
+    PRIMARY KEY (station_id, at)
+);
+
+CREATE TABLE snow_increment_progress (
+    station_id    text             PRIMARY KEY REFERENCES stations (station_id) ON DELETE CASCADE,
+    -- Increments at or before this instant are final. It trails the present by a day,
+    -- which is more than the sixteen hours of hindsight a dip needs. No row for a gauge
+    -- that has never been derived, which is what starts the walk at the season's start.
+    checkpoint_at timestamptz      NOT NULL,
+    -- The walk's state after the last depth at or before `checkpoint_at`, so the next pass
+    -- resumes the same walk: the level the next rise is measured from, the last depth
+    -- seen (both NULL before any depth), and whether a rise was being counted.
+    baseline_mm   double precision,
+    previous_mm   double precision,
+    counting      boolean          NOT NULL DEFAULT false
+);
+```
+
+`snow_increments` is not a hypertable: a snowy season is a few thousand rows per gauge.
+
+#### `snow_depth_estimates` — the depth with the dips erased
+
+`(station_id, bucket, depth_in)`, a hypertable, in inches. `snow:depth` writes it in the same
+pass as the increments: it is the stored depth after any drop that recovers within eight hours
+has been filled to the level before it, which is the series the increments are counted from.
+`/span` serves it as a snow gauge's `extrafloat1`, and the website draws it as the estimated
+depth line. Rows are at the cadence they were derived at: 5-minute buckets, or hourly and daily
+ones for history that was older than the finer level's retention when it was first derived.
 
 ### 2.4 `extra jsonb` — the escape hatch, and the boundary that keeps it one
 

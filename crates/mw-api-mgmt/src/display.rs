@@ -688,6 +688,8 @@ mod tests {
             snow_base_distance_mm: None,
             snow_season_adjustment_in: None,
             snow_season_adjustment_season: None,
+            snow_reference_temp_station: None,
+            snow_reference_temp_metric: None,
             transport: TransportView::default(),
             sensor_mapping: None,
             poll_interval_seconds: None,

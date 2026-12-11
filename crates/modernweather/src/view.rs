@@ -26,7 +26,7 @@ use mw_api_mgmt::view::{
     StationView, StorageView, TransportView, WebsiteView,
 };
 use mw_api_mgmt::FieldError;
-use mw_store::SeasonAdjustmentWrite;
+use mw_store::{ReferenceTempWrite, SeasonAdjustmentWrite};
 use secrecy::ExposeSecret;
 use sqlx::SqlitePool;
 
@@ -144,6 +144,8 @@ pub fn of(cfg: &Config, generation: u64) -> ConfigView {
                     r.timezone.as_deref(),
                     now,
                 ),
+                snow_reference_temp_station: r.snow_reference_temp_station.clone(),
+                snow_reference_temp_metric: r.snow_reference_temp_metric.clone(),
                 transport: TransportView {
                     kind: r.transport_kind.clone(),
                     device: r.transport_dev.clone(),
@@ -518,6 +520,41 @@ fn inches_of(mm: f64) -> f64 {
     (mm / mw_pipeline::snow::units::MM_PER_INCH * 100.0).round() / 100.0
 }
 
+/// The thermometer a gauge's form named, as the decision a save makes about the two columns.
+///
+/// * the station field absent → [`ReferenceTempWrite::Keep`]: a body that does not mention
+///   the setting leaves the stored one alone.
+/// * `null` or blank → none.
+/// * a key → that station and the named reading, `out_temp` when none is named.
+///
+/// A station that is not a snow gauge has no totals to consult anything, so it stores none
+/// whatever it sent.
+fn reference_temp_write(station: &StationInput) -> ReferenceTempWrite {
+    if station.kind != SNOW_GAUGE {
+        return ReferenceTempWrite::Set(None);
+    }
+    match &station.snow_reference_temp_station {
+        None => ReferenceTempWrite::Keep,
+        Some(chosen) => ReferenceTempWrite::Set(
+            chosen
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .map(|k| {
+                    let metric = station
+                        .snow_reference_temp_metric
+                        .as_deref()
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or("out_temp");
+                    (k.to_string(), metric.to_string())
+                }),
+        ),
+    }
+}
+
+/// `stations.type` for a snow depth sensor.
+const SNOW_GAUGE: &str = "snowgauge";
+
 async fn station_write(
     key: String,
     station: &StationInput,
@@ -538,6 +575,25 @@ async fn station_write(
         ),
         None => None,
     };
+
+    // The two things about a gauge's thermometer that need the configuration: it is
+    // another station, and that station exists. Not a foreign key in the schema (its
+    // migration has why), so this is where a stale or mistyped key is refused.
+    let snow_reference_temp = reference_temp_write(station);
+    if let ReferenceTempWrite::Set(Some((other, _))) = &snow_reference_temp {
+        if *other == key {
+            return Err(vec![FieldError::new(
+                "snow_reference_temp_station",
+                "Pick a different station.",
+            )]);
+        }
+        if !station_exists(other, pool).await {
+            return Err(vec![FieldError::new(
+                "snow_reference_temp_station",
+                "That station no longer exists.",
+            )]);
+        }
+    }
 
     // Only an insert needs an owner, and only a node that has started has one to give.
     let owning_node_id = match station_exists(&key, pool).await {
@@ -588,6 +644,7 @@ async fn station_write(
             station.snow_season_adjustment_in,
             Utc::now().timestamp(),
         ),
+        snow_reference_temp,
         transport_kind: blank_to_none(&station.transport.kind),
         transport_dev: blank_to_none(&station.transport.device),
         transport_baud: station.transport.baud,
@@ -701,6 +758,45 @@ mod tests {
                 amount_mm: 18.0 * mw_pipeline::snow::units::MM_PER_INCH,
                 set_at: NOV_2026,
             }
+        );
+    }
+
+    /// The form states the thermometer on every save; a body that does not mention it keeps
+    /// the stored one; and only a snow gauge has one.
+    #[test]
+    fn a_thermometer_is_written_when_the_body_states_it() {
+        let gauge = |station: Option<Option<&str>>, metric: Option<&str>| {
+            super::reference_temp_write(&mw_api_mgmt::change::StationInput {
+                kind: "snowgauge".into(),
+                snow_reference_temp_station: station.map(|s| s.map(str::to_string)),
+                snow_reference_temp_metric: metric.map(str::to_string),
+                ..Default::default()
+            })
+        };
+        let set = |s: &str, m: &str| ReferenceTempWrite::Set(Some((s.into(), m.into())));
+
+        assert_eq!(gauge(None, None), ReferenceTempWrite::Keep);
+        assert_eq!(gauge(Some(None), None), ReferenceTempWrite::Set(None));
+        assert_eq!(gauge(Some(Some("")), None), ReferenceTempWrite::Set(None));
+        assert_eq!(
+            gauge(Some(Some("wx")), Some("extra_temp2")),
+            set("wx", "extra_temp2")
+        );
+        assert_eq!(
+            gauge(Some(Some("wx")), None),
+            set("wx", "out_temp"),
+            "the reading defaults to the outdoor temperature"
+        );
+
+        let weather = super::reference_temp_write(&mw_api_mgmt::change::StationInput {
+            kind: "davis".into(),
+            snow_reference_temp_station: Some(Some("wx".into())),
+            ..Default::default()
+        });
+        assert_eq!(
+            weather,
+            ReferenceTempWrite::Set(None),
+            "a station that is not a snow gauge stores none"
         );
     }
 
