@@ -84,6 +84,8 @@ struct Series {
     readings: BTreeMap<(String, String), Vec<MeanBucket>>,
     asked: Mutex<Vec<String>>,
     broken: bool,
+    /// Every read of another station's reading fails; the gauge's own depth answers.
+    broken_readings: bool,
 }
 
 impl Series {
@@ -152,6 +154,12 @@ impl ReadingStore for Series {
         // for.
         let seeded = if q.metric == MetricKey::SnowDepth {
             self.by_level.get(q.level.as_str())
+        } else if self.broken_readings {
+            return Box::pin(async {
+                Err(StoreError::unavailable(std::io::Error::other(
+                    "connection reset by peer",
+                )))
+            });
         } else {
             self.readings
                 .get(&(q.station.to_string(), format!("{:?}", q.metric)))
@@ -1763,6 +1771,62 @@ mod driven {
         assert!(stored.at > ahead, "and the checkpoint moves on");
         assert_eq!(stored.previous_mm, Some(150.0));
         assert!((cache.counted_mm() - 50.0).abs() < 0.01);
+    }
+
+    /// A reference thermometer that cannot be read fails the occurrence, and the depth and
+    /// the rate are written all the same: neither depends on the snowfall.
+    #[tokio::test]
+    async fn a_failed_derivation_still_writes_the_depth_and_the_rate() {
+        let minutes = buckets(
+            now() - chrono::Duration::minutes(59),
+            chrono::Duration::minutes(1),
+            &(0..60)
+                .map(|i| Some(if i < 30 { 200.0 } else { 254.0 }))
+                .collect::<Vec<_>>(),
+        );
+        let series = Series {
+            broken_readings: true,
+            ..Series::default()
+        }
+        .with(BucketLevel::Minute, minutes)
+        .with(BucketLevel::FiveMinute, ramp(now(), &STORM));
+        let referenced = Gauge {
+            reference_temp: Some(ReferenceTemp {
+                station: StationKey::new("wx"),
+                metric: MetricKey::OutTemp,
+            }),
+            ..gauge("snowgauge")
+        };
+        let cache = Arc::new(Cache::default());
+        let clock = TestClock::new(now());
+        let mut body = depth_for(referenced, series, &cache, &clock);
+        let e = body
+            .tick(&cx())
+            .await
+            .expect_err("the thermometer's read failed");
+        assert!(matches!(e, ComponentError::Tick { .. }), "{e:?}");
+        assert!(e.to_string().contains("snowgauge"), "{e}");
+
+        let patch = cache.only_patch();
+        assert_eq!(patch.depth, Some(10.0));
+        assert!(patch.fall_rate.is_some());
+        assert!(patch.source_through.is_some());
+        assert_eq!(patch.last24, None, "never derived, so no total is claimed");
+        assert_eq!(cache.derivations(), 0);
+
+        // With increments already stored, the totals over them are still written.
+        cache.counted(
+            now() - chrono::Duration::hours(30),
+            &[(now() - chrono::Duration::hours(2), 50.8)],
+        );
+        clock.advance(chrono::Duration::minutes(5));
+        body.tick(&cx())
+            .await
+            .expect_err("the thermometer's read failed");
+        let patch = cache.patches()[1];
+        assert_eq!(patch.depth, Some(10.0));
+        assert_eq!(patch.last24, Some(2.0));
+        assert_eq!(cache.derivations(), 0, "and nothing was replaced");
     }
 
     /// Four windows per gauge, each written — including an empty one, which is what removes the

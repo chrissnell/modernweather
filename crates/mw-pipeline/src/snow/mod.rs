@@ -610,13 +610,22 @@ impl Tick for Depth {
                 if cx.is_cancelled() {
                     return Err(ComponentError::Cancelled);
                 }
-                let patch = self.patch(gauge, now).await.map_err(|e| {
+                let (patch, failed) = self.patch(gauge, now).await.map_err(|e| {
                     // The station is in the message, not only in a log field: a shared
                     // component with two gauges fails for one of them, and an operator
                     // reading `last_error` has no other way to learn which.
                     ComponentError::tick(format!("read snow gauge `{}`'s buckets", gauge.key), e)
                 })?;
+                // Written before the failure is reported: the depth and the rate do not
+                // depend on the snowfall, and a thermometer that cannot be read must not
+                // freeze them.
                 write(&self.cache, gauge, patch).await?;
+                if let Some(e) = failed {
+                    return Err(ComponentError::tick(
+                        format!("count snow gauge `{}`'s snowfall", gauge.key),
+                        e,
+                    ));
+                }
             }
             Ok(())
         })
@@ -624,8 +633,15 @@ impl Tick for Depth {
 }
 
 impl Depth {
-    /// Every column of one gauge's totals row.
-    async fn patch(&self, gauge: &Gauge, now: DateTime<Utc>) -> Result<SnowPatch, StoreError> {
+    /// Every column of one gauge's totals row that could be computed, and the failure that
+    /// kept the snowfall totals out of it, if one did.
+    ///
+    /// `Err` is the minute read alone: with no depth and no rate there is nothing to write.
+    async fn patch(
+        &self,
+        gauge: &Gauge,
+        now: DateTime<Utc>,
+    ) -> Result<(SnowPatch, Option<StoreError>), StoreError> {
         // One minute-level read serves both the depth and the rate: the rate's older
         // sample is thirty minutes back and the lookback is an hour.
         let minutes = self
@@ -650,14 +666,23 @@ impl Depth {
         let depth = newest.and_then(|bucket| bucket.mean.map(units::serving_inches));
         let fall_rate = rate(&minutes, now);
 
-        self.derive(gauge, now).await?;
-        let snowfall = self.snowfall(gauge, now).await?;
-        Ok(SnowPatch {
-            depth,
-            fall_rate,
-            source_through: newest.map(|b| b.bucket),
-            ..snowfall
-        })
+        let derived = self.derive(gauge, now).await;
+        // Summed even when the derivation failed: the increments already stored are still
+        // the counted snowfall, and the windows over them move with the clock.
+        let (snowfall, failed) = match (derived, self.snowfall(gauge, now).await) {
+            (Ok(()), Ok(snowfall)) => (snowfall, None),
+            (Err(e), Ok(snowfall)) => (snowfall, Some(e)),
+            (Ok(()), Err(e)) | (Err(e), Err(_)) => (SnowPatch::NOTHING, Some(e)),
+        };
+        Ok((
+            SnowPatch {
+                depth,
+                fall_rate,
+                source_through: newest.map(|b| b.bucket),
+                ..snowfall
+            },
+            failed,
+        ))
     }
 
     /// Continue this gauge's walk from its checkpoint, if a 5-minute bucket has passed:
