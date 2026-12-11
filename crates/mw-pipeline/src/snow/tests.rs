@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use mw_component::{Access, DepthEstimate, EstimateWindow, SnowTotals, Strength};
+use mw_component::{Access, DepthEstimate, EstimateWindow, SnowIncrement, SnowTotals, Strength};
 
 use super::*;
 use crate::clock::TestClock;
@@ -199,6 +199,8 @@ struct Cache {
     patches: Mutex<Vec<SnowPatch>>,
     events: Mutex<Vec<(u32, Vec<SnowEvent>)>>,
     replacements: Mutex<Vec<Replacement>>,
+    increments: Mutex<BTreeMap<DateTime<Utc>, f32>>,
+    through: Mutex<Option<DateTime<Utc>>>,
 }
 
 impl Cache {
@@ -285,6 +287,45 @@ impl SnowCache for Cache {
             estimates.insert(row.bucket, row.depth_in);
         }
         Box::pin(async { Ok(()) })
+    }
+
+    fn increments_through<'a>(
+        &'a self,
+        _station: &'a StationKey,
+    ) -> BoxFuture<'a, Result<Option<DateTime<Utc>>, StoreError>> {
+        let through = *self.through.lock().expect("not poisoned");
+        Box::pin(async move { Ok(through) })
+    }
+
+    fn replace_increments<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        from: DateTime<Utc>,
+        through: DateTime<Utc>,
+        rows: &'a [SnowIncrement],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let mut increments = self.increments.lock().expect("not poisoned");
+        increments.retain(|&at, _| at < from);
+        for row in rows {
+            increments.insert(row.at, row.amount_mm);
+        }
+        *self.through.lock().expect("not poisoned") = Some(through);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn increments_since<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        from: DateTime<Utc>,
+    ) -> BoxFuture<'a, Result<Vec<SnowIncrement>, StoreError>> {
+        let rows = self
+            .increments
+            .lock()
+            .expect("not poisoned")
+            .range(from..)
+            .map(|(&at, &amount_mm)| SnowIncrement { at, amount_mm })
+            .collect();
+        Box::pin(async move { Ok(rows) })
     }
 
     fn estimate_window<'a>(

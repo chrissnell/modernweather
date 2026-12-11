@@ -290,6 +290,14 @@ seed() {
                            date_trunc('year', now()) - INTERVAL '1 hour',
                            INTERVAL '5 minutes') b;
 
+    INSERT INTO snow_increments (station_id, at, amount_mm)
+    VALUES ('reh-a', now() - INTERVAL '30 hours', 50.8),
+           ('reh-a', now() - INTERVAL '20 hours', 12.7);
+
+    -- Keyed by station alone, like alert_fetches.
+    INSERT INTO snow_increment_progress (station_id, derived_through)
+    VALUES ('reh-a', now() - INTERVAL '5 minutes');
+
     INSERT INTO snow_events (station_id, hours, start_time, end_time, event_type,
                              start_depth_mm, end_depth_mm, accumulation_mm)
     VALUES ('reh-a', 24,  now() - INTERVAL '20 hours', now() - INTERVAL '14 hours',

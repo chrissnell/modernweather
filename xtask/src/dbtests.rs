@@ -120,6 +120,9 @@ const DECLARED: &[&str] = &[
     // A just-added snow gauge's totals before its first reading: skipped, not a foreign-key
     // failure that faults `snow:season` until its next daily occurrence.
     "snow_totals_for_a_station_with_no_reading_yet_are_skipped",
+    // `snow_increments` and its watermark: the delete's `>=`, the foreign key, and the
+    // `None` a gauge never derived answers.
+    "snow_increments_are_replaced_from_an_instant_and_the_watermark_moves",
     // The weather page's alerts: `alert_fetches` and `AlertReader::current_alerts`. A fake
     // store cannot establish the transaction's shared `now()`, the foreign key, or the
     // `updated_at >= fetched_at` filter that hides a cancelled warning.

@@ -304,6 +304,34 @@ impl SnowCache for DeadPool {
     ) -> mw_component::BoxFuture<'a, Result<(), mw_component::StoreError>> {
         Self::gone()
     }
+    fn increments_through<'a>(
+        &'a self,
+        _station: &'a StationKey,
+    ) -> mw_component::BoxFuture<
+        'a,
+        Result<Option<chrono::DateTime<chrono::Utc>>, mw_component::StoreError>,
+    > {
+        Self::gone()
+    }
+    fn replace_increments<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        _from: chrono::DateTime<chrono::Utc>,
+        _through: chrono::DateTime<chrono::Utc>,
+        _rows: &'a [mw_component::SnowIncrement],
+    ) -> mw_component::BoxFuture<'a, Result<(), mw_component::StoreError>> {
+        Self::gone()
+    }
+    fn increments_since<'a>(
+        &'a self,
+        _station: &'a StationKey,
+        _from: chrono::DateTime<chrono::Utc>,
+    ) -> mw_component::BoxFuture<
+        'a,
+        Result<Vec<mw_component::SnowIncrement>, mw_component::StoreError>,
+    > {
+        Self::gone()
+    }
     fn estimate_window<'a>(
         &'a self,
         _station: &'a StationKey,

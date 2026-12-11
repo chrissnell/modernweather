@@ -1137,6 +1137,30 @@ pub trait SnowCache: Send + Sync + 'static {
         rows: &'a [DepthEstimate],
     ) -> BoxFuture<'a, Result<(), StoreError>>;
 
+    /// How far `snow:depth` has derived this gauge's increments. `None` for a gauge it
+    /// has never derived.
+    fn increments_through<'a>(
+        &'a self,
+        station: &'a mw_types::StationKey,
+    ) -> BoxFuture<'a, Result<Option<chrono::DateTime<chrono::Utc>>, StoreError>>;
+
+    /// Replace every increment at or after `from` with `rows`, and record `through`, in
+    /// one transaction.
+    fn replace_increments<'a>(
+        &'a self,
+        station: &'a mw_types::StationKey,
+        from: chrono::DateTime<chrono::Utc>,
+        through: chrono::DateTime<chrono::Utc>,
+        rows: &'a [SnowIncrement],
+    ) -> BoxFuture<'a, Result<(), StoreError>>;
+
+    /// Every increment at or after `from`, oldest first.
+    fn increments_since<'a>(
+        &'a self,
+        station: &'a mw_types::StationKey,
+        from: chrono::DateTime<chrono::Utc>,
+    ) -> BoxFuture<'a, Result<Vec<SnowIncrement>, StoreError>>;
+
     /// The first, smallest and largest estimate at or after `from`, in one statement.
     ///
     /// Four numbers because three different totals are three different combinations of
@@ -1328,6 +1352,15 @@ pub struct DepthEstimate {
     pub bucket: chrono::DateTime<chrono::Utc>,
     /// The estimated depth, inches.
     pub depth_in: f32,
+}
+
+/// One counted rise in snow depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnowIncrement {
+    /// The bucket the rise was counted in.
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// Millimetres.
+    pub amount_mm: f32,
 }
 
 /// What [`SnowCache::estimate_window`] answers: a window's first, smallest and largest.

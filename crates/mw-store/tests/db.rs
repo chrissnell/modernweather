@@ -3551,6 +3551,66 @@ async fn snow_totals_for_a_station_with_no_reading_yet_are_skipped() {
     .await;
 }
 
+/// **Replacing increments from an instant keeps what came before it, and moves the
+/// watermark in the same transaction.** A fake cannot establish the foreign key, the
+/// `>=` on the delete, or that a gauge never derived answers `None`.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn snow_increments_are_replaced_from_an_instant_and_the_watermark_moves() {
+    use mw_component::{SnowCache, SnowIncrement};
+
+    let station_id = "db-tests:snow-increments";
+    let pool = prepare(&[station_id]).await;
+    with_station(&pool, station_id).await;
+    let cache = mw_store::FrozenReads::new(pool.clone());
+    let station = StationKey::new(station_id);
+
+    let t = |h: i64| at(1_796_000_000 + h * 3600);
+    assert_eq!(cache.increments_through(&station).await.unwrap(), None);
+    let rows = [
+        SnowIncrement {
+            at: t(0),
+            amount_mm: 50.0,
+        },
+        SnowIncrement {
+            at: t(5),
+            amount_mm: 20.0,
+        },
+    ];
+    cache
+        .replace_increments(&station, t(0), t(6), &rows)
+        .await
+        .unwrap();
+    assert_eq!(
+        cache.increments_through(&station).await.unwrap(),
+        Some(t(6))
+    );
+    // Replacing from t(3) keeps t(0), drops t(5), and moves the watermark.
+    let later = [SnowIncrement {
+        at: t(7),
+        amount_mm: 5.0,
+    }];
+    cache
+        .replace_increments(&station, t(3), t(8), &later)
+        .await
+        .unwrap();
+    let got = cache.increments_since(&station, t(0)).await.unwrap();
+    assert_eq!(got, vec![rows[0], later[0]]);
+    assert_eq!(
+        cache.increments_since(&station, t(1)).await.unwrap(),
+        vec![later[0]]
+    );
+    assert_eq!(
+        cache.increments_through(&station).await.unwrap(),
+        Some(t(8))
+    );
+    touched(
+        &pool,
+        "snow_increments_are_replaced_from_an_instant_and_the_watermark_moves",
+    )
+    .await;
+}
+
 /// One alert for the alert-reader tests. `data` carries a realistic type code; the store
 /// does not read it.
 fn alert(

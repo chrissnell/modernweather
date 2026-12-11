@@ -118,8 +118,8 @@ pub use store::{
     BucketQuery, Bucketed, DepthEstimate, EstimateWindow, EventClass, ExtremeBucket, ExtremeQuery,
     Extremum, Forecast, ForecastQuery, ForecastStore, LatestQuery, MeanBucket, MeanSeriesQuery,
     Piece, RawExtreme, RawExtremeQuery, ReadingSink, ReadingStore, SeriesQuery, SnowCache,
-    SnowEvent, SnowPatch, SnowTotals, Span, SpanBucket, SpanColumn, SpanQuery, Store, StoreError,
-    Stored, TotalsQuery,
+    SnowEvent, SnowIncrement, SnowPatch, SnowTotals, Span, SpanBucket, SpanColumn, SpanQuery,
+    Store, StoreError, Stored, TotalsQuery,
 };
 pub use stream::{ReadingStream, ReadingSubscription, StreamError};
 pub use trigger::{

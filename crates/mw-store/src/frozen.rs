@@ -41,8 +41,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use mw_component::{
     Alert, AlertReader, AlertStore, AlmanacCache, AlmanacRecord, BoxFuture, DepthEstimate,
-    EstimateWindow, Forecast, ForecastQuery, ForecastStore, SnowCache, SnowEvent, SnowPatch,
-    SnowTotals, StoreError,
+    EstimateWindow, Forecast, ForecastQuery, ForecastStore, SnowCache, SnowEvent, SnowIncrement,
+    SnowPatch, SnowTotals, StoreError,
 };
 use mw_types::StationKey;
 use sqlx::{PgPool, Row};
@@ -552,6 +552,88 @@ impl SnowCache for FrozenReads {
             }
             tx.commit().await.map_err(classify)?;
             Ok(())
+        })
+    }
+
+    fn increments_through<'a>(
+        &'a self,
+        station: &'a StationKey,
+    ) -> BoxFuture<'a, Result<Option<DateTime<Utc>>, StoreError>> {
+        Box::pin(async move {
+            sqlx::query_scalar(
+                "SELECT derived_through FROM snow_increment_progress WHERE station_id = $1",
+            )
+            .bind(station.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(classify)
+        })
+    }
+
+    fn replace_increments<'a>(
+        &'a self,
+        station: &'a StationKey,
+        from: DateTime<Utc>,
+        through: DateTime<Utc>,
+        rows: &'a [SnowIncrement],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(classify)?;
+            sqlx::query("DELETE FROM snow_increments WHERE station_id = $1 AND at >= $2")
+                .bind(station.as_str())
+                .bind(from)
+                .execute(&mut *tx)
+                .await
+                .map_err(classify)?;
+            if !rows.is_empty() {
+                let ats: Vec<DateTime<Utc>> = rows.iter().map(|r| r.at).collect();
+                let amounts: Vec<f32> = rows.iter().map(|r| r.amount_mm).collect();
+                sqlx::query(
+                    "INSERT INTO snow_increments (station_id, at, amount_mm) \
+                     SELECT $1, i.at, i.amount_mm \
+                     FROM UNNEST($2::timestamptz[], $3::real[]) AS i(at, amount_mm)",
+                )
+                .bind(station.as_str())
+                .bind(&ats)
+                .bind(&amounts)
+                .execute(&mut *tx)
+                .await
+                .map_err(classify)?;
+            }
+            sqlx::query(
+                "INSERT INTO snow_increment_progress (station_id, derived_through) \
+                 VALUES ($1, $2) \
+                 ON CONFLICT (station_id) DO UPDATE SET derived_through = EXCLUDED.derived_through",
+            )
+            .bind(station.as_str())
+            .bind(through)
+            .execute(&mut *tx)
+            .await
+            .map_err(classify)?;
+            tx.commit().await.map_err(classify)?;
+            Ok(())
+        })
+    }
+
+    fn increments_since<'a>(
+        &'a self,
+        station: &'a StationKey,
+        from: DateTime<Utc>,
+    ) -> BoxFuture<'a, Result<Vec<SnowIncrement>, StoreError>> {
+        Box::pin(async move {
+            let rows: Vec<(DateTime<Utc>, f32)> = sqlx::query_as(
+                "SELECT at, amount_mm FROM snow_increments \
+                 WHERE station_id = $1 AND at >= $2 ORDER BY at",
+            )
+            .bind(station.as_str())
+            .bind(from)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(classify)?;
+            Ok(rows
+                .into_iter()
+                .map(|(at, amount_mm)| SnowIncrement { at, amount_mm })
+                .collect())
         })
     }
 
