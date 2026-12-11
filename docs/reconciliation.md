@@ -4381,7 +4381,8 @@ threshold and rounding; a 1-minute element takes the estimate of the 5-minute bu
 in. Any other station's `extrafloat1` is its own reading, as before. `snow:smoothing`, the
 quantile and rate-limit arithmetic, and `SnowCache::newest_estimate` and `estimate_before` are
 removed. A migration clears the old estimates, the increments and their progress, so the first
-tick re-derives the season once.
+tick re-derives the season once. The chart names the line for what it now is:
+"Estimated Depth (Dips Removed)".
 
 *What that leaves.* The line is not Go's: Go's followed the gauge into a dip, smoothed, and this
 one stays at the level before it. At the newest reading it is the highest depth of the last

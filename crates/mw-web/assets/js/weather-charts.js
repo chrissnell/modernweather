@@ -419,9 +419,9 @@ const WeatherCharts = (function() {
 
         if (chartType === 'snowdepth' && snowData) {
             return [{
-                name: "Estimated Depth (Smoothed)",
+                name: "Estimated Depth (Dips Removed)",
                 data: snowData.map(item => [item.ts, item.extrafloat1]).filter(item => item[1] > 0),
-                color: 'rgb(255, 127, 80)',  // Coral/orange color for smoothed
+                color: 'rgb(255, 127, 80)',  // Coral/orange, to stand apart from the measured depth
                 dashStyle: 'Dot',
                 lineWidth: 2
             }];
