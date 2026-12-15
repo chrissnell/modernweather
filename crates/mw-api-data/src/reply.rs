@@ -47,31 +47,35 @@ pub fn matches(etag: &str, headers: &HeaderMap) -> bool {
         .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == etag)
 }
 
-/// `body` as JSON with `Cache-Control: cache`, or `304` when the request already holds
-/// `etag`.
+/// `body` as JSON with `Cache-Control: cache` and an `ETag` over `tag` and the body's
+/// bytes, or `304` when the request already holds that tag.
+///
+/// `tag` carries what the bytes do not show, such as the website and the units asked for,
+/// so two requests share a tag only when they would share a body.
 pub fn json<T: Serialize>(
     body: &T,
     cache: &'static str,
-    etag: Option<&str>,
+    mut tag: Tag,
     request: &HeaderMap,
 ) -> Response<Body> {
-    if let Some(tag) = etag {
-        if matches(tag, request) {
-            return with_headers(
-                Response::new(Body::empty()),
-                StatusCode::NOT_MODIFIED,
-                cache,
-                etag,
-            );
-        }
-    }
-    match serde_json::to_vec(body) {
-        Ok(bytes) => bytes_response(bytes, cache, etag),
+    let bytes = match serde_json::to_vec(body) {
+        Ok(bytes) => bytes,
         Err(e) => {
             tracing::warn!(err = %e, "a v2 body could not be encoded");
-            ApiError::Unavailable("The response could not be built.".into()).into_response()
+            return ApiError::Unavailable("The response could not be built.".into())
+                .into_response();
         }
+    };
+    let etag = tag.add(&bytes).finish();
+    if matches(&etag, request) {
+        return with_headers(
+            Response::new(Body::empty()),
+            StatusCode::NOT_MODIFIED,
+            cache,
+            Some(&etag),
+        );
     }
+    bytes_response(bytes, cache, Some(&etag))
 }
 
 /// Bytes already serialised as JSON.
@@ -138,14 +142,23 @@ mod tests {
 
     #[test]
     fn a_matching_request_gets_304_with_the_tag() {
+        let body = serde_json::json!({"a": 1});
+        let first = json(&body, SHORT, Tag::new(), &HeaderMap::new());
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers()[header::CONTENT_TYPE], "application/json");
+        let etag = first.headers()[header::ETAG].clone();
+
         let mut h = HeaderMap::new();
-        h.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"v2-1\""));
-        let r = json(&serde_json::json!({}), SHORT, Some("\"v2-1\""), &h);
+        h.insert(header::IF_NONE_MATCH, etag.clone());
+        let r = json(&body, SHORT, Tag::new(), &h);
         assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
-        assert_eq!(r.headers()[header::ETAG], "\"v2-1\"");
+        assert_eq!(r.headers()[header::ETAG], etag);
         assert_eq!(r.headers()[header::CACHE_CONTROL], SHORT);
-        let r = json(&serde_json::json!({}), SHORT, Some("\"v2-2\""), &h);
-        assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(r.headers()[header::CONTENT_TYPE], "application/json");
+
+        let changed = json(&serde_json::json!({"a": 2}), SHORT, Tag::new(), &h);
+        assert_eq!(changed.status(), StatusCode::OK);
+        let mut other = Tag::new();
+        other.add("metric");
+        assert_eq!(json(&body, SHORT, other, &h).status(), StatusCode::OK);
     }
 }

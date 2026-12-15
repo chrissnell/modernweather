@@ -12,7 +12,11 @@ pub mod component;
 pub mod config;
 pub mod error;
 pub mod params;
+pub mod reading;
 pub mod reply;
+pub mod station;
+#[cfg(test)]
+mod testing;
 
 pub use component::{
     manifest, register, route_table, routes, Ask, DataPlanError, Handlers, RouteState, Source, ID,

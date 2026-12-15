@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, Response, Uri};
 use axum::routing::get;
 use axum::Router;
@@ -106,7 +106,11 @@ impl RouteState {
     }
 }
 
-const PATHS: [&str; 1] = ["/data/v2/metrics"];
+const PATHS: [&str; 3] = [
+    "/data/v2/stations",
+    "/data/v2/stations/{station}",
+    "/data/v2/metrics",
+];
 
 pub fn manifest() -> RouteManifest {
     RouteManifest::new(
@@ -120,6 +124,8 @@ pub fn manifest() -> RouteManifest {
 
 pub fn routes(state: Arc<RouteState>) -> Router {
     Router::new()
+        .route("/data/v2/stations", get(stations))
+        .route("/data/v2/stations/{station}", get(station))
         .route("/data/v2/metrics", get(metrics))
         .with_state(state)
 }
@@ -191,6 +197,29 @@ async fn metrics(
     answer!(state, uri, headers, None, |ask| Ok::<_, ApiError>(
         crate::catalogue::respond(ask.headers)
     ))
+}
+
+async fn stations(
+    State(state): State<Arc<RouteState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::station::handle_list(&ask).await
+    })
+}
+
+async fn station(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::station::handle_one(&ask, &id).await
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -421,7 +450,7 @@ mod tests {
 
     #[test]
     fn the_digest_follows_the_units_and_every_row() {
-        let base = plan(&cfg())[0].config_digest.clone();
+        let base = plan(&cfg())[0].config_digest;
         let mut metric = cfg();
         metric.websites[0].units = UnitChoice::from_preset(Preset::Metric);
         assert_ne!(plan(&metric)[0].config_digest, base, "the website's units");

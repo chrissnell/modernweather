@@ -1591,6 +1591,7 @@ dependencies = [
  "chrono",
  "mw-component",
  "mw-http",
+ "mw-pipeline",
  "mw-types",
  "serde",
  "serde_json",

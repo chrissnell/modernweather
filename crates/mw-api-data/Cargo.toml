@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 mw-types.workspace = true
 mw-component.workspace = true
+# Derived values, sun and moon, and alert parsing, shared with the legacy surface.
+mw-pipeline.workspace = true
 mw-http.workspace = true
 
 axum.workspace = true
