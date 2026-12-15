@@ -530,6 +530,38 @@ expresses it as `[metric.legacy_aggregate_rest_keys] total = ["period_rain"]` โ€
 that names an aggregate rather than a value. `ci/db/verify-seed.sql` V-6 asserts that the total rolls
 up to the same number at all four levels, which a mean would not.
 
+### 2.7 The v2 data API: no TimescaleDB change, one config migration
+
+The v2 data API (`docs/data-api-v2.md`) adds nothing to TimescaleDB. Its derived metrics have
+no column (`docs/metric-registry.md` ยง1.8), and its history reads the existing summary tables
+through `ReadingStore::range`, using the `_sum`/`_count`, `_min`, `_max`, `_total` and circular
+columns as they are so buckets merge exactly into coarser steps. Retention is unchanged; when a
+range starts before the chosen level still holds it, the read moves to the next coarser level.
+
+The config database (SQLite) gets one migration,
+`migrations/config/20261214120000_data_api_v2.sql`:
+
+**Website unit columns.** `website.unit_preset` (`TEXT NOT NULL DEFAULT 'us'`, one of `us`,
+`metric`, `uk`, `canada`, `metric_ms`) and six nullable overrides, `unit_temperature`,
+`unit_speed`, `unit_pressure`, `unit_rain`, `unit_snow` and `unit_distance`, each `CHECK`ed
+against its quantity's codes. `NULL` means "what the preset says". Existing websites get `us`,
+which is what they served before.
+
+**`stations.id` is `INTEGER PRIMARY KEY AUTOINCREMENT`.** Without `AUTOINCREMENT` SQLite reuses
+the highest id after that station is deleted, and v2 clients hold station ids in links and
+bookmarks. SQLite only adds `AUTOINCREMENT` by rebuilding the table. The copy sets
+`sqlite_sequence` to today's highest id; ids above it deleted earlier are recorded nowhere and
+stay unprotected.
+
+The rebuild runs inside the ordinary transaction sqlx gives every SQLite migration (sqlx-sqlite
+0.8 ignores `-- no-transaction`), where `PRAGMA foreign_keys = OFF` has no effect. Dropping the
+old table with keys on would cascade into `station_service` and `mqtt_station` and null the
+websites' station keys, so the migration saves those rows to temporary tables, switches the
+websites' snow and air-quality features off for the drop (their `CHECK`s require a station),
+and puts everything back once `stations` exists again under its name. The `ADD COLUMN`s come
+first so that a second application fails before anything destructive, which is what
+`ci/db/migrate-twice.sh` checks; the script needed no change.
+
 ---
 
 ## 3. The correctness constraints handed to me by name

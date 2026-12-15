@@ -162,6 +162,19 @@ that matters; it is enforced by §1.4.
 | `mw-api-mgmt` | W5's server half: 46 routes over `ConfigAdmin` + `ComponentControl`. Stubbed by this work item, designed by W5. | `mw-store` directly (it uses `ConfigAdmin`), `mw-pipeline`. |
 | `crates/modernweather` | **The binary.** Parses arguments, opens SQLite, installs the subscriber, calls `plan()`, runs the supervisor. The only crate that may depend on all the others, and the only one that may depend on `anyhow`. | — |
 
+**Why `WeatherData` is in `mw-api-data` and not `mw-grpc`.** `mw-api-data` sits beside
+`mw-api-legacy` in the `surface` layer, and so does `mw-grpc`; `ci/layers.toml` allows a crate
+to depend only on a strictly lower layer, so `mw-grpc` cannot call the v2 query layer. The
+gRPC service `modernweather.data.v2.WeatherData` therefore lives in the crate whose query
+layer it serves (`crates/mw-api-data/src/grpc/`), written over `tonic::server::Grpc` with
+`tonic_prost::ProstCodec` and mounted as `POST` routes in `api:data`'s own route table — the
+pattern `mw-collector` already uses for `collector.v1.Collector`. `mw-proto` generates its
+messages from `crates/mw-proto/proto/data_v2.proto` and the generated
+`generated/proto/data_v2_values.proto`. The request's `:authority` resolves the website as an
+HTTP `Host` does, so JSON and gRPC share one scope and one set of default units.
+`WatchReadings` spawns no task (§3.2): it drives one `LatestSnapshot` watch per station inside
+the response stream, and ends with `UNAVAILABLE` when `api:data` stops.
+
 W8's `ci/release.toml` already names `crates/modernweather/Cargo.toml` and a binary called
 `modernweather`; that is satisfied exactly, and `[package.metadata.deb]` / `[package.metadata.generate-rpm]`
 go into that manifest verbatim from `docs/release.md` §6.
@@ -765,6 +778,16 @@ pub struct TimescaleSink { pool: PgPool, stmt: PreparedInsert }
 triple the encoder declared, so an encoder cannot read a window it did not declare — which is what
 makes the declaration table reviewable against the protocol specification rather than merely
 documentation.
+
+**The v2 data API (`api:data`, `docs/data-api-v2.md`) reads the same three shapes.** Its current
+readings come from `LatestSnapshot`, falling back to `ReadingStore::latest` over the last 24 hours
+for a station with no snapshot. Its history comes from `ReadingStore::range`, added for it: buckets
+at any level over `[from, until)` as mergeable partials (`Partial::{Mean{sum,count}, Min, Max,
+Total, Circular{sin,cos,count}}`), so the API can join buckets into any whole-multiple step, plus
+the unfinished tail computed from raw when the range reaches now, as `/span` does. `span` is
+unchanged. Derived values (gust, rain and snow totals, dew point, feels-like, AQI) are computed
+in one place, `mw_pipeline::derived`, which the legacy `/latest` render also reads, so the two
+APIs cannot disagree.
 
 ### 2a.2 `LatestSnapshot`
 
