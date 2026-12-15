@@ -214,6 +214,9 @@ const WeatherCharts = (function() {
             title: {
                 text: null  // Remove duplicate title
             },
+            // A history has a slot for every step; a station reporting less often than
+            // the step leaves empty ones, which the line passes over as /span's did.
+            plotOptions: { series: { connectNulls: true } },
             xAxis: {
                 ...baseOptions.xAxis,
                 plotBands: customOptions.xAxisPlotBands || []  // Support custom plotBands
