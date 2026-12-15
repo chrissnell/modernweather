@@ -173,6 +173,7 @@ impl Vocabulary {
         match family {
             "db" => "the weather database".to_string(),
             "http" => "the web server".to_string(),
+            "api" if s == "api:data" => "the weather data feed".to_string(),
             "api" => "the phone app and legacy API".to_string(),
             "writer" => "saving readings".to_string(),
             "window" => "recent-conditions calculations".to_string(),
@@ -217,6 +218,14 @@ impl Vocabulary {
             // the diagnostics page with nothing to tell them apart.
             "http" => Display {
                 name: "Web server".into(),
+                qualifier: None,
+                section: Section::Website,
+                href: "/website".into(),
+            },
+            // `api:data`, the v2 API, restarts when a website's units change, so a units-only
+            // save previews as restarting it rather than as "Nothing changes."
+            "api" if rest == "data" => Display {
+                name: "Weather data feed".into(),
                 qualifier: None,
                 section: Section::Website,
                 href: "/website".into(),
@@ -793,6 +802,7 @@ mod tests {
         let name = |s: &str| v.describe(&id(s)).one_line();
 
         assert_ne!(name("http:listener"), name("api:legacy"));
+        assert_ne!(name("api:data"), name("api:legacy"));
         assert_ne!(name("snapshot:latest"), name("snapshot:warm"));
 
         // A named site is called what the operator called it.
@@ -857,6 +867,7 @@ mod tests {
         for s in [
             "http:listener",
             "api:legacy",
+            "api:data",
             "web:static",
             "db:postgres",
             "writer:timescale",
@@ -898,6 +909,10 @@ mod tests {
         assert_eq!(
             v.thing_in_sentence(&id("snapshot:latest")),
             "current conditions"
+        );
+        assert_eq!(
+            v.thing_in_sentence(&id("api:data")),
+            "the weather data feed"
         );
         assert_eq!(
             v.thing_in_sentence(&id("almanac:records")),
@@ -972,6 +987,7 @@ mod tests {
         ];
         for raw in [
             "api:legacy",
+            "api:data",
             "http:listener",
             "web:site:1",
             "db:postgres",
