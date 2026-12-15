@@ -23,6 +23,7 @@ use tracing::info;
 
 use crate::config::{DataConfig, Directory, StationView, WebsiteView};
 use crate::error::{ApiError, NO_WEBSITE};
+use crate::history_cache::HistoryCache;
 use crate::params::Query;
 
 pub const ID: &str = "api:data";
@@ -51,6 +52,7 @@ pub struct Handlers {
     pub forecasts: Source<Arc<dyn ForecastStore>>,
     pub alerts: Source<Arc<dyn AlertReader>>,
     pub snow: Source<Arc<dyn SnowCache>>,
+    pub history_cache: HistoryCache,
 }
 
 impl std::fmt::Debug for Handlers {
@@ -106,13 +108,14 @@ impl RouteState {
     }
 }
 
-const PATHS: [&str; 8] = [
+const PATHS: [&str; 9] = [
     "/data/v2/stations",
     "/data/v2/stations/{station}",
     "/data/v2/stations/{station}/reading",
     "/data/v2/stations/{station}/forecast",
     "/data/v2/stations/{station}/alerts",
     "/data/v2/stations/{station}/almanac",
+    "/data/v2/stations/{station}/history",
     "/data/v2/readings",
     "/data/v2/metrics",
 ];
@@ -135,6 +138,7 @@ pub fn routes(state: Arc<RouteState>) -> Router {
         .route("/data/v2/stations/{station}/forecast", get(forecast))
         .route("/data/v2/stations/{station}/alerts", get(alerts))
         .route("/data/v2/stations/{station}/almanac", get(almanac))
+        .route("/data/v2/stations/{station}/history", get(history))
         .route("/data/v2/readings", get(readings))
         .route("/data/v2/metrics", get(metrics))
         .with_state(state)
@@ -291,6 +295,18 @@ async fn almanac(
     })
 }
 
+async fn history(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::history::handle(&ask, &id).await
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DataPlanError {
     #[error("`{ID}` is not a usable component id")]
@@ -335,6 +351,7 @@ pub fn register<C: DataConfig>(cfg: &C, out: &mut Vec<ComponentSpec>) -> Result<
                         forecasts: Source::Deferred(cx.deferred::<Arc<dyn ForecastStore>>()?),
                         alerts: Source::Deferred(cx.deferred::<Arc<dyn AlertReader>>()?),
                         snow: Source::Deferred(cx.deferred::<Arc<dyn SnowCache>>()?),
+                        history_cache: HistoryCache::new(),
                     };
                     info!(
                         websites = handlers.directory.websites().len(),

@@ -9,9 +9,9 @@ use chrono::{DateTime, Utc};
 use mw_component::{
     Alert, AlertReader, AlmanacQuery, AlmanacRecord, BoxFuture, Bucket, BucketQuery, Bucketed,
     DepthEstimate, ExtremeBucket, ExtremeQuery, Forecast, ForecastQuery, ForecastStore, Generation,
-    LatestQuery, LatestSnapshot, MeanBucket, MeanSeriesQuery, PayloadRev, Range, RangeQuery,
-    RawExtreme, RawExtremeQuery, ReadingSink, ReadingStore, Resolved, SeriesQuery, Snapshot,
-    SnapshotKey, SnapshotRender, SnapshotSource, SnapshotTable, SnowCache, SnowEvent,
+    LatestQuery, LatestSnapshot, MeanBucket, MeanSeriesQuery, PayloadRev, Range, RangeBucket,
+    RangeQuery, RawExtreme, RawExtremeQuery, ReadingSink, ReadingStore, Resolved, SeriesQuery,
+    Snapshot, SnapshotKey, SnapshotRender, SnapshotSource, SnapshotTable, SnowCache, SnowEvent,
     SnowIncrement, SnowPatch, SnowTotals, Span, SpanQuery, Staleness, StationMeta, Store,
     StoreError, Stored, TotalsQuery, WalkCheckpoint,
 };
@@ -31,7 +31,11 @@ pub struct Db {
     pub forecasts: HashMap<(StationKey, u32), Forecast>,
     pub alerts: HashMap<StationKey, Vec<Alert>>,
     pub snow: HashMap<StationKey, SnowTotals>,
+    /// Level buckets `range` answers from, whatever the level asked.
+    pub history: HashMap<StationKey, Vec<RangeBucket>>,
     pub asked: Mutex<Vec<String>>,
+    /// Every `range` query, shared so a test can read it after `World::handlers`.
+    pub ranges: Arc<Mutex<Vec<RangeQuery>>>,
 }
 
 impl Db {
@@ -94,8 +98,20 @@ impl ReadingStore for Db {
     fn span<'a>(&'a self, _q: SpanQuery) -> BoxFuture<'a, Result<Span, StoreError>> {
         self.unused()
     }
-    fn range<'a>(&'a self, _q: RangeQuery) -> BoxFuture<'a, Result<Range, StoreError>> {
-        self.unused()
+    fn range<'a>(&'a self, q: RangeQuery) -> BoxFuture<'a, Result<Range, StoreError>> {
+        self.ranges.lock().expect("not poisoned").push(q.clone());
+        self.answer(|| {
+            let mut out = Range::default();
+            let prefix_end = q.until.min(q.tail_start);
+            for b in self.history.get(&q.station).into_iter().flatten() {
+                if b.bucket >= q.from && b.bucket < prefix_end {
+                    out.prefix.push(b.clone());
+                } else if b.bucket == q.tail_start && q.until > q.tail_start {
+                    out.tail = Some(b.clone());
+                }
+            }
+            out
+        })
     }
     fn almanac<'a>(
         &'a self,
@@ -304,6 +320,7 @@ impl World {
             forecasts: Source::Fixed(db.clone().map(|d| d as Arc<dyn ForecastStore>)),
             alerts: Source::Fixed(db.clone().map(|d| d as Arc<dyn AlertReader>)),
             snow: Source::Fixed(db.map(|d| d as Arc<dyn SnowCache>)),
+            history_cache: crate::history_cache::HistoryCache::new(),
         })
     }
 }

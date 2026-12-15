@@ -4,8 +4,8 @@
 //!
 //! One query layer, served as JSON at `/data/v2`. Each endpoint's module has a function
 //! that answers with a typed body (`station::describe`, `reading::reading`,
-//! `forecast::forecast`, …) and a thin JSON handler over it, so the gRPC service can serve
-//! the same bodies.
+//! `forecast::forecast`, `history::plan` and `history::read`, …) and a thin JSON handler
+//! over it, so the gRPC service can serve the same bodies.
 
 pub mod alerts;
 pub mod almanac;
@@ -14,6 +14,8 @@ pub mod component;
 pub mod config;
 pub mod error;
 pub mod forecast;
+pub mod history;
+pub mod history_cache;
 pub mod params;
 pub mod reading;
 pub mod reply;
