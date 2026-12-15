@@ -6,9 +6,12 @@ use std::sync::{Arc, LazyLock};
 
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderMap, Response, StatusCode};
-use mw_types::{Quantity, Unit, CONVERSIONS, DERIVED, LEVELS, METRICS, QUANTITIES, UNIT_INFO};
+use mw_types::{
+    Quantity, Strategy, Unit, CONVERSIONS, DERIVED, LEVELS, METRICS, QUANTITIES, UNIT_INFO,
+};
 use serde::Serialize;
 
+use crate::history::derived_has_history;
 use crate::params::{aggregate_name, AGGREGATES};
 use crate::reply::{bytes_response, matches, Tag, DAY};
 
@@ -107,7 +110,11 @@ pub fn build() -> Catalogue {
                 label: d.label,
                 quantity: d.quantity.map(Quantity::code),
                 decimals: d.decimals.or(d.unit.info().decimals),
-                aggregates: Vec::new(),
+                aggregates: if derived_has_history(d.name) {
+                    vec![aggregate_name(Strategy::Mean)]
+                } else {
+                    Vec::new()
+                },
                 derived: true,
             },
         );
@@ -162,6 +169,11 @@ mod tests {
             c["metrics"]["snow_24h"],
             json!({"label": "Snow, last 24 hours", "quantity": "snow", "decimals": 1,
                    "derived": true})
+        );
+        assert_eq!(
+            c["metrics"]["dew_point"],
+            json!({"label": "Dew point", "quantity": "temperature", "decimals": 1,
+                   "aggregates": ["mean"], "derived": true})
         );
         assert_eq!(
             c["units"]["degC"],

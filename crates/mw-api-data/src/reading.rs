@@ -432,7 +432,6 @@ mod tests {
             storm: 2.0,
             season: 30.0,
             fall_rate: 0.5,
-            ..SnowTotals::default()
         };
         Current {
             time: Some(Utc::now()),

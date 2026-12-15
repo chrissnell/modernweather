@@ -32,6 +32,8 @@ pub struct Db {
     pub forecasts: HashMap<(StationKey, u32), Forecast>,
     pub alerts: HashMap<StationKey, Vec<Alert>>,
     pub snow: HashMap<StationKey, SnowTotals>,
+    /// A snow gauge's dip-erased depths, whatever width is asked.
+    pub estimates: HashMap<StationKey, Vec<DepthEstimate>>,
     /// Level buckets `range` answers from, whatever the level asked.
     pub history: HashMap<StationKey, Vec<RangeBucket>>,
     pub asked: Mutex<Vec<String>>,
@@ -189,12 +191,20 @@ impl SnowCache for Db {
     }
     fn estimate_series<'a>(
         &'a self,
-        _station: &'a StationKey,
-        _from: DateTime<Utc>,
-        _until: DateTime<Utc>,
+        station: &'a StationKey,
+        from: DateTime<Utc>,
+        until: DateTime<Utc>,
         _width: std::time::Duration,
     ) -> BoxFuture<'a, Result<Vec<DepthEstimate>, StoreError>> {
-        self.unused()
+        self.answer(|| {
+            self.estimates
+                .get(station)
+                .into_iter()
+                .flatten()
+                .filter(|e| e.bucket >= from && e.bucket < until)
+                .copied()
+                .collect()
+        })
     }
     fn walk_checkpoint<'a>(
         &'a self,

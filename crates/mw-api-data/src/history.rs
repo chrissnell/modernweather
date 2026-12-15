@@ -16,10 +16,13 @@ use axum::body::Body;
 use axum::http::Response;
 use chrono::{DateTime, Duration, Utc};
 use mw_component::{
-    BucketLevel, Partial, Range, RangeBucket, RangeQuery, ReadingStore, SpanColumn,
+    BucketLevel, DepthEstimate, Partial, Range, RangeBucket, RangeQuery, ReadingStore, SpanColumn,
 };
+use mw_pipeline::derived::{bucket_inputs, from_means};
 use mw_types::units::UnitChoice;
-use mw_types::{Agg, MetricMeta, StationKey, Strategy, Unit, DERIVED, LEVELS, METRICS};
+use mw_types::{
+    Agg, DerivedMeta, MetricKey, MetricMeta, StationKey, Strategy, Unit, DERIVED, LEVELS, METRICS,
+};
 use serde::{Serialize, Serializer};
 
 use crate::component::{Ask, Handlers};
@@ -305,10 +308,51 @@ impl Request {
     }
 }
 
+/// Where one metric's history comes from.
+#[derive(Debug, Clone, Copy)]
+pub enum Source {
+    Stored(&'static MetricMeta),
+    /// Computed per step from the means of the stored metrics it is a function of.
+    Means(&'static DerivedMeta, &'static [MetricKey]),
+    /// A snow gauge's depth with its dips erased, as `snow:depth` stored it.
+    SnowEstimates(&'static DerivedMeta),
+}
+
+/// The snow gauge's dip-erased depth is the history of this derived metric.
+const SNOW_ESTIMATES: &str = "snow_depth_corrected";
+
+/// The finest cadence `snow:depth` stores an estimate at.
+const ESTIMATE_WIDTH: Duration = Duration::minutes(5);
+
+/// Where `key`'s history comes from; `None` for a derived metric that has none.
+fn source(key: &str) -> Result<Option<Source>, ApiError> {
+    if let Some(m) = METRICS.iter().find(|m| m.name == key) {
+        return Ok(Some(Source::Stored(m)));
+    }
+    let d = DERIVED
+        .iter()
+        .find(|d| d.name == key)
+        .ok_or_else(|| bad(format!("There is no metric called '{key}'.")))?;
+    Ok(if key == SNOW_ESTIMATES {
+        Some(Source::SnowEstimates(d))
+    } else {
+        bucket_inputs(key).map(|inputs| Source::Means(d, inputs))
+    })
+}
+
+/// Whether the derived metric `key` has a history, which is served as its `mean`.
+pub fn derived_has_history(key: &str) -> bool {
+    matches!(
+        source(key),
+        Ok(Some(Source::Means(..) | Source::SnowEstimates(_)))
+    )
+}
+
 /// One metric's columns.
 #[derive(Debug, Clone)]
 pub struct SeriesPlan {
-    pub metric: &'static MetricMeta,
+    pub key: &'static str,
+    pub source: Source,
     pub aggregates: Vec<Strategy>,
 }
 
@@ -324,15 +368,39 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Every column the series read, each once: a stored metric's aggregates and a
+    /// derived metric's inputs' means.
     pub fn columns(&self) -> Vec<SpanColumn> {
+        let mut out: Vec<SpanColumn> = Vec::new();
+        let mut add = |c: SpanColumn| {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        };
+        for s in &self.series {
+            match s.source {
+                Source::Stored(m) => {
+                    for a in &s.aggregates {
+                        add((m.key, Agg::of_strategy(*a)));
+                    }
+                }
+                Source::Means(_, inputs) => {
+                    for k in inputs {
+                        if keeps_mean(*k, self.window.level) {
+                            add((*k, Agg::Mean));
+                        }
+                    }
+                }
+                Source::SnowEstimates(_) => {}
+            }
+        }
+        out
+    }
+
+    fn reads_estimates(&self) -> bool {
         self.series
             .iter()
-            .flat_map(|s| {
-                s.aggregates
-                    .iter()
-                    .map(|a| (s.metric.key, Agg::of_strategy(*a)))
-            })
-            .collect()
+            .any(|s| matches!(s.source, Source::SnowEstimates(_)))
     }
 
     /// Whether the range reaches the still-filling bucket, so the answer changes with every
@@ -340,6 +408,13 @@ impl Plan {
     pub fn reaches_tail(&self) -> bool {
         self.window.to > self.tail_start
     }
+}
+
+fn keeps_mean(key: MetricKey, level: BucketLevel) -> bool {
+    METRICS
+        .iter()
+        .find(|m| m.key == key)
+        .is_some_and(|m| kept(m, level).contains(&Strategy::Mean))
 }
 
 /// The aggregates `level` keeps for `m`, in catalogue order.
@@ -373,14 +448,8 @@ fn series_for(
 ) -> Result<Vec<SeriesPlan>, ApiError> {
     let mut out = Vec::with_capacity(keys.len());
     for key in keys {
-        if DERIVED.iter().any(|d| d.name == *key) {
-            return Err(bad(format!("{key} has no history yet.")));
-        }
-        let metric = METRICS
-            .iter()
-            .find(|m| m.name == *key)
-            .ok_or_else(|| bad(format!("There is no metric called '{key}'.")))?;
-        let all = kept(metric, level);
+        let source = source(key)?.ok_or_else(|| bad(format!("{key} has no history.")))?;
+        let all = aggregates_of(source, level);
         if all.is_empty() {
             return Err(bad(format!("{key} has no history.")));
         }
@@ -392,13 +461,25 @@ fn series_for(
                 names.join(", ")
             )));
         }
-        out.push(SeriesPlan { metric, aggregates });
+        out.push(SeriesPlan {
+            key,
+            source,
+            aggregates,
+        });
     }
     Ok(out)
 }
 
-/// The window and columns for `req`. Without `metrics`, every stored metric in the
-/// station's newest reading that has a history.
+/// A stored metric's kept aggregates; a derived one's history is its mean.
+fn aggregates_of(source: Source, level: BucketLevel) -> Vec<Strategy> {
+    match source {
+        Source::Stored(m) => kept(m, level),
+        Source::Means(..) | Source::SnowEstimates(_) => vec![Strategy::Mean],
+    }
+}
+
+/// The window and columns for `req`. Without `metrics`, every metric in the station's
+/// newest reading that has a history.
 pub async fn plan(
     h: &Handlers,
     website: &WebsiteView,
@@ -415,10 +496,14 @@ pub async fn plan(
             let cur = current(h, website, station).await;
             present(&cur)
                 .into_iter()
-                .filter_map(|k| METRICS.iter().find(|m| m.name == k))
-                .filter_map(|metric| {
-                    let aggregates = narrowed(kept(metric, window.level), only);
-                    (!aggregates.is_empty()).then_some(SeriesPlan { metric, aggregates })
+                .filter_map(|key| {
+                    let source = source(key).ok().flatten()?;
+                    let aggregates = narrowed(aggregates_of(source, window.level), only);
+                    (!aggregates.is_empty()).then_some(SeriesPlan {
+                        key,
+                        source,
+                        aggregates,
+                    })
                 })
                 .collect()
         }
@@ -520,35 +605,71 @@ pub async fn read(h: &Handlers, plan: &Plan, choice: &UnitChoice) -> Result<Hist
         .chain(&rest.prefix)
         .chain(&rest.backfill)
         .chain(&rest.tail);
-    let merged = merge(buckets, &plan.window, columns.len());
+    let merged: Vec<Vec<Option<f64>>> = merge(buckets, &plan.window, columns.len())
+        .into_iter()
+        .map(|col| {
+            col.into_iter()
+                .map(|p| p.and_then(Partial::finish))
+                .collect()
+        })
+        .collect();
+    let column = |c: SpanColumn| columns.iter().position(|x| *x == c).map(|i| &merged[i]);
+    let estimates = if plan.reads_estimates() {
+        estimates(h, plan).await
+    } else {
+        Vec::new()
+    };
 
     let mut units = BTreeMap::new();
     let mut series = BTreeMap::new();
-    let mut col = merged.into_iter();
     for s in &plan.series {
-        let m = s.metric;
-        let stored = Unit::from_code(m.unit);
-        units.insert(
-            m.name,
-            stored.map_or(m.unit, |u| choice.target(u, m.quantity).code()),
-        );
         let mut out = Series::default();
-        for a in &s.aggregates {
-            let values = col
-                .next()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| {
-                    let v = p.and_then(Partial::finish)?;
-                    Some(match stored {
-                        Some(u) => choice.convert(u, m.quantity, m.decimals, v).1,
-                        None => v,
+        match s.source {
+            Source::Stored(m) => {
+                let stored = Unit::from_code(m.unit);
+                units.insert(
+                    m.name,
+                    stored.map_or(m.unit, |u| choice.target(u, m.quantity).code()),
+                );
+                for a in &s.aggregates {
+                    let values = column((m.key, Agg::of_strategy(*a)))
+                        .map(|col| {
+                            col.iter()
+                                .map(|v| {
+                                    let v = (*v)?;
+                                    Some(match stored {
+                                        Some(u) => choice.convert(u, m.quantity, m.decimals, v).1,
+                                        None => v,
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    *out.slot(*a) = Some(values);
+                }
+            }
+            Source::Means(d, _) => {
+                units.insert(d.name, choice.target(d.unit, d.quantity).code());
+                let values = (0..plan.window.points)
+                    .map(|i| {
+                        let mean = |k: MetricKey| column((k, Agg::Mean)).and_then(|col| col[i]);
+                        let v = from_means(d.name, mean)?;
+                        Some(choice.convert(d.unit, d.quantity, d.decimals, v).1)
                     })
-                })
-                .collect();
-            *out.slot(*a) = Some(values);
+                    .collect();
+                out.mean = Some(values);
+            }
+            Source::SnowEstimates(d) => {
+                units.insert(d.name, choice.target(d.unit, d.quantity).code());
+                out.mean = Some(
+                    estimate_steps(&estimates, &plan.window)
+                        .into_iter()
+                        .map(|v| v.map(|mm| choice.convert(d.unit, d.quantity, d.decimals, mm).1))
+                        .collect(),
+                );
+            }
         }
-        series.insert(m.name, out);
+        series.insert(s.key, out);
     }
     Ok(History {
         station: plan.station,
@@ -559,6 +680,63 @@ pub async fn read(h: &Handlers, plan: &Plan, choice: &UnitChoice) -> Result<Hist
         time: plan.window.times(),
         series,
     })
+}
+
+/// The gauge's dip-erased depths over the window, at their own cadence or the table's,
+/// whichever is wider. None when the snow cache cannot be read, which is logged: the
+/// rest of the history is still served.
+async fn estimates(h: &Handlers, plan: &Plan) -> Vec<DepthEstimate> {
+    let Some(cache) = h.snow.load() else {
+        tracing::warn!(station = %plan.key, "the snow cache is unavailable, so the history has no dip-erased depth");
+        return Vec::new();
+    };
+    let w = &plan.window;
+    let width = width(w.level).max(ESTIMATE_WIDTH);
+    let (Some(from), Ok(std_width)) = (floor(w.from, width), width.to_std()) else {
+        return Vec::new();
+    };
+    match cache
+        .estimate_series(&plan.key, from, w.to, std_width)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!(
+                station = %plan.key,
+                err = %mw_types::DisplayChain(&e),
+                "the snow depth estimates could not be read, so the history has none"
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// Each step's dip-erased depth in millimetres: the mean of the estimates that start in it,
+/// or for a step finer than the estimates, the estimate it falls in.
+fn estimate_steps(rows: &[DepthEstimate], w: &Window) -> Vec<Option<f64>> {
+    const MM_PER_INCH: f64 = 25.4;
+    let step = w.step.duration();
+    let width = width(w.level).max(ESTIMATE_WIDTH);
+    w.times()
+        .into_iter()
+        .map(|t| {
+            let within: Vec<f64> = rows
+                .iter()
+                .filter(|r| r.bucket >= t && r.bucket < t + step)
+                .map(|r| f64::from(r.depth_in))
+                .collect();
+            let inches = if within.is_empty() {
+                let start = floor(t, width)?;
+                (step < width)
+                    .then(|| rows.iter().find(|r| r.bucket == start))
+                    .flatten()
+                    .map(|r| f64::from(r.depth_in))
+            } else {
+                Some(within.iter().sum::<f64>() / within.len() as f64)
+            }?;
+            Some(inches * MM_PER_INCH)
+        })
+        .collect()
 }
 
 /// Every level bucket in the window, oldest first, in two parts: the materialised prefix,
@@ -889,7 +1067,7 @@ mod tests {
             .iter()
             .map(|s| {
                 (
-                    s.metric.name,
+                    s.key,
                     s.aggregates.iter().map(|a| aggregate_name(*a)).collect(),
                 )
             })
@@ -915,12 +1093,82 @@ mod tests {
                 .summary()
                 .to_owned()
         };
-        assert_eq!(err("dew_point", None), "dew_point has no history yet.");
+        assert_eq!(err("rain_24h", None), "rain_24h has no history.");
+        assert_eq!(
+            err("dew_point", Some(&[Strategy::Max])),
+            "dew_point keeps no such aggregate. Use one of: mean."
+        );
         assert_eq!(err("extra_text1", None), "extra_text1 has no history.");
         assert_eq!(
             err("rain_incremental", Some(&[Strategy::Mean])),
             "rain_incremental keeps no such aggregate. Use one of: total."
         );
+    }
+
+    #[test]
+    fn a_derived_metric_reads_its_inputs_means_each_once() {
+        let s = series_for(
+            &["out_temp", "dew_point", "feels_like"],
+            Some(&[Strategy::Mean]),
+            BucketLevel::Hour,
+        )
+        .expect("columns");
+        let plan = Plan {
+            station: 2,
+            key: StationKey::new("backyard"),
+            window: window(
+                at("2026-12-14T00:00:00Z"),
+                at("2026-12-14T03:00:00Z"),
+                None,
+                now(),
+            )
+            .expect("a window"),
+            tail_start: now(),
+            series: s,
+        };
+        assert_eq!(
+            plan.columns(),
+            vec![
+                (MetricKey::OutTemp, Agg::Mean),
+                (MetricKey::OutHumidity, Agg::Mean),
+                (MetricKey::WindSpeed, Agg::Mean),
+            ]
+        );
+        assert!(!plan.reads_estimates());
+        assert!(derived_has_history("snow_depth_corrected"));
+        assert!(derived_has_history("aqi_pm25"));
+        assert!(!derived_has_history("snow_24h"));
+    }
+
+    #[test]
+    fn estimates_are_averaged_per_step_and_spread_over_finer_steps() {
+        let est = |minute: i64, depth_in: f32| DepthEstimate {
+            bucket: at("2026-12-14T00:00:00Z") + m(minute),
+            depth_in,
+        };
+        let rows = [est(0, 1.0), est(5, 2.0), est(10, 3.0)];
+        let quarter = window(
+            at("2026-12-14T00:00:00Z"),
+            at("2026-12-14T00:30:00Z"),
+            Some(m(15)),
+            now(),
+        )
+        .expect("a window");
+        assert_eq!(
+            estimate_steps(&rows, &quarter),
+            vec![Some(2.0 * 25.4), None]
+        );
+        let minutes = Window {
+            level: BucketLevel::Minute,
+            step: Step::of(m(1)),
+            per_step: 1,
+            points: 7,
+            ..quarter
+        };
+        let got = estimate_steps(&rows, &minutes);
+        assert_eq!(got[0], Some(25.4));
+        assert_eq!(got[4], Some(25.4), "minute 4 is in the bucket from 0");
+        assert_eq!(got[5], Some(2.0 * 25.4));
     }
 
     #[test]
@@ -1102,15 +1350,98 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn without_metrics_every_stored_metric_with_a_history_is_served() {
+        async fn without_metrics_every_metric_with_a_history_is_served() {
             let h = world(Vec::new()).handlers();
             let (status, _, body) =
                 get(&h, "backyard.test", "/data/v2/stations/2/history", &[]).await;
             assert_eq!(status, StatusCode::OK);
             let series = body["series"].as_object().expect("series");
-            assert_eq!(series.keys().collect::<Vec<_>>(), vec!["out_temp"]);
+            assert_eq!(
+                series.keys().collect::<Vec<_>>(),
+                vec!["feels_like", "out_temp"]
+            );
+            assert!(series["feels_like"].get("min").is_none());
             assert_eq!(body["step"], json!("5m"));
             assert_eq!(body["time"].as_array().map(Vec::len), Some(289));
+        }
+
+        #[tokio::test]
+        async fn dew_point_is_computed_from_each_steps_means() {
+            let tail = minute(Utc::now());
+            let mean = |v: f64| Some(Partial::Mean { sum: v, count: 1.0 });
+            let (h, a) = handlers(world(vec![RangeBucket {
+                bucket: tail - Duration::minutes(10),
+                values: vec![mean(68.0), mean(50.0)],
+            }]));
+            let (status, _, body) = get(
+                &h,
+                "backyard.test",
+                "/data/v2/stations/2/history?range=1h&metrics=dew_point&units=metric",
+                &[],
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(
+                asked(&a)[0].columns,
+                vec![
+                    (MetricKey::OutTemp, Agg::Mean),
+                    (MetricKey::OutHumidity, Agg::Mean)
+                ]
+            );
+            assert_eq!(body["units"], json!({"dew_point": "degC"}));
+            let want = mw_pipeline::derived::from_means("dew_point", |k| match k {
+                MetricKey::OutTemp => Some(68.0),
+                MetricKey::OutHumidity => Some(50.0),
+                _ => None,
+            })
+            .map(|f| ((f - 32.0) * 5.0 / 9.0 * 10.0).round() / 10.0)
+            .expect("both inputs");
+            let means = body["series"]["dew_point"]["mean"]
+                .as_array()
+                .expect("means");
+            assert!(means.contains(&json!(want)), "{means:?}");
+            assert!(means.contains(&json!(null)));
+        }
+
+        #[tokio::test]
+        async fn the_corrected_snow_depth_history_is_the_dip_erased_estimates() {
+            let tail = minute(Utc::now());
+            let five = tail - Duration::seconds(tail.timestamp().rem_euclid(300) + 300);
+            let mut w = world(Vec::new());
+            if let Some(db) = w.db.as_mut() {
+                db.estimates.insert(
+                    StationKey::new("backyard"),
+                    vec![DepthEstimate {
+                        bucket: five,
+                        depth_in: 4.7,
+                    }],
+                );
+            }
+            let (h, a) = handlers(w);
+            let (status, _, body) = get(
+                &h,
+                "backyard.test",
+                "/data/v2/stations/2/history?range=1h&step=5m&metrics=snow_depth_corrected,out_temp",
+                &[],
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["units"]["snow_depth_corrected"], json!("in"));
+            let means = body["series"]["snow_depth_corrected"]["mean"]
+                .as_array()
+                .expect("means");
+            assert_eq!(
+                means.iter().filter(|v| **v == json!(4.7)).count(),
+                1,
+                "{means:?}"
+            );
+            assert!(
+                asked(&a)[0]
+                    .columns
+                    .iter()
+                    .all(|(k, _)| *k == MetricKey::OutTemp),
+                "the estimates are not a store column"
+            );
         }
 
         #[tokio::test]
@@ -1118,9 +1449,9 @@ mod tests {
             let h = world(Vec::new()).handlers();
             for (query, status, summary) in [
                 (
-                    "metrics=dew_point",
+                    "metrics=wind_gust",
                     StatusCode::BAD_REQUEST,
-                    "dew_point has no history yet.",
+                    "wind_gust has no history.",
                 ),
                 (
                     "range=1d&from=2026-12-01T00:00Z",
