@@ -1,4 +1,4 @@
-//! Compile the two protobuf schemas into `OUT_DIR`.
+//! Compile the protobuf schemas into `OUT_DIR`.
 //!
 //! **`protox`, not `protoc`** (A-W3-1). `protox` is a pure-Rust parser, so no `protoc`
 //! binary is needed on any of the four cross targets in `ci/release.toml` or on a Pi. A
@@ -39,18 +39,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let own_protos = manifest.join("proto");
     let reading = registry_protos.join("reading.proto");
     let collector = own_protos.join("collector.proto");
+    let data_values = registry_protos.join("data_v2_values.proto");
+    let data = own_protos.join("data_v2.proto");
 
-    for p in [&reading, &collector] {
+    for p in [&reading, &collector, &data_values, &data] {
         if !p.exists() {
             return Err(format!("{} does not exist", p.display()).into());
         }
         println!("cargo::rerun-if-changed={}", p.display());
     }
 
-    // Both include paths, so `collector.proto`'s `import "reading.proto"` resolves against
-    // the generated tree without naming it. The well-known types come from `protox`'s own
+    // Both include paths, so `collector.proto`'s `import "reading.proto"` and
+    // `data_v2.proto`'s `import "data_v2_values.proto"` resolve against the generated tree
+    // without naming it. The well-known types come from `protox`'s own
     // bundled copies.
-    let descriptors = protox::compile([&reading, &collector], [&registry_protos, &own_protos])?;
+    let descriptors = protox::compile(
+        [&reading, &collector, &data_values, &data],
+        [&registry_protos, &own_protos],
+    )?;
 
     let mut config = prost_build::Config::new();
     config

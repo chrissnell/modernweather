@@ -34,3 +34,45 @@ pub mod wire;
 
 pub use envelope::{EnvelopeError, MAX_STATION_KEY};
 pub use reading::WireError;
+
+#[cfg(test)]
+mod tests {
+    use crate::wire::modernweather::data::v2 as pb;
+    use prost::Message as _;
+
+    #[test]
+    fn values_start_empty() {
+        assert!(pb::Values::default().out_temp.is_none());
+    }
+
+    #[test]
+    fn a_reading_round_trips() {
+        let reading = pb::Reading {
+            station: 7,
+            time: Some(prost_types::Timestamp {
+                seconds: 1_765_731_900,
+                nanos: 0,
+            }),
+            units: [("out_temp".to_owned(), pb::Unit::DegC as i32)].into(),
+            values: Some(pb::Values {
+                out_temp: Some(21.5),
+                tz: Some("America/Denver".into()),
+                ..pb::Values::default()
+            }),
+        };
+        let decoded = pb::Reading::decode(reading.encode_to_vec().as_slice()).expect("decodes");
+        assert_eq!(decoded, reading);
+    }
+
+    #[test]
+    fn dew_point_is_field_232() {
+        let bytes = pb::Values {
+            dew_point: Some(1.0),
+            ..pb::Values::default()
+        }
+        .encode_to_vec();
+        // Field 232, wire type 5 (fixed 32-bit), as a varint: (232 << 3) | 5 = 1861.
+        assert_eq!(&bytes[..2], &[0xC5, 0x0E]);
+        assert_eq!(bytes.len(), 6);
+    }
+}
