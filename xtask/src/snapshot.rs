@@ -65,6 +65,10 @@ pub const DIMENSION: &str = "dimension";
 /// column, and this value can only appear on an entry written after M1-2.
 pub const METADATA_DIMENSION: &str = "metadata_dimension";
 
+/// A metric the server computes and never stores: a key and a protobuf field number,
+/// with no column, SQL type or aggregates.
+pub const DERIVED_METRIC: &str = "derived_metric";
+
 /// Whether this entry is a dimension of either sort.
 pub fn is_dimension(kind: &str) -> bool {
     kind == DIMENSION || kind == METADATA_DIMENSION
@@ -126,6 +130,23 @@ pub fn from_registry(reg: &Registry) -> Vec<Allocated> {
             levels: m.levels(&reg.defaults).to_vec(),
             deprecated: m.deprecated,
             introduced_in: m.introduced_in.clone(),
+        });
+    }
+    let mut derived: Vec<_> = reg.derived.iter().collect();
+    derived.sort_by_key(|d| d.field_number);
+    for d in derived {
+        out.push(Allocated {
+            kind: DERIVED_METRIC.into(),
+            key: d.key.clone(),
+            column: String::new(),
+            sql_type: String::new(),
+            field_number: d.field_number,
+            proto_type: "float".into(),
+            aggregates: vec![],
+            mean_representation: None,
+            levels: vec![],
+            deprecated: d.deprecated,
+            introduced_in: d.introduced_in.clone(),
         });
     }
     out
@@ -319,6 +340,11 @@ pub fn diff(snap: &Snapshot, reg: &Registry) -> Vec<Change> {
                     "new metadata dimension {}, protobuf field {} — no column (N-14)",
                     n.key, n.field_number
                 )
+            } else if n.kind == DERIVED_METRIC {
+                format!(
+                    "new derived metric {}, protobuf field {} — no column",
+                    n.key, n.field_number
+                )
             } else {
                 format!(
                     "new {} {} ({} {}), protobuf field {}",
@@ -402,6 +428,11 @@ pub fn diff(snap: &Snapshot, reg: &Registry) -> Vec<Change> {
             let detail = if n.kind == METADATA_DIMENSION {
                 format!(
                     "metadata dimension {} retired; protobuf field {} stays reserved",
+                    n.key, n.field_number
+                )
+            } else if n.kind == DERIVED_METRIC {
+                format!(
+                    "derived metric {} retired; protobuf field {} stays reserved",
                     n.key, n.field_number
                 )
             } else {
@@ -523,6 +554,10 @@ mod tests {
     /// `levels` is the chain as `(name, bucket, source)`; `carried` is the metric's own
     /// level list.
     fn reg(levels: &[(&str, &str, &str)], carried: &[&str], unit: &str) -> Registry {
+        toml::from_str(&render_registry_text(levels, carried, unit)).expect("fixture parses")
+    }
+
+    fn render_registry_text(levels: &[(&str, &str, &str)], carried: &[&str], unit: &str) -> String {
         let mut t =
             String::from("schema_version = 1\n[defaults]\nmean_representation = \"sum_count\"\n");
         let names: Vec<String> = levels.iter().map(|l| format!("\"{}\"", l.0)).collect();
@@ -551,7 +586,7 @@ mod tests {
              levels = [{}]\nintroduced_in = \"0.1.0\"\n",
             carried.join(", ")
         ));
-        toml::from_str(&t).expect("fixture parses")
+        t
     }
 
     /// The snapshot `migrate` would write for this registry, through the real renderer
@@ -805,6 +840,81 @@ mod tests {
     fn nothing_is_reported_gone_when_the_hierarchy_is_unchanged() {
         let r = reg(THREE, &["1m", "5m", "1h"], "degF");
         assert!(removed_levels(&r, &snap(&r)).is_empty());
+    }
+
+    fn with_derived(r: &str) -> Registry {
+        let base = render_registry_text(&[("1m", "1 minute", "raw")], &["1m"], "degF");
+        Registry::parse(&format!("{base}{r}")).expect("fixture parses")
+    }
+
+    const DEW_POINT: &str = "[[metric]]\nkey = \"dew_point\"\nderived = true\n\
+                             field_number = 232\nlabel = \"Dew point\"\nunit = \"degF\"\n\
+                             introduced_in = \"0.2.0\"\n";
+
+    #[test]
+    fn a_new_derived_metric_is_recorded_with_no_column() {
+        let snap = snap(&with_derived(""));
+        let reg = with_derived(DEW_POINT);
+        let changes = diff(&snap, &reg);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].class, Class::AddColumn);
+        assert!(
+            changes[0]
+                .detail
+                .contains("derived metric dew_point, protobuf field 232 — no column"),
+            "{}",
+            changes[0].detail
+        );
+        let entry = from_registry(&reg)
+            .into_iter()
+            .find(|e| e.key == "dew_point")
+            .expect("allocated");
+        assert_eq!(entry.kind, DERIVED_METRIC);
+        assert!(entry.column.is_empty());
+    }
+
+    #[test]
+    fn removing_a_derived_metric_without_deprecation_is_refused() {
+        let snap = snap(&with_derived(DEW_POINT));
+        let e = crate::validate::against_snapshot(&with_derived(""), &snap, false).unwrap_err();
+        assert!(
+            e.contains("'dew_point' (column '', protobuf field 232) is in the snapshot and gone"),
+            "{e}"
+        );
+        let retired = with_derived(&DEW_POINT.replace(
+            "introduced_in",
+            "deprecated = true\ndeprecated_in = \"0.3.0\"\nintroduced_in",
+        ));
+        let changes = crate::validate::against_snapshot(&retired, &snap, false).expect("valid");
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].class, Class::Deprecate);
+        assert!(changes[0]
+            .detail
+            .contains("derived metric dew_point retired"));
+    }
+
+    #[test]
+    fn a_derived_metric_is_not_a_column_in_the_snapshot() {
+        let two = format!(
+            "{DEW_POINT}{}",
+            DEW_POINT
+                .replace("dew_point", "feels_like")
+                .replace("232", "233")
+        );
+        let reg = with_derived(&two);
+        let s = snap(&reg);
+        assert_eq!(
+            s.entries
+                .iter()
+                .filter(|e| e.kind == DERIVED_METRIC)
+                .count(),
+            2
+        );
+        crate::validate::against_snapshot(&reg, &s, false)
+            .expect("two derived entries sharing an empty column are not a reuse");
+        let budget = crate::validate::budget(&reg, Some(&s));
+        assert_eq!(budget.allocated_columns, s.entries.len() - 2);
+        assert!(affected_levels(&reg, &s).is_empty());
     }
 
     /// The shipped registry against the shipped snapshot: nothing pending, so nothing to

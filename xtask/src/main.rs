@@ -543,6 +543,39 @@ fn migrate_cmd(root: &Path, flags: &[&str]) -> Result<ExitCode, String> {
                 println!("migrate: registry and snapshot agree; nothing to emit");
                 return Ok(ExitCode::SUCCESS);
             }
+            // A derived metric allocates a field number and no column, so a change made
+            // only of them has no SQL: the snapshot records the numbers and that is all.
+            let kinds: BTreeMap<String, String> = snapshot::from_registry(&reg)
+                .into_iter()
+                .map(|e| (e.key, e.kind))
+                .collect();
+            let derived_only = changes.iter().all(|c| {
+                matches!(
+                    c.class,
+                    snapshot::Class::AddColumn | snapshot::Class::Deprecate
+                ) && kinds.get(&c.key).map(String::as_str) == Some(snapshot::DERIVED_METRIC)
+            });
+            if derived_only && snapshot::levels_from_registry(&reg) == snap.levels {
+                for c in &changes {
+                    println!(
+                        "  [{}] {}: {}",
+                        validate::class_label(c.class),
+                        c.key,
+                        c.detail
+                    );
+                }
+                if dry_run {
+                    println!("\n--dry-run: would update {SNAPSHOT} and write no migration");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                write_snapshot(root, &reg)?;
+                println!(
+                    "migrate: only derived metrics changed; updated {SNAPSHOT} and wrote no \
+                     migration"
+                );
+                println!("migrate: now run `cargo xtask codegen` and commit generated/");
+                return Ok(ExitCode::SUCCESS);
+            }
             (changes, false, snap)
         }
     };
@@ -597,20 +630,24 @@ fn migrate_cmd(root: &Path, flags: &[&str]) -> Result<ExitCode, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(&m.filename);
     std::fs::write(&path, &m.body).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::write(
-        root.join(SNAPSHOT),
-        snapshot::render(
-            &snapshot::from_registry(&reg),
-            &snapshot::levels_from_registry(&reg),
-        ),
-    )
-    .map_err(|e| format!("{SNAPSHOT}: {e}"))?;
+    write_snapshot(root, &reg)?;
     println!(
         "migrate: wrote {MIGRATIONS}/{} and updated {SNAPSHOT}",
         m.filename
     );
     println!("migrate: now run `cargo xtask codegen` and commit generated/");
     Ok(ExitCode::SUCCESS)
+}
+
+fn write_snapshot(root: &Path, reg: &Registry) -> Result<(), String> {
+    std::fs::write(
+        root.join(SNAPSHOT),
+        snapshot::render(
+            &snapshot::from_registry(reg),
+            &snapshot::levels_from_registry(reg),
+        ),
+    )
+    .map_err(|e| format!("{SNAPSHOT}: {e}"))
 }
 
 /// `migrate` parses its own borrowed flags; the owned-arg `flag_value` above is W8's.
@@ -1304,5 +1341,67 @@ mod generated_compiles {
                 assert!(!body.contains(gone), "{path} still carries {gone}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod migrate_derived {
+    use super::{migrate_cmd, repo_root, MIGRATIONS, REGISTRY, SNAPSHOT};
+
+    /// `metrics/` copied out of the real tree, so `migrate` can write into it.
+    fn scratch_root(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("mw-migrate-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("metrics")).expect("scratch root");
+        for f in [REGISTRY, SNAPSHOT] {
+            std::fs::copy(repo_root().join(f), root.join(f)).expect("metrics/ is copied");
+        }
+        root
+    }
+
+    fn append(root: &std::path::Path, text: &str) {
+        let path = root.join(REGISTRY);
+        let mut reg = std::fs::read_to_string(&path).expect("reads");
+        reg.push_str(text);
+        std::fs::write(&path, reg).expect("writes");
+    }
+
+    const DERIVED: &str = "\n[[metric]]\nkey = \"migrate_test_derived\"\nderived = true\n\
+                           field_number = 9000\nlabel = \"T\"\nunit = \"degF\"\n\
+                           introduced_in = \"0.2.0\"\n";
+
+    #[test]
+    fn a_derived_only_change_updates_the_snapshot_and_writes_no_migration() {
+        let root = scratch_root("derived");
+        append(&root, DERIVED);
+        migrate_cmd(&root, &["--stamp", "29990101000000"]).expect("migrates");
+        assert!(
+            !root.join(MIGRATIONS).exists(),
+            "a derived metric has no column, so there is no SQL to write"
+        );
+        let snap = std::fs::read_to_string(root.join(SNAPSHOT)).expect("reads");
+        assert!(snap.contains("key = \"migrate_test_derived\""), "{snap}");
+        assert!(snap.contains("kind = \"derived_metric\""), "{snap}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stored_metric_beside_a_derived_one_still_writes_a_migration() {
+        let root = scratch_root("mixed");
+        append(&root, DERIVED);
+        append(
+            &root,
+            "\n[[metric]]\nkey = \"migrate_test_stored\"\ncolumn = \"migrate_test_stored\"\n\
+             sql_type = \"float4\"\nfield_number = 9001\nproto_name = \"migrate_test_stored\"\n\
+             proto_type = \"float\"\nlabel = \"S\"\nunit = \"degF\"\ntier = \"extended\"\n\
+             aggregates = []\nlevels = []\nintroduced_in = \"0.2.0\"\n",
+        );
+        migrate_cmd(&root, &["--stamp", "29990101000000"]).expect("migrates");
+        let written: Vec<_> = std::fs::read_dir(root.join(MIGRATIONS))
+            .expect("a migration directory")
+            .flatten()
+            .collect();
+        assert_eq!(written.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

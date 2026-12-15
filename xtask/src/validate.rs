@@ -641,12 +641,18 @@ pub fn against_snapshot(
     // An identifier that was allocated to one entry turning up on another.
     let mut col_owner: BTreeMap<&str, &str> = BTreeMap::new();
     let mut num_owner: BTreeMap<u32, &str> = BTreeMap::new();
+    // A derived metric has no column, so it owns none.
     for e in &snap.entries {
-        col_owner.insert(&e.column, &e.key);
+        if e.kind != snapshot::DERIVED_METRIC {
+            col_owner.insert(&e.column, &e.key);
+        }
         num_owner.insert(e.field_number, &e.key);
     }
     for e in &new {
-        if let Some(owner) = col_owner.get(e.column.as_str()) {
+        let column = (e.kind != snapshot::DERIVED_METRIC)
+            .then_some(e.column.as_str())
+            .and_then(|c| col_owner.get(c));
+        if let Some(owner) = column {
             if *owner != e.key.as_str() {
                 errs.push(format!(
                     "FATAL: column '{}' was allocated to '{owner}' and now appears on '{}'.\n\
@@ -756,13 +762,17 @@ pub fn against_snapshot(
 /// Identifiers in the snapshot, plus any the registry adds. The snapshot may also
 /// hold identifiers the registry no longer lists — which validation rejects, but the
 /// count has to include them for the budget to mean what H-4 says it means.
+///
+/// A derived metric is not a column, so it is not counted.
 fn union_allocated(snap: &Snapshot, new: &[snapshot::Allocated]) -> usize {
-    let mut keys: Vec<&str> = snap.entries.iter().map(|e| e.key.as_str()).collect();
-    for e in new {
-        if !keys.contains(&e.key.as_str()) {
-            keys.push(&e.key);
-        }
-    }
+    let columns = |e: &&snapshot::Allocated| e.kind != snapshot::DERIVED_METRIC;
+    let mut keys: BTreeSet<&str> = snap
+        .entries
+        .iter()
+        .filter(columns)
+        .map(|e| e.key.as_str())
+        .collect();
+    keys.extend(new.iter().filter(columns).map(|e| e.key.as_str()));
     keys.len()
 }
 
@@ -770,7 +780,10 @@ pub fn budget(reg: &Registry, snap: Option<&Snapshot>) -> Budget {
     let new = snapshot::from_registry(reg);
     let allocated = match snap {
         Some(s) => union_allocated(s, &new),
-        None => new.len(),
+        None => new
+            .iter()
+            .filter(|e| e.kind != snapshot::DERIVED_METRIC)
+            .count(),
     };
     Budget {
         allocated_columns: allocated,
