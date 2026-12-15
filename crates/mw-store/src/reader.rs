@@ -60,9 +60,9 @@ use std::fmt::Write as _;
 use chrono::{DateTime, Utc};
 use mw_component::{
     AlmanacQuery, AlmanacRecord, BoxFuture, Bucket, BucketLevel, BucketQuery, Bucketed,
-    ExtremeBucket, ExtremeQuery, Extremum, LatestQuery, MeanBucket, MeanSeriesQuery, Piece,
-    RawExtreme, RawExtremeQuery, ReadingStore, SeriesQuery, Span, SpanBucket, SpanColumn,
-    SpanQuery, StoreError, TotalsQuery,
+    ExtremeBucket, ExtremeQuery, Extremum, LatestQuery, MeanBucket, MeanSeriesQuery, Partial,
+    Piece, Range, RangeBucket, RangeQuery, RawExtreme, RawExtremeQuery, ReadingStore, SeriesQuery,
+    Span, SpanBucket, SpanColumn, SpanQuery, StoreError, TotalsQuery,
 };
 use mw_types::{
     Agg, AggregateColumn, MetricKey, MetricValue, Reading, SqlType, Strategy, LEVELS, METRICS,
@@ -480,6 +480,83 @@ impl ReadingStore for TimescaleReader {
         })
     }
 
+    fn range<'a>(&'a self, q: RangeQuery) -> BoxFuture<'a, Result<Range, StoreError>> {
+        Box::pin(async move {
+            let resolved = q
+                .columns
+                .iter()
+                .map(|c| resolve_range_column(q.level, *c))
+                .collect::<Result<Vec<_>, _>>()?;
+            let width = chrono::Duration::from_std(q.level.span())
+                .map_err(|e| StoreError::rejected(std::io::Error::other(e.to_string())))?;
+            let floor = q.tail_start - width * MAX_BACKFILL_BUCKETS;
+
+            // The materialised part stops where the still-filling bucket starts, as `span`'s.
+            let mut prefix = Vec::new();
+            let prefix_end = q.until.min(q.tail_start);
+            if q.from < prefix_end {
+                let sql = range_prefix_statement(q.level, &resolved);
+                let limit = i64::try_from(q.limit.min(MAX_ROWS)).unwrap_or(i64::from(i32::MAX));
+                let rows = sqlx::query(&sql)
+                    .bind(q.station.as_str())
+                    .bind(q.from)
+                    .bind(prefix_end)
+                    .bind(limit)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(classify)?;
+                prefix.reserve(rows.len());
+                for row in rows {
+                    prefix.push(RangeBucket {
+                        bucket: row.try_get(0).map_err(StoreError::rejected)?,
+                        values: read_partials(&row, 1, &resolved)?,
+                    });
+                }
+            }
+
+            // From raw: the closed buckets the aggregate has not reached and the still-filling
+            // one, bounded by `MAX_BACKFILL_BUCKETS` for `span`'s reason. A range that ends
+            // before that bound is the prefix alone.
+            let mut backfill = Vec::new();
+            let mut tail = None;
+            let start = prefix
+                .last()
+                .map_or(q.from, |b| b.bucket + width)
+                .max(floor)
+                .max(q.from);
+            let end = q.until.min(q.tail_start + width);
+            if q.until > floor && start < end {
+                let sql = range_tail_statement(&resolved, q.level);
+                let rows = sqlx::query(&sql)
+                    .bind(q.station.as_str())
+                    .bind(start)
+                    .bind(end)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(classify)?;
+                for row in rows {
+                    let bucket: DateTime<Utc> = row.try_get(0).map_err(StoreError::rejected)?;
+                    let count: i64 = row.try_get(1).map_err(StoreError::rejected)?;
+                    if count == 0 {
+                        continue;
+                    }
+                    let values = read_partials(&row, 2, &resolved)?;
+                    if bucket >= q.tail_start {
+                        tail = Some(RangeBucket { bucket, values });
+                    } else {
+                        backfill.push(RangeBucket { bucket, values });
+                    }
+                }
+            }
+
+            Ok(Range {
+                prefix,
+                backfill,
+                tail,
+            })
+        })
+    }
+
     fn almanac<'a>(
         &'a self,
         q: AlmanacQuery,
@@ -793,6 +870,131 @@ fn resolve_span_column(level: BucketLevel, column: SpanColumn) -> Result<SpanExp
     })
 }
 
+/// One `range` column: the state columns to select from the view and from raw, and the
+/// [`Partial`] they build. Both lists are in the order [`RangeExpr::build`] reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RangeExpr {
+    strategy: Strategy,
+    prefix: Vec<String>,
+    tail: Vec<String>,
+}
+
+impl RangeExpr {
+    /// The state from this column's values, `None` for a NULL value or an empty count.
+    fn build(&self, v: &[Option<f64>]) -> Option<Partial> {
+        let counted = |n: Option<f64>| n.filter(|n| *n > 0.0);
+        match (self.strategy, v) {
+            (Strategy::Mean, [sum, count]) => Some(Partial::Mean {
+                sum: (*sum)?,
+                count: counted(*count)?,
+            }),
+            (Strategy::Min, [v]) => v.map(Partial::Min),
+            (Strategy::Max, [v]) => v.map(Partial::Max),
+            (Strategy::Total, [v]) => v.map(Partial::Total),
+            (Strategy::CircularMean, [sin, cos, count]) => Some(Partial::Circular {
+                sin: (*sin)?,
+                cos: (*cos)?,
+                count: counted(*count)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Resolve one `(metric, agg)` against a level into the state it is stored as, rather
+/// than the finished value [`resolve_span_column`] reads.
+fn resolve_range_column(level: BucketLevel, column: SpanColumn) -> Result<RangeExpr, StoreError> {
+    let (metric, agg) = column;
+    let strategy = strategy_of(agg);
+    let declared: Vec<&AggregateColumn> = LEVELS
+        .iter()
+        .find(|l| l.name == level.as_str())
+        .map(|l| l.columns)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|c| c.metric == metric && c.strategy == strategy)
+        .collect();
+    let find = |suffix: &str| -> Result<String, StoreError> {
+        declared
+            .iter()
+            .map(|c| c.column)
+            .find(|name| name.ends_with(suffix))
+            .map(|name| format!("{name}::float8"))
+            .ok_or_else(|| missing_column(metric, agg, level, suffix))
+    };
+    let raw = METRICS
+        .iter()
+        .find(|m| m.key == metric)
+        .map(|m| m.column)
+        .ok_or_else(|| missing_column(metric, agg, level, "a raw column"))?;
+    let (prefix, tail) = match strategy {
+        Strategy::Mean => (
+            vec![find("_sum")?, find("_count")?],
+            vec![
+                format!("sum({raw}::double precision)"),
+                format!("count({raw})::float8"),
+            ],
+        ),
+        Strategy::Min => (vec![find("_min")?], vec![format!("min({raw})::float8")]),
+        Strategy::Max => (vec![find("_max")?], vec![format!("max({raw})::float8")]),
+        Strategy::Total => (
+            vec![find("_total")?],
+            vec![format!("sum({raw}::double precision)")],
+        ),
+        Strategy::CircularMean => (
+            vec![find("_sin_sum")?, find("_cos_sum")?, find("_dir_count")?],
+            vec![
+                format!("sum(sind({raw}::double precision))"),
+                format!("sum(cosd({raw}::double precision))"),
+                format!("count({raw})::float8"),
+            ],
+        ),
+    };
+    Ok(RangeExpr {
+        strategy,
+        prefix,
+        tail,
+    })
+}
+
+/// Each column's state values from `at` on, built into its [`Partial`].
+fn read_partials(
+    row: &sqlx::postgres::PgRow,
+    at: usize,
+    columns: &[RangeExpr],
+) -> Result<Vec<Option<Partial>>, StoreError> {
+    let width = columns.iter().map(|c| c.prefix.len()).sum();
+    let values = read_values(row, at, width)?;
+    let mut rest = values.as_slice();
+    let mut partials = Vec::with_capacity(columns.len());
+    for c in columns {
+        let (mine, after) = rest.split_at(c.prefix.len());
+        partials.push(c.build(mine));
+        rest = after;
+    }
+    Ok(partials)
+}
+
+/// [`prefix_statement`] over the columns' stored state.
+fn range_prefix_statement(level: BucketLevel, columns: &[RangeExpr]) -> String {
+    bucket_statement(
+        level,
+        columns
+            .iter()
+            .flat_map(|c| c.prefix.iter().map(String::as_str)),
+    )
+}
+
+/// [`tail_statement`] aggregating raw readings into the columns' state.
+fn range_tail_statement(columns: &[RangeExpr], level: BucketLevel) -> String {
+    raw_statement(
+        columns
+            .iter()
+            .flat_map(|c| c.tail.iter().map(String::as_str)),
+        level,
+    )
+}
+
 /// The error a `(metric, agg)` the registry does not carry at this level produces.
 ///
 /// `Fatal` for [`total_column`]'s reason: it is a property of the request, and the next
@@ -819,10 +1021,14 @@ fn missing_column(metric: MetricKey, agg: Agg, level: BucketLevel, suffix: &str)
 /// 5-minute buckets, 576 rows, against a [`MAX_ROWS`] of 10,000. The bound is here for the
 /// reason [`BucketQuery::limit`]'s is -- a `Vec` sized by a caller's arithmetic mistake.
 fn prefix_statement(level: BucketLevel, columns: &[SpanExpr]) -> String {
-    let mut sql = String::with_capacity(96 + columns.len() * 64);
+    bucket_statement(level, columns.iter().map(|c| c.prefix.as_str()))
+}
+
+fn bucket_statement<'e>(level: BucketLevel, exprs: impl Iterator<Item = &'e str>) -> String {
+    let mut sql = String::with_capacity(512);
     sql.push_str("SELECT bucket");
-    for c in columns {
-        let _ = write!(sql, ", {}", c.prefix);
+    for e in exprs {
+        let _ = write!(sql, ", {e}");
     }
     let _ = write!(
         sql,
@@ -848,7 +1054,11 @@ fn prefix_statement(level: BucketLevel, columns: &[SpanExpr]) -> String {
 /// with the ones before it. `ci/db/measure/35-trailing-bucket.sql` measured this statement's
 /// cost at 0.44-6.89 ms, which is what **D-54** cites.
 fn tail_statement(columns: &[SpanExpr], level: BucketLevel) -> String {
-    let mut sql = String::with_capacity(128 + columns.len() * 96);
+    raw_statement(columns.iter().map(|c| c.tail.as_str()), level)
+}
+
+fn raw_statement<'e>(exprs: impl Iterator<Item = &'e str>, level: BucketLevel) -> String {
+    let mut sql = String::with_capacity(512);
     // `time_bucket` with the level's own width, so the raw rows are grouped onto exactly the
     // grid the view uses -- which is what makes a backfilled bucket identical to the one the
     // policy will later materialise. The width is a literal from `BucketLevel` and not from
@@ -858,8 +1068,8 @@ fn tail_statement(columns: &[SpanExpr], level: BucketLevel) -> String {
         "SELECT time_bucket(INTERVAL '{}', time) AS bucket, count(*)",
         bucket_interval(level)
     );
-    for c in columns {
-        let _ = write!(sql, ", {}", c.tail);
+    for e in exprs {
+        let _ = write!(sql, ", {e}");
     }
     let _ = write!(
         sql,
@@ -1400,6 +1610,85 @@ mod tests {
                 "{level:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_range_column_reads_the_stored_state_not_the_finished_value() {
+        let mean = resolve_range_column(BucketLevel::Hour, (MetricKey::OutTemp, Agg::Mean))
+            .expect("out_temp declares a mean at every level");
+        assert_eq!(
+            range_prefix_statement(BucketLevel::Hour, std::slice::from_ref(&mean)),
+            "SELECT bucket, outtemp_sum::float8, outtemp_count::float8 FROM observations_1h \
+             WHERE station_id = $1 AND bucket >= $2 AND bucket < $3 ORDER BY bucket LIMIT $4"
+        );
+        assert_eq!(
+            range_tail_statement(&[mean], BucketLevel::Hour),
+            "SELECT time_bucket(INTERVAL '1 hour', time) AS bucket, count(*), \
+             sum(outtemp::double precision), count(outtemp)::float8 FROM observations \
+             WHERE station_id = $1 AND time >= $2 AND time < $3 GROUP BY bucket ORDER BY bucket"
+        );
+
+        let dir = resolve_range_column(BucketLevel::Hour, (MetricKey::WindDir, Agg::CircularMean))
+            .expect("wind_dir declares a circular mean");
+        assert_eq!(
+            dir.prefix,
+            [
+                "winddir_sin_sum::float8",
+                "winddir_cos_sum::float8",
+                "winddir_dir_count::float8"
+            ]
+        );
+        assert_eq!(
+            dir.tail,
+            [
+                "sum(sind(winddir::double precision))",
+                "sum(cosd(winddir::double precision))",
+                "count(winddir)::float8"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_range_column_the_registry_does_not_carry_names_what_is_missing() {
+        use mw_types::{Class, Classify};
+        let e = resolve_range_column(BucketLevel::Minute, (MetricKey::WindSpeed, Agg::Min))
+            .expect_err("wind_speed declares mean and max, not min");
+        let chain = mw_types::DisplayChain(&e).to_string();
+        assert!(chain.contains("WindSpeed"), "{chain}");
+        assert!(chain.contains("_min"), "{chain}");
+        assert_eq!(e.class(), Class::Fatal);
+    }
+
+    /// Each column takes its own slice of the row, and an empty count or a NULL is no value.
+    #[test]
+    fn a_rows_state_columns_build_one_partial_per_column() {
+        let mean = resolve_range_column(BucketLevel::Minute, (MetricKey::OutTemp, Agg::Mean))
+            .expect("declared");
+        let dir =
+            resolve_range_column(BucketLevel::Minute, (MetricKey::WindDir, Agg::CircularMean))
+                .expect("declared");
+        let max = resolve_range_column(BucketLevel::Minute, (MetricKey::WindSpeed, Agg::Max))
+            .expect("declared");
+        assert_eq!(
+            mean.build(&[Some(6.0), Some(3.0)]),
+            Some(Partial::Mean {
+                sum: 6.0,
+                count: 3.0
+            })
+        );
+        assert_eq!(mean.build(&[Some(0.0), Some(0.0)]), None);
+        assert_eq!(mean.build(&[None, None]), None);
+        assert_eq!(
+            dir.build(&[Some(0.5), Some(-0.5), Some(2.0)]),
+            Some(Partial::Circular {
+                sin: 0.5,
+                cos: -0.5,
+                count: 2.0
+            })
+        );
+        assert_eq!(dir.build(&[Some(0.5), Some(-0.5), None]), None);
+        assert_eq!(max.build(&[Some(4.5)]), Some(Partial::Max(4.5)));
+        assert_eq!(max.build(&[None]), None);
     }
 
     /// `Agg::Sum` is the registry's `total` and there is no sixth strategy (**D-50**).

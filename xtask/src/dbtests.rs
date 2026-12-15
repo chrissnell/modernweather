@@ -109,6 +109,11 @@ const DECLARED: &[&str] = &[
     // the query `/span` actually issues, which is a different failure -- the Go bug is a
     // SQLSTATE rather than a wrong number.
     "a_span_over_a_station_with_no_wind_direction_returns_zero_rather_than_failing",
+    // `ReadingStore::range`, the data API's history read: mergeable state from the view,
+    // the unmaterialised tail from raw, and a circular mean that merges across north.
+    "a_range_in_the_past_merges_to_the_same_mean_as_the_raw_readings",
+    "a_range_reaching_now_carries_the_unmaterialised_tail",
+    "a_circular_range_merges_across_north",
     // The item that built `almanac:records` (A-M7-6-1). The component's record table and
     // its carry-forward are unit-tested over a fake store; these two are the half a fake
     // cannot establish -- that `(metric, agg)` resolves to the column the registry

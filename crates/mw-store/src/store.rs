@@ -17,8 +17,9 @@ use std::sync::Arc;
 
 use mw_component::{
     AlmanacQuery, AlmanacRecord, BoxFuture, Bucket, BucketQuery, Bucketed, ExtremeBucket,
-    ExtremeQuery, LatestQuery, MeanBucket, MeanSeriesQuery, RawExtreme, RawExtremeQuery,
-    ReadingSink, ReadingStore, SeriesQuery, Span, SpanQuery, StoreError, Stored, TotalsQuery,
+    ExtremeQuery, LatestQuery, MeanBucket, MeanSeriesQuery, Range, RangeQuery, RawExtreme,
+    RawExtremeQuery, ReadingSink, ReadingStore, SeriesQuery, Span, SpanQuery, StoreError, Stored,
+    TotalsQuery,
 };
 use mw_types::{Envelope, Reading};
 use sqlx::PgPool;
@@ -92,6 +93,10 @@ impl ReadingStore for TimescaleStore {
 
     fn span<'a>(&'a self, q: SpanQuery) -> BoxFuture<'a, Result<Span, StoreError>> {
         self.reader.span(q)
+    }
+
+    fn range<'a>(&'a self, q: RangeQuery) -> BoxFuture<'a, Result<Range, StoreError>> {
+        self.reader.range(q)
     }
 
     fn almanac<'a>(

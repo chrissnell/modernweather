@@ -212,6 +212,12 @@ impl mw_component::ReadingStore for DeadPool {
     ) -> mw_component::BoxFuture<'a, Result<mw_component::Span, mw_component::StoreError>> {
         Self::gone()
     }
+    fn range<'a>(
+        &'a self,
+        _q: mw_component::RangeQuery,
+    ) -> mw_component::BoxFuture<'a, Result<mw_component::Range, mw_component::StoreError>> {
+        Self::gone()
+    }
     fn almanac<'a>(
         &'a self,
         _q: mw_component::AlmanacQuery,
