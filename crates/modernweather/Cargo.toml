@@ -29,6 +29,7 @@ mw-pipeline.workspace = true
 mw-station.workspace = true
 mw-http.workspace = true
 mw-api-legacy.workspace = true
+mw-api-data.workspace = true
 mw-web.workspace = true
 mw-grpc.workspace = true
 mw-output.workspace = true

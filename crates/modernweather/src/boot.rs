@@ -101,6 +101,7 @@ const REGISTRARS: &[&dyn Registrar<Config>] = &[
     &Almanac,
     &Snapshot,
     &Legacy,
+    &Data,
     &Outputs,
     &Aeris,
     &Mqtt,
@@ -505,6 +506,25 @@ impl Registrar<Config> for Legacy {
     }
 }
 
+/// `api:data` -- the v2 data API, planned on the same condition as `api:legacy`.
+#[derive(Debug)]
+struct Data;
+
+impl Registrar<Config> for Data {
+    fn name(&self) -> &'static str {
+        "mw-api-data (the v2 data API)"
+    }
+
+    fn register(
+        &self,
+        cfg: &Config,
+        out: &mut Vec<mw_component::ComponentSpec>,
+    ) -> Result<(), RegisterError> {
+        mw_api_data::register(cfg, out)
+            .map_err(|e| RegisterError::new(mw_types::DisplayChain(&e).to_string()))
+    }
+}
+
 /// `web:static` and one `web:site:<id>` per website -- the public website.
 ///
 /// An adapter here for `Legacy`'s reason. `mw_web::register` makes every decision, and the
@@ -677,6 +697,7 @@ fn attach_registry(
             cfg.set_rollup(Arc::clone(&shared.rollup));
             cfg.set_snapshot(Arc::clone(&shared.snapshot));
             cfg.set_legacy(Arc::clone(&slots.legacy_routes), Arc::clone(&shared.render));
+            cfg.set_data_routes(Arc::clone(&slots.data_routes));
             return Ok(registry);
         }
     }
@@ -769,6 +790,7 @@ fn attach_registry(
         "the frozen DTO's serialiser is built, so the snapshot components are planned"
     );
     cfg.set_legacy(Arc::clone(&slots.legacy_routes), Arc::clone(&renderer));
+    cfg.set_data_routes(Arc::clone(&slots.data_routes));
 
     // Everything that was just built, and the epoch that restarts the plan (bar the listener).
     // Bumped rather than set from the fingerprint, so that the log line and the digests
@@ -887,6 +909,8 @@ pub(crate) struct Slots {
     /// The frozen route table's state slot. Never rebuilt: its identity is not a function
     /// of the configuration, and `api:legacy` installs into it while it runs.
     legacy_routes: Arc<mw_api_legacy::RouteState>,
+    /// The v2 route table's state slot. Never rebuilt, for the same reason.
+    data_routes: Arc<mw_api_data::RouteState>,
     /// The Ambient ingest endpoint's slot. Never rebuilt, for the same reason.
     ambient: Arc<mw_station::ambient::UploadState>,
     /// The reading receiver's slot. Never rebuilt, for the same reason.
@@ -934,6 +958,7 @@ impl Slots {
     pub(crate) fn new() -> Self {
         Self {
             legacy_routes: Arc::new(mw_api_legacy::RouteState::new()),
+            data_routes: Arc::new(mw_api_data::RouteState::new()),
             ambient: Arc::new(mw_station::ambient::UploadState::new()),
             grpcrx: Arc::new(mw_grpc::grpcrx::ServiceState::new()),
             web: std::collections::BTreeMap::new(),
@@ -1369,6 +1394,9 @@ fn build_route_tables(
     if cfg.has_latest_snapshot() {
         if let Some(state) = cfg.legacy_routes.as_ref().map(Arc::clone) {
             tables.push(mw_api_legacy::route_table(state)?);
+        }
+        if let Some(state) = cfg.data_routes.as_ref().map(Arc::clone) {
+            tables.push(mw_api_data::route_table(state)?);
         }
     }
     // The Ambient ingest endpoint: one route, however many consoles. Built from the
@@ -2275,6 +2303,8 @@ mod tests {
             websites: Vec::new(),
             legacy_websites: Vec::new(),
             legacy_stations: Vec::new(),
+            data_websites: Vec::new(),
+            data_stations: Vec::new(),
             ingest: Vec::new(),
             declared_ingest: Vec::new(),
             declared_collector_ingest: Vec::new(),
@@ -2286,6 +2316,7 @@ mod tests {
             ingest_tls: None,
             spool: None,
             legacy_routes: None,
+            data_routes: None,
             ambient_upload: None,
             grpcrx_service: None,
             legacy_render: None,
@@ -2333,6 +2364,7 @@ mod tests {
             Arc::new(mw_api_legacy::RouteState::new()),
             Arc::new(mw_api_legacy::Renderer::default()),
         );
+        cfg.set_data_routes(Arc::new(mw_api_data::RouteState::new()));
         cfg
     }
 
@@ -2600,7 +2632,9 @@ mod tests {
             vec![
                 // The frozen REST surface, which is planned unconditionally: a node with
                 // no `website` row serves the contract's `503` from the handlers and not
-                // a `404` from a route that is not there (`mw_api_legacy::register`).
+                // a `404` from a route that is not there (`mw_api_legacy::register`). The
+                // v2 data API is planned on the same condition.
+                "api:data",
                 "api:legacy",
                 // The one listener, planned unconditionally: every node serves `/healthz`
                 // and the management socket, and the schema seeds a `listener` row, so
@@ -2842,6 +2876,7 @@ mod tests {
         );
         // And the surface that reads them, planned unconditionally.
         assert!(ids.contains(&"api:legacy"), "got {ids:?}");
+        assert!(ids.contains(&"api:data"), "got {ids:?}");
         // **The writer behind `/almanac`, which is the one component whose absence was
         // invisible.** `almanac_cache` had a reader and no writer, so the endpoint answered
         // `200` with `{}` and every structural check passed: the route was mounted, the
@@ -2855,9 +2890,9 @@ mod tests {
         );
         // The station's listener, its re-arm (the fixture's station has a
         // `transport_host`), the pool, the writer, the rollup, the rollover, the two
-        // snapshot components, the almanac records, `api:legacy`, the **one** listener, the
-        // website and the asset tree.
-        assert_eq!(ids.len(), 13, "got {ids:?}");
+        // snapshot components, the almanac records, `api:legacy`, `api:data`, the **one**
+        // listener, the website and the asset tree.
+        assert_eq!(ids.len(), 14, "got {ids:?}");
         assert!(
             ids.contains(&"http:listener") && ids.contains(&"web:static"),
             "both are planned unconditionally: got {ids:?}"
@@ -3348,6 +3383,7 @@ mod tests {
         assert_eq!(
             ids,
             vec![
+                "api:data",
                 "api:legacy",
                 "http:listener",
                 "snapshot:latest",
@@ -3569,6 +3605,7 @@ mod tests {
                 "aeris:forecast:csi:24",
                 "aeris:forecast:csi:240",
                 "almanac:records",
+                "api:data",
                 "api:legacy",
                 "db:postgres",
                 "http:listener",

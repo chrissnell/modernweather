@@ -1,0 +1,21 @@
+//! The v2 read API: any station's readings, forecast, alerts and almanac, in the units the
+//! client or the website chooses, under registry names, with `null` for no value and
+//! RFC 3339 times.
+//!
+//! One query layer, served as JSON at `/data/v2`. Each endpoint's module has a function
+//! that answers with a typed body (`station::describe`, `reading::reading`,
+//! `forecast::forecast`, …) and a thin JSON handler over it, so the gRPC service can serve
+//! the same bodies.
+
+pub mod catalogue;
+pub mod component;
+pub mod config;
+pub mod error;
+pub mod params;
+pub mod reply;
+
+pub use component::{
+    manifest, register, route_table, routes, Ask, DataPlanError, Handlers, RouteState, Source, ID,
+};
+pub use config::{units_from, DataConfig, Directory, Listener, StationView, WebsiteView};
+pub use error::ApiError;

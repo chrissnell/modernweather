@@ -45,6 +45,7 @@ mw-pipeline = { path = "crates/mw-pipeline" }
 mw-station = { path = "crates/mw-station" }
 mw-http = { path = "crates/mw-http" }
 mw-api-legacy = { path = "crates/mw-api-legacy" }
+mw-api-data = { path = "crates/mw-api-data" }
 mw-web = { path = "crates/mw-web" }
 mw-grpc = { path = "crates/mw-grpc" }
 mw-output = { path = "crates/mw-output" }

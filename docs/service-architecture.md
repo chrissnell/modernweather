@@ -154,6 +154,7 @@ that matters; it is enforced by §1.4.
 | `mw-station` | `Transport`, `Session`, `StationIdentity`, identity resolution, and the station components. | `mw-store`, `mw-api-legacy`, `mw-web`. |
 | `mw-http` | **The one listener.** `axum` + `tonic`, `RouteTable` mounting, host routing, the SNI resolver, ALPN, compression, CORS. | `mw-store`, `mw-pipeline`, `mw-api-legacy`, `mw-web`. It mounts route tables; it does not know what is in them. |
 | `mw-api-legacy` | **The compatibility adapter.** The 133-key DTO, the duplicate keys, the unit split, the zero-fill, the four error-body conventions, msgpack. | `sqlx`, `mw-store`. It is handed `LatestSnapshot` and the read stores as capability handles. |
+| `mw-api-data` | **The v2 read API.** One query layer over `LatestSnapshot` and the read stores, served as JSON at `/data/v2` and as the gRPC `WeatherData` service, in the units the client or the website chooses. | `sqlx`, `mw-store`. |
 | `mw-web` | The public website: `askama` templates, embedded assets, the inline config block, `/config.json`. | `mw-store`, `mw-proto`, `mw-api-legacy`. |
 | `mw-grpc` | `WeatherV1` and `WeatherAppsV1` as `tonic` services over the shared router. | `mw-store`. |
 | `mw-output` | Rate-limited outputs: `OutputEncoder` impls for APRS/CWOP, PWS Weather, Weather Underground, and the one shared `Uploader<E>` body. | **`sqlx` and `mw-store`** — W2a Decision 50, made structural. |

@@ -78,6 +78,12 @@ pub struct Config {
     /// The station rows in the shape `mw-api-legacy` plans from.
     pub(crate) legacy_stations: Vec<mw_api_legacy::StationView>,
 
+    /// The website rows as `mw-api-data` plans from them, units resolved.
+    pub(crate) data_websites: Vec<mw_api_data::WebsiteView>,
+
+    /// The station rows as `mw-api-data` plans from them.
+    pub(crate) data_stations: Vec<mw_api_data::StationView>,
+
     /// The same rows in the shape `mw-station` plans from.
     ///
     /// `pub(crate)` rather than `pub`: the registrar reaches it through
@@ -127,6 +133,9 @@ pub struct Config {
     /// `Running`, which is what makes "the table is mounted" and "the component is
     /// running" one fact (`mw_api_legacy::component`).
     pub(crate) legacy_routes: Option<Arc<mw_api_legacy::RouteState>>,
+
+    /// The v2 route table's state slot, for [`Config::legacy_routes`]' reason.
+    pub(crate) data_routes: Option<Arc<mw_api_data::RouteState>>,
 
     /// The Ambient ingest endpoint's state slot, once `main` has built it.
     ///
@@ -413,6 +422,8 @@ impl Config {
             declared_stations: stations.iter().map(declare).collect(),
             legacy_websites: websites.iter().map(declare_website).collect(),
             legacy_stations: stations.iter().map(declare_station).collect(),
+            data_websites: websites.iter().map(declare_data_website).collect(),
+            data_stations: stations.iter().map(declare_data_station).collect(),
             stations,
             websites,
             ingress: None,
@@ -421,6 +432,7 @@ impl Config {
             snapshot: None,
             snapshot_windows: None,
             legacy_routes: None,
+            data_routes: None,
             ambient_upload: None,
             grpcrx_service: None,
             legacy_render: None,
@@ -510,6 +522,11 @@ impl Config {
         self.legacy_routes = Some(routes);
         self.snapshot_render = Some(Arc::clone(&render) as Arc<dyn mw_component::SnapshotRender>);
         self.legacy_render = Some(render);
+    }
+
+    /// Hand the configuration the v2 route table's state slot.
+    pub fn set_data_routes(&mut self, routes: Arc<mw_api_data::RouteState>) {
+        self.data_routes = Some(routes);
     }
 
     /// Hand the configuration the peer registry, the spool and what a `Hello` announces.
@@ -777,6 +794,7 @@ impl std::fmt::Debug for Config {
             .field("rollup", &self.rollup.is_some())
             .field("snapshot", &self.snapshot.is_some())
             .field("legacy_routes", &self.legacy_routes.is_some())
+            .field("data_routes", &self.data_routes.is_some())
             .field("ambient_upload", &self.ambient_upload.is_some())
             .field("grpcrx_service", &self.grpcrx_service.is_some())
             .field("generation", &self.generation)
@@ -1222,6 +1240,33 @@ impl mw_api_legacy::LegacyConfig for Config {
     }
 }
 
+/// What the v2 data API plans from: the same rows, units resolved.
+impl mw_api_data::DataConfig for Config {
+    fn data_websites(&self) -> &[mw_api_data::WebsiteView] {
+        &self.data_websites
+    }
+
+    fn data_stations(&self) -> &[mw_api_data::StationView] {
+        &self.data_stations
+    }
+
+    fn data_listener(&self) -> mw_api_data::Listener {
+        let legacy = mw_api_legacy::LegacyConfig::legacy_listener(self);
+        mw_api_data::Listener {
+            port: legacy.port,
+            tls: legacy.tls,
+        }
+    }
+
+    fn data_route_state(&self) -> Option<&Arc<mw_api_data::RouteState>> {
+        self.data_routes.as_ref()
+    }
+
+    fn has_latest_snapshot(&self) -> bool {
+        mw_pipeline::snapshot::provides_latest_snapshot(self)
+    }
+}
+
 /// What the public website plans and renders from.
 ///
 /// Column into field, like every registrar trait above it: `mw-web` may not depend on
@@ -1462,6 +1507,46 @@ fn declare_website(row: &WebsiteRow) -> mw_api_legacy::WebsiteView {
     }
 }
 
+/// One `config.website` row, as the v2 data API reads it.
+fn declare_data_website(row: &WebsiteRow) -> mw_api_data::WebsiteView {
+    let u = &row.units;
+    mw_api_data::WebsiteView {
+        id: WebsiteId::new(row.id),
+        name: row.name.clone(),
+        hostname: row.hostname.clone(),
+        page_title: row.page_title.clone(),
+        is_portal: row.is_portal,
+        primary_station: row.primary_station_key.clone().map(StationKey::new),
+        snow_station: row.snow_station_key.clone().map(StationKey::new),
+        air_quality_station: row.air_quality_station_key.clone().map(StationKey::new),
+        units: mw_api_data::units_from(
+            &u.preset,
+            &[
+                ("temperature", u.temperature.as_deref()),
+                ("speed", u.speed.as_deref()),
+                ("pressure", u.pressure.as_deref()),
+                ("rain", u.rain.as_deref()),
+                ("snow", u.snow.as_deref()),
+                ("distance", u.distance.as_deref()),
+            ],
+        ),
+    }
+}
+
+/// One `config.stations` row, as the v2 data API reads it.
+fn declare_data_station(row: &config_db::StationRow) -> mw_api_data::StationView {
+    mw_api_data::StationView {
+        id: row.id,
+        key: StationKey::new(row.station_key.clone()),
+        name: row.name.clone(),
+        enabled: row.enabled,
+        latitude: row.latitude,
+        longitude: row.longitude,
+        altitude_m: row.altitude_m,
+        timezone: row.timezone.clone(),
+    }
+}
+
 /// One `config.stations` row, as the frozen surface reads it.
 fn declare_station(row: &config_db::StationRow) -> mw_api_legacy::StationView {
     mw_api_legacy::StationView {
@@ -1644,6 +1729,8 @@ mod tests {
             websites: Vec::new(),
             legacy_websites: Vec::new(),
             legacy_stations: Vec::new(),
+            data_websites: Vec::new(),
+            data_stations: Vec::new(),
             ingest: Vec::new(),
             declared_ingest: Vec::new(),
             declared_collector_ingest: Vec::new(),
@@ -1655,6 +1742,7 @@ mod tests {
             ingest_tls: None,
             spool: None,
             legacy_routes: None,
+            data_routes: None,
             ambient_upload: None,
             grpcrx_service: None,
             legacy_render: None,
