@@ -4,7 +4,7 @@
 // (R-2), and every file lands under `generated/` so that the drift check is one path
 // and a PR touching generated code without touching the registry is wrong on sight.
 
-use crate::registry::{Registry, SqlType, Tier};
+use crate::registry::{Metric, Registry, SqlType, Tier, Unit, EPOCH_UNIT};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -46,6 +46,11 @@ pub fn all(reg: &Registry) -> Files {
     f.insert("generated/rust/reading.rs".into(), rust_reading(reg));
     f.insert("generated/rust/metrics.rs".into(), rust_metrics(reg));
     f.insert("generated/rust/aggregates.rs".into(), rust_aggregates(reg));
+    f.insert("generated/rust/units.rs".into(), rust_units(reg));
+    f.insert(
+        "generated/proto/data_v2_values.proto".into(),
+        proto_v2_values(reg),
+    );
     f.insert("generated/openapi/reading.json".into(), openapi(reg));
     f.insert("generated/ts/reading.ts".into(), ts_reading(reg));
     f.insert("generated/ts/metrics.ts".into(), ts_metrics(reg));
@@ -657,6 +662,11 @@ fn rust_metrics(reg: &Registry) -> String {
          \x20   /// Believable values, inclusive (metrics/registry.toml). `None` for a metric\n\
          \x20   /// whose unit is `range_exempt`. A value outside it is dropped at ingest.\n\
          \x20   pub range: Option<(f64, f64)>,\n\
+         \x20   /// Which unit choice applies to this metric. `None`: served in its stored unit.\n\
+         \x20   pub quantity: Option<super::units::Quantity>,\n\
+         \x20   /// Decimal places, the metric's own or its unit's. `None` for a value that is\n\
+         \x20   /// not served as a number.\n\
+         \x20   pub decimals: Option<u8>,\n\
          }\n\n",
     );
     let _ = writeln!(
@@ -678,7 +688,8 @@ fn rust_metrics(reg: &Registry) -> String {
             s,
             "    MetricMeta {{ key: MetricKey::{}, name: \"{}\", column: \"{}\", \
              label: \"{}\", unit: \"{}\", tier: Tier::{}, sql_type: SqlType::{:?}, \
-             field_number: {}, legacy_rest_keys: &[{}], range: {} }},",
+             field_number: {}, legacy_rest_keys: &[{}], range: {}, quantity: {}, \
+             decimals: {:?} }},",
             pascal(&m.key),
             m.key,
             m.column,
@@ -691,7 +702,9 @@ fn rust_metrics(reg: &Registry) -> String {
             m.sql_type,
             m.field_number,
             keys.join(", "),
-            range
+            range,
+            quantity_expr(m.quantity.as_deref()),
+            metric_decimals(reg, m),
         );
     }
     s.push_str("];\n\n");
@@ -754,6 +767,285 @@ fn rust_metrics(reg: &Registry) -> String {
         );
     }
     s.push_str("];\n");
+    s
+}
+
+fn metric_decimals(reg: &Registry, m: &Metric) -> Option<u8> {
+    if m.served_as_number() {
+        reg.decimals_of(&m.unit, m.decimals)
+    } else {
+        None
+    }
+}
+
+fn quantity_expr(q: Option<&str>) -> String {
+    q.map_or_else(
+        || "None".to_string(),
+        |q| format!("Some(super::units::Quantity::{})", pascal(q)),
+    )
+}
+
+/// A unit name as words: `/` is `per`, and a camel hump starts a word, so `km/h` is
+/// `km per h` and `inHg` is `in Hg`.
+fn unit_words(name: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for part in name
+        .replace('/', "_per_")
+        .split('_')
+        .filter(|p| !p.is_empty())
+    {
+        let mut word = String::new();
+        let mut prev_lower = false;
+        for c in part.chars() {
+            if c.is_ascii_uppercase() && prev_lower && !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+            word.push(c);
+        }
+        words.push(word);
+    }
+    words
+}
+
+/// The Rust variant for a unit: `degF` is `DegF`, `km/h` is `KmPerH`.
+fn unit_ident(name: &str) -> String {
+    unit_words(name)
+        .iter()
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map_or_else(String::new, |f| {
+                f.to_ascii_uppercase().to_string() + c.as_str()
+            })
+        })
+        .collect()
+}
+
+/// The protobuf enum value for a unit: `degF` is `UNIT_DEG_F`, `km/h` is `UNIT_KM_PER_H`.
+fn unit_proto_ident(name: &str) -> String {
+    let words: Vec<String> = unit_words(name)
+        .iter()
+        .map(|w| w.to_ascii_uppercase())
+        .collect();
+    format!("UNIT_{}", words.join("_"))
+}
+
+/// Units in protobuf enum order: numbered ones by number, then the rest by name.
+fn units_ordered(reg: &Registry) -> Vec<&Unit> {
+    let mut v: Vec<&Unit> = reg.units.iter().collect();
+    v.sort_by(|a, b| {
+        (a.number.unwrap_or(u32::MAX), &a.name).cmp(&(b.number.unwrap_or(u32::MAX), &b.name))
+    });
+    v
+}
+
+fn rust_str_opt(v: Option<&str>) -> String {
+    v.map_or_else(|| "None".to_string(), |v| format!("Some(\"{v}\")"))
+}
+
+/// The conversion table v2 serves units from (docs/superpowers/specs/2026-12-14-data-api-v2-design.md).
+fn rust_units(reg: &Registry) -> String {
+    let mut s = header("//");
+    s.push_str(
+        "// Units, quantities and conversions. A value stored in `Conversion::from` is served in\n\
+         // `Conversion::to` as `value * scale + offset`, then rounded to the metric's decimals.\n\
+         // `UnitInfo::choice` is the code a client sends to pick a unit for its quantity, and\n\
+         // `UnitInfo::number` its value in the v2 protobuf `Unit` enum.\n\n\
+         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]\n\
+         pub enum Unit {\n",
+    );
+    let units = units_ordered(reg);
+    for u in &units {
+        let _ = writeln!(s, "    {},", unit_ident(&u.name));
+    }
+    s.push_str("}\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum Quantity {\n");
+    for q in &reg.quantities {
+        let _ = writeln!(s, "    {},", pascal(&q.name));
+    }
+    s.push_str(
+        "}\n\n\
+         #[derive(Debug, Clone, Copy)]\n\
+         pub struct UnitInfo {\n\
+         \x20   pub unit: Unit,\n\
+         \x20   /// The registry's name, which is also the code in a response's `units`.\n\
+         \x20   pub name: &'static str,\n\
+         \x20   pub label: &'static str,\n\
+         \x20   pub number: Option<u32>,\n\
+         \x20   pub choice: Option<&'static str>,\n\
+         \x20   pub decimals: Option<u8>,\n\
+         }\n\n",
+    );
+    let _ = writeln!(s, "pub static UNIT_INFO: [UnitInfo; {}] = [", units.len());
+    for u in &units {
+        let _ = writeln!(
+            s,
+            "    UnitInfo {{ unit: Unit::{}, name: \"{}\", label: \"{}\", number: {:?}, \
+             choice: {}, decimals: {:?} }},",
+            unit_ident(&u.name),
+            u.name,
+            u.label.replace('\\', "\\\\").replace('"', "\\\""),
+            u.number,
+            rust_str_opt(u.choice.as_deref()),
+            u.decimals
+        );
+    }
+    s.push_str(
+        "];\n\n\
+         #[derive(Debug, Clone, Copy)]\n\
+         pub struct Conversion {\n\
+         \x20   pub from: Unit,\n\
+         \x20   pub to: Unit,\n\
+         \x20   pub scale: f64,\n\
+         \x20   pub offset: f64,\n\
+         }\n\n",
+    );
+    let conversions: Vec<&Unit> = units
+        .iter()
+        .copied()
+        .filter(|u| u.converts_from.is_some())
+        .collect();
+    let _ = writeln!(
+        s,
+        "pub static CONVERSIONS: [Conversion; {}] = [",
+        conversions.len()
+    );
+    for u in conversions {
+        let _ = writeln!(
+            s,
+            "    Conversion {{ from: Unit::{}, to: Unit::{}, scale: {:?}, offset: {:?} }},",
+            unit_ident(u.converts_from.as_deref().unwrap_or_default()),
+            unit_ident(&u.name),
+            u.scale.unwrap_or(1.0),
+            u.offset.unwrap_or(0.0)
+        );
+    }
+    s.push_str(
+        "];\n\n\
+         #[derive(Debug, Clone, Copy)]\n\
+         pub struct QuantityInfo {\n\
+         \x20   pub quantity: Quantity,\n\
+         \x20   pub name: &'static str,\n\
+         \x20   pub label: &'static str,\n\
+         \x20   /// The codes a client may choose, in the order a picker lists them.\n\
+         \x20   pub choices: &'static [&'static str],\n\
+         }\n\n",
+    );
+    let _ = writeln!(
+        s,
+        "pub static QUANTITIES: [QuantityInfo; {}] = [",
+        reg.quantities.len()
+    );
+    for q in &reg.quantities {
+        let choices: Vec<String> = q.choices.iter().map(|c| format!("\"{c}\"")).collect();
+        let _ = writeln!(
+            s,
+            "    QuantityInfo {{ quantity: Quantity::{}, name: \"{}\", label: \"{}\", \
+             choices: &[{}] }},",
+            pascal(&q.name),
+            q.name,
+            q.label.replace('"', "\\\""),
+            choices.join(", ")
+        );
+    }
+    s.push_str(
+        "];\n\n\
+         // Metrics the server computes at read time and never stores, in field-number order.\n\
+         #[derive(Debug, Clone, Copy)]\n\
+         pub struct DerivedMeta {\n\
+         \x20   pub name: &'static str,\n\
+         \x20   pub label: &'static str,\n\
+         \x20   pub unit: Unit,\n\
+         \x20   pub quantity: Option<Quantity>,\n\
+         \x20   pub decimals: u8,\n\
+         \x20   pub field_number: u32,\n\
+         }\n\n",
+    );
+    let derived = reg.live_derived();
+    let _ = writeln!(
+        s,
+        "pub static DERIVED: [DerivedMeta; {}] = [",
+        derived.len()
+    );
+    for d in derived {
+        let _ = writeln!(
+            s,
+            "    DerivedMeta {{ name: \"{}\", label: \"{}\", unit: Unit::{}, quantity: {}, \
+             decimals: {}, field_number: {} }},",
+            d.key,
+            d.label.replace('"', "\\\""),
+            unit_ident(&d.unit),
+            d.quantity.as_deref().map_or_else(
+                || "None".to_string(),
+                |q| format!("Some(Quantity::{})", pascal(q))
+            ),
+            reg.decimals_of(&d.unit, d.decimals).unwrap_or(0),
+            d.field_number
+        );
+    }
+    s.push_str("];\n");
+    s
+}
+
+/// The v2 protobuf's `Unit` enum and `Values` message. The hand-written
+/// `data_v2.proto` imports this file.
+fn proto_v2_values(reg: &Registry) -> String {
+    let mut s = header("//");
+    s.push_str(
+        "// `Values` has one optional field per metric, stored and derived, numbered by the\n\
+         // registry's field number, so a number is never reused (D-21). An unset field is no\n\
+         // value. `Unit` numbers are the registry's `[[unit]] number`, also never reused.\n\n\
+         syntax = \"proto3\";\n\n\
+         package modernweather.data.v2;\n\n\
+         import \"google/protobuf/timestamp.proto\";\n\n\
+         enum Unit {\n\
+         \x20   UNIT_UNSPECIFIED = 0;\n",
+    );
+    for u in units_ordered(reg) {
+        let Some(n) = u.number else { continue };
+        let label = if u.label.is_empty() {
+            String::new()
+        } else {
+            format!("  // {}", u.label)
+        };
+        let _ = writeln!(s, "    {} = {n};{label}", unit_proto_ident(&u.name));
+    }
+    s.push_str("}\n\nmessage Values {\n");
+    let mut fields: Vec<(u32, &str, &str, String)> = Vec::new();
+    let mut reserved: Vec<u32> = Vec::new();
+    for m in reg.metrics_ordered() {
+        if m.deprecated {
+            reserved.push(m.field_number);
+            continue;
+        }
+        let ty = match m.sql_type {
+            SqlType::Text => "string",
+            SqlType::Timestamptz => "google.protobuf.Timestamp",
+            _ if m.unit == EPOCH_UNIT => "google.protobuf.Timestamp",
+            _ => "float",
+        };
+        fields.push((m.field_number, ty, &m.key, m.label.clone()));
+    }
+    for d in &reg.derived {
+        if d.deprecated {
+            reserved.push(d.field_number);
+            continue;
+        }
+        let comment = match &d.note {
+            Some(note) => format!("{}. {}", d.label, note.replace('\n', " ")),
+            None => d.label.clone(),
+        };
+        fields.push((d.field_number, "float", &d.key, comment));
+    }
+    fields.sort_by_key(|f| f.0);
+    for (n, ty, key, label) in fields {
+        let _ = writeln!(s, "    optional {ty} {key} = {n};  // {label}");
+    }
+    if !reserved.is_empty() {
+        reserved.sort_unstable();
+        let list: Vec<String> = reserved.iter().map(u32::to_string).collect();
+        let _ = writeln!(s, "\n    reserved {};", list.join(", "));
+    }
+    s.push_str("}\n");
     s
 }
 
@@ -1075,4 +1367,95 @@ pub fn finalisers() -> String {
 
 pub fn aggregate_definition(reg: &Registry, level: &str) -> String {
     aggregate_sql(reg, level)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn shipped() -> Registry {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        Registry::load(&root.join("metrics/registry.toml")).expect("loads")
+    }
+
+    #[test]
+    fn units_rs_has_one_conversion_per_target() {
+        let reg = shipped();
+        let units = rust_units(&reg);
+        assert!(
+            units.contains(
+                "Conversion { from: Unit::DegF, to: Unit::DegC, scale: 0.5555555556, \
+                 offset: -17.7777777778 }"
+            ),
+            "{units}"
+        );
+        let targets = reg
+            .units
+            .iter()
+            .filter(|u| u.converts_from.is_some())
+            .count();
+        assert_eq!(units.matches("    Conversion { from:").count(), targets);
+    }
+
+    #[test]
+    fn the_values_message_numbers_fields_by_the_registry() {
+        let mut reg = shipped();
+        let proto = proto_v2_values(&reg);
+        for want in [
+            "optional float out_temp = 7;",
+            "optional float dew_point = 232;",
+            "optional string extra_text1 = 94;",
+            "optional google.protobuf.Timestamp sunrise = 80;",
+            "optional google.protobuf.Timestamp date_utc = 220;",
+        ] {
+            assert!(proto.contains(want), "{want} missing:\n{proto}");
+        }
+        let out_temp = reg
+            .metrics
+            .iter_mut()
+            .find(|m| m.key == "out_temp")
+            .unwrap();
+        out_temp.deprecated = true;
+        let proto = proto_v2_values(&reg);
+        assert!(!proto.contains(" out_temp = 7;"), "{proto}");
+        assert!(proto.contains("reserved 7;"), "{proto}");
+    }
+
+    #[test]
+    fn the_unit_enum_uses_the_registry_numbers() {
+        let proto = proto_v2_values(&shipped());
+        assert!(proto.contains("UNIT_DEG_F = 1;"), "{proto}");
+        assert!(proto.contains("UNIT_KM_PER_H = 4;"), "{proto}");
+    }
+
+    #[test]
+    fn reading_proto_has_no_derived_fields() {
+        let files = all(&shipped());
+        let reading = files
+            .get("generated/proto/reading.proto")
+            .expect("generated");
+        assert!(!reading.contains("dew_point"), "{reading}");
+    }
+
+    #[test]
+    fn every_unit_name_maps_to_a_distinct_identifier() {
+        let reg = shipped();
+        let rust: BTreeSet<String> = reg.units.iter().map(|u| unit_ident(&u.name)).collect();
+        let proto: BTreeSet<String> = reg
+            .units
+            .iter()
+            .map(|u| unit_proto_ident(&u.name))
+            .collect();
+        assert_eq!(rust.len(), reg.units.len(), "{rust:?}");
+        assert_eq!(proto.len(), reg.units.len(), "{proto:?}");
+        assert_eq!(unit_ident("km/h"), "KmPerH");
+        assert_eq!(unit_ident("hPa"), "HPa");
+        assert_eq!(unit_ident("J_per_m2"), "JPerM2");
+        assert_eq!(unit_proto_ident("m/s"), "UNIT_M_PER_S");
+        assert_eq!(unit_proto_ident("inHg"), "UNIT_IN_HG");
+    }
 }

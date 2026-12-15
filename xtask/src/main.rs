@@ -1007,6 +1007,9 @@ mod generated_compiles {
     pub mod aggregates {
         include!("../../generated/rust/aggregates.rs");
     }
+    pub mod units {
+        include!("../../generated/rust/units.rs");
+    }
 
     use super::{load, repo_root};
 

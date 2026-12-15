@@ -80,6 +80,8 @@ pub struct Quantity {
 #[serde(deny_unknown_fields)]
 pub struct DerivedMetric {
     pub key: String,
+    /// Always `true`: `Registry::parse` sorts entries on it before this is deserialised.
+    #[allow(dead_code)]
     pub derived: bool,
     pub field_number: u32,
     pub label: String,
@@ -764,6 +766,6 @@ range = [-100.0, 160.0]
         let text = std::fs::read_to_string(root.join("metrics/registry.toml")).expect("reads");
         let reg = Registry::parse(&text).expect("parses");
         assert!(reg.metrics.iter().any(|m| m.key == "out_temp"));
-        assert!(reg.metrics.iter().all(|m| m.column != ""));
+        assert!(reg.metrics.iter().all(|m| !m.column.is_empty()));
     }
 }

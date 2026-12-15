@@ -2846,3 +2846,159 @@ levels = []
 deprecated = false
 introduced_in = "0.1.0"
 
+[[allocated]]
+kind = "derived_metric"
+key = "wind_gust"
+column = ""
+sql_type = ""
+field_number = 222
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "rain_24h"
+column = ""
+sql_type = ""
+field_number = 223
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "rain_48h"
+column = ""
+sql_type = ""
+field_number = 224
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "rain_72h"
+column = ""
+sql_type = ""
+field_number = 225
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "rain_storm_total"
+column = ""
+sql_type = ""
+field_number = 226
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "snow_today"
+column = ""
+sql_type = ""
+field_number = 227
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "snow_24h"
+column = ""
+sql_type = ""
+field_number = 228
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "snow_72h"
+column = ""
+sql_type = ""
+field_number = 229
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "snow_storm_total"
+column = ""
+sql_type = ""
+field_number = 230
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "snow_season_total"
+column = ""
+sql_type = ""
+field_number = 231
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "dew_point"
+column = ""
+sql_type = ""
+field_number = 232
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "feels_like"
+column = ""
+sql_type = ""
+field_number = 233
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "rain_today"
+column = ""
+sql_type = ""
+field_number = 234
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+

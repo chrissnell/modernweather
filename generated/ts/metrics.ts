@@ -280,6 +280,19 @@ export const UNITS: readonly UnitMeta[] = [
   { name: 'unitless', label: '' },
   { name: 'V', label: 'V' },
   { name: 'W_per_m2', label: 'W/m²' },
+  { name: 'degC', label: '°C' },
+  { name: 'degree_days_c', label: '°C·day' },
+  { name: 'km/h', label: 'km/h' },
+  { name: 'm/s', label: 'm/s' },
+  { name: 'kn', label: 'kn' },
+  { name: 'hPa', label: 'hPa' },
+  { name: 'kPa', label: 'kPa' },
+  { name: 'mmHg', label: 'mmHg' },
+  { name: 'cm', label: 'cm' },
+  { name: 'mm_per_hour', label: 'mm/h' },
+  { name: 'km', label: 'km' },
+  { name: 'm', label: 'm' },
+  { name: 'ft', label: 'ft' },
 ];
 
 export const UNIT_LABELS: Record<string, string> =

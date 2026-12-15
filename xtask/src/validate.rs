@@ -1659,7 +1659,8 @@ decimals = 1
             .to_path_buf();
         let r = Registry::load(&root.join("metrics/registry.toml")).expect("loads");
         registry_internal(&r).expect("every unit in use is declared");
-        assert_eq!(r.units.len(), 25, "C-W2-19 counted 25 unit strings in use");
+        let in_use: BTreeSet<&str> = r.metrics.iter().map(|m| m.unit.as_str()).collect();
+        assert_eq!(in_use.len(), 25, "C-W2-19 counted 25 unit strings in use");
 
         let files = crate::gen::all(&r);
         let rust = files.get("generated/rust/metrics.rs").expect("generated");

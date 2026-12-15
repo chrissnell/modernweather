@@ -1541,7 +1541,7 @@ mod tests {
         let text = std::fs::read_to_string(root.join(crate::REGISTRY))
             .expect("registry is readable")
             .replace("role = \"metadata\"", "role = \"attribute\"");
-        let reg: Registry = toml::from_str(&text).expect("fixture parses");
+        let reg = Registry::parse(&text).expect("fixture parses");
         assert!(
             !reg.dimensions.iter().any(|d| d.role.retirable()),
             "the fixture is supposed to have no `metadata` dimension"
@@ -1605,7 +1605,7 @@ mod tests {
              role = \"metadata\"\nfield_number = 900\nproto_name = \"origin\"\n\
              proto_type = \"string\"\nlabel = \"Origin\"\nintroduced_in = \"0.2.0\"\n",
         );
-        let reg: Registry = toml::from_str(&text).expect("fixture parses");
+        let reg = Registry::parse(&text).expect("fixture parses");
         crate::validate::registry_internal(&reg).expect("fixture is a valid registry");
         reg
     }
