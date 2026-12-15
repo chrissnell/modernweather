@@ -68,6 +68,8 @@
 //! goes on — because a list in a module doc is not a work item
 //! (docs/reconciliation.md G-5).
 
+/// Alert rows as the weather page reads them, and the stored alert text they come from.
+pub mod alerts;
 pub mod almanac;
 pub mod clock;
 pub mod enrich;
@@ -76,6 +78,9 @@ pub mod rollup;
 pub mod snapshot;
 pub mod snow;
 pub mod spool;
+/// Sunrise, sunset and the four lunar values: functions of `(date, lat, lon)` and not of a
+/// reading (W2a Decision 36).
+pub mod sun;
 pub mod testing;
 
 mod ingress;

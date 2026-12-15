@@ -227,7 +227,7 @@ pub fn summary(text: &str) -> String {
         t.strip_prefix("* ").unwrap_or(t)
     });
     paragraphs(lines)
-        .unwrap_or_default()
+        .unwrap_or_else(String::new)
         .split("\n\n")
         .map(|p| {
             p.strip_prefix("...")
@@ -278,18 +278,18 @@ pub fn office(body_full: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const WINTER: &str = include_str!("../tests/fixtures/nws/winter-storm-warning.txt");
-    const WIND: &str = include_str!("../tests/fixtures/nws/wind-advisory.txt");
-    const SPS: &str = include_str!("../tests/fixtures/nws/special-weather-statement.txt");
-    const FLOOD: &str = include_str!("../tests/fixtures/nws/flood-watch.txt");
+    const WINTER: &str = include_str!("../../tests/fixtures/nws/winter-storm-warning.txt");
+    const WIND: &str = include_str!("../../tests/fixtures/nws/wind-advisory.txt");
+    const SPS: &str = include_str!("../../tests/fixtures/nws/special-weather-statement.txt");
+    const FLOOD: &str = include_str!("../../tests/fixtures/nws/flood-watch.txt");
     // Real `body` texts from a running instance (NWS Salt Lake City, 5 December 2026).
-    const SLC: &str = include_str!("../tests/fixtures/nws/slc-winter-weather-advisory.txt");
+    const SLC: &str = include_str!("../../tests/fixtures/nws/slc-winter-weather-advisory.txt");
     const SLC_EXPIRING: &str =
-        include_str!("../tests/fixtures/nws/slc-winter-weather-advisory-expiring.txt");
+        include_str!("../../tests/fixtures/nws/slc-winter-weather-advisory-expiring.txt");
     const SLC_FULL: &str =
-        include_str!("../tests/fixtures/nws/slc-winter-weather-advisory-full.txt");
+        include_str!("../../tests/fixtures/nws/slc-winter-weather-advisory-full.txt");
     const SLC_EXPIRING_FULL: &str =
-        include_str!("../tests/fixtures/nws/slc-winter-weather-advisory-expiring-full.txt");
+        include_str!("../../tests/fixtures/nws/slc-winter-weather-advisory-expiring-full.txt");
 
     #[test]
     fn the_type_code_is_read_from_details_type() {
