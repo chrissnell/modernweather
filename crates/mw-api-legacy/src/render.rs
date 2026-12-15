@@ -266,40 +266,22 @@ impl Renderer {
         // The window-derived half: the five rainfall totals, the gust and the storm. All
         // nine declarations are `mw_pipeline::snapshot::WINDOWS`, resolved by
         // `window:rollup` on its own tick -- so a database outage degrades these and
-        // nothing else (W3 §2a.6's first table row).
-        dto.wind_gust = window(
-            w,
-            MetricKey::WindSpeed,
-            Window::Rolling(Window::TEN_MINUTES),
-            Agg::Max,
-        );
-        let day_rain = window(w, MetricKey::RainIncremental, Window::Day, Agg::Sum);
+        // nothing else (W3 §2a.6's first table row). Read through `mw_pipeline::derived`
+        // where v2 serves the same value, so the two APIs cannot disagree.
+        let d = mw_pipeline::derived::derive(r, w, None);
+        let narrowed = |v: Option<f64>| zf(v.map(|v| v as f32));
+        dto.wind_gust = narrowed(d.wind_gust);
         // **Q-1 again**: `dayrain` and `rainday` are one value emitted twice.
-        dto.day_rain = day_rain;
-        dto.rainfall_day = day_rain;
+        dto.day_rain = narrowed(d.rain_today);
+        dto.rainfall_day = dto.day_rain;
         dto.month_rain = window(w, MetricKey::RainIncremental, Window::Month, Agg::Sum);
         dto.year_rain = window(w, MetricKey::RainIncremental, Window::Year, Agg::Sum);
-        dto.rainfall24h = window(
-            w,
-            MetricKey::RainIncremental,
-            Window::Rolling(DAY),
-            Agg::Sum,
-        );
-        dto.rainfall48h = window(
-            w,
-            MetricKey::RainIncremental,
-            Window::Rolling(TWO_DAYS),
-            Agg::Sum,
-        );
-        dto.rainfall72h = window(
-            w,
-            MetricKey::RainIncremental,
-            Window::Rolling(THREE_DAYS),
-            Agg::Sum,
-        );
+        dto.rainfall24h = narrowed(d.rain_24h);
+        dto.rainfall48h = narrowed(d.rain_48h);
+        dto.rainfall72h = narrowed(d.rain_72h);
         // The **computed** storm total, which is not the station-reported `storm_rain`
         // column two fields above it.
-        dto.rainfall_storm = window(w, MetricKey::RainIncremental, Window::Storm, Agg::Sum);
+        dto.rainfall_storm = narrowed(d.rain_storm_total);
 
         // Recomputed, never read from their columns -- see the module documentation.
         //
@@ -440,13 +422,6 @@ impl SnapshotRender for Renderer {
             })
     }
 }
-
-/// The three multi-day rolling windows `/latest` serves.
-const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
-/// Forty-eight hours.
-const TWO_DAYS: std::time::Duration = std::time::Duration::from_secs(48 * 3600);
-/// Seventy-two hours.
-const THREE_DAYS: std::time::Duration = std::time::Duration::from_secs(72 * 3600);
 
 /// One window-derived value, zero-filled.
 ///
