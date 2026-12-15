@@ -33,6 +33,9 @@ const fn rolling_rain(hours: u64) -> Declaration {
     )
 }
 
+/// A rain window's total when no rain fell in it.
+const NONE_FELL: f64 = 0.0;
+
 /// `SnowTotals` is inches; the registry stores snow in millimetres.
 const MM_PER_INCH: f64 = 25.4;
 
@@ -95,9 +98,10 @@ pub fn derive(reading: &Reading, windows: &Resolved, snow: Option<&SnowTotals>) 
     let window = |d: Declaration| windows.value(d).ok().flatten();
     let reports_rain = reading.rain_incremental.is_some();
     let rain = |d: Declaration| match windows.value(d) {
-        Ok(v) if reports_rain => Some(v.unwrap_or(0.0)),
-        Ok(v) => v,
-        Err(_) => None,
+        Ok(Some(total)) => Some(total),
+        // An empty sum: the station reports rain and none fell in the window.
+        Ok(None) if reports_rain => Some(NONE_FELL),
+        Ok(None) | Err(_) => None,
     };
     let mm = |inches: f32| f64::from(inches) * MM_PER_INCH;
     let at = |key: MetricKey| number(reading, key);
