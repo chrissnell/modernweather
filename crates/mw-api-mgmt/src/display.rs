@@ -766,6 +766,15 @@ mod tests {
             tls_cert_path: None,
             tls_key_path: None,
             is_default_tls: false,
+            units: crate::view::UnitsView {
+                preset: "us".into(),
+                temperature: None,
+                speed: None,
+                pressure: None,
+                rain: None,
+                snow: None,
+                distance: None,
+            },
         }
     }
 

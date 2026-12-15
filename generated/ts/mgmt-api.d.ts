@@ -2260,6 +2260,72 @@ export interface components {
       url?: (string | null);
     };
     /**
+     * A website's units: a preset, and any quantity shown in a unit other than the preset's.
+     */
+    UnitsInput: {
+      /**
+       * `mi` or `km`. Absent follows the preset.
+       */
+      distance?: (string | null);
+      /**
+       * One of `us`, `metric`, `uk`, `canada`, `metric_ms`.
+       */
+      preset: string;
+      /**
+       * `inHg`, `hPa`, `kPa` or `mmHg`. Absent follows the preset.
+       */
+      pressure?: (string | null);
+      /**
+       * `in` or `mm`. Absent follows the preset.
+       */
+      rain?: (string | null);
+      /**
+       * `in`, `cm` or `mm`. Absent follows the preset.
+       */
+      snow?: (string | null);
+      /**
+       * `mph`, `km/h`, `m/s` or `kn`. Absent follows the preset.
+       */
+      speed?: (string | null);
+      /**
+       * `degF` or `degC`. Absent follows the preset.
+       */
+      temperature?: (string | null);
+    };
+    /**
+     * A website's units, as stored: a preset and the quantities that differ from it.
+     */
+    UnitsView: {
+      /**
+       * Absent follows the preset.
+       */
+      distance?: (string | null);
+      /**
+       * One of `us`, `metric`, `uk`, `canada`, `metric_ms`.
+       */
+      preset: string;
+      /**
+       * Absent follows the preset.
+       */
+      pressure?: (string | null);
+      /**
+       * Absent follows the preset.
+       */
+      rain?: (string | null);
+      /**
+       * Absent follows the preset.
+       */
+      snow?: (string | null);
+      /**
+       * Absent follows the preset.
+       */
+      speed?: (string | null);
+      /**
+       * Absent follows the preset.
+       */
+      temperature?: (string | null);
+    };
+    /**
      * A website, as its form submits it.
      */
     WebsiteInput: {
@@ -2319,6 +2385,7 @@ export interface components {
        * This site's key.
        */
       tls_key_path?: (string | null);
+      units?: (components["schemas"]["UnitsInput"] | null);
     };
     /**
      * One website, as a read returns it.
@@ -2396,6 +2463,10 @@ export interface components {
        * This site's key.
        */
       tls_key_path?: (string | null);
+      /**
+       * The units the public site shows.
+       */
+      units: components["schemas"]["UnitsView"];
     };
     /**
      * `GET /api/v1/websites`.

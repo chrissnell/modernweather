@@ -266,6 +266,70 @@ pub struct WebsiteInput {
     /// Whether this site's certificate is the SNI fallback.
     #[serde(default)]
     pub is_default_tls: bool,
+    /// The units the public site shows. Leave out to keep the current setting.
+    #[serde(default)]
+    pub units: Option<UnitsInput>,
+}
+
+/// A website's units: a preset, and any quantity shown in a unit other than the preset's.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct UnitsInput {
+    /// One of `us`, `metric`, `uk`, `canada`, `metric_ms`.
+    #[schema(example = "metric")]
+    pub preset: String,
+    /// `degF` or `degC`. Absent follows the preset.
+    #[serde(default)]
+    pub temperature: Option<String>,
+    /// `mph`, `km/h`, `m/s` or `kn`. Absent follows the preset.
+    #[serde(default)]
+    pub speed: Option<String>,
+    /// `inHg`, `hPa`, `kPa` or `mmHg`. Absent follows the preset.
+    #[serde(default)]
+    pub pressure: Option<String>,
+    /// `in` or `mm`. Absent follows the preset.
+    #[serde(default)]
+    pub rain: Option<String>,
+    /// `in`, `cm` or `mm`. Absent follows the preset.
+    #[serde(default)]
+    pub snow: Option<String>,
+    /// `mi` or `km`. Absent follows the preset.
+    #[serde(default)]
+    pub distance: Option<String>,
+}
+
+impl UnitsInput {
+    /// The six overrides, by registry quantity name.
+    pub fn overrides(&self) -> [(&'static str, Option<&str>); 6] {
+        [
+            ("temperature", self.temperature.as_deref()),
+            ("speed", self.speed.as_deref()),
+            ("pressure", self.pressure.as_deref()),
+            ("rain", self.rain.as_deref()),
+            ("snow", self.snow.as_deref()),
+            ("distance", self.distance.as_deref()),
+        ]
+    }
+
+    fn problems(&self) -> Vec<FieldError> {
+        use mw_types::units::{Preset, UnitChoice};
+        let mut v = Vec::new();
+        let choice = match Preset::parse(&self.preset) {
+            Ok(p) => UnitChoice::from_preset(p),
+            Err(e) => {
+                v.push(FieldError::new("units.preset", e.to_string()));
+                UnitChoice::from_preset(Preset::Us)
+            }
+        };
+        for (quantity, code) in self.overrides() {
+            // An empty override is a picker left on "same as the preset".
+            if let Some(code) = code.filter(|c| !c.is_empty()) {
+                if let Err(e) = choice.with(quantity, code) {
+                    v.push(FieldError::new(format!("units.{quantity}"), e.to_string()));
+                }
+            }
+        }
+        v
+    }
 }
 
 /// The weather database's connection, as its form submits it.
@@ -942,6 +1006,9 @@ impl WebsiteInput {
                 "Only a website that has its own certificate can be the fallback.",
             ));
         }
+        if let Some(units) = &self.units {
+            v.extend(units.problems());
+        }
         v
     }
 }
@@ -1523,5 +1590,101 @@ mod tests {
         let problems = c.problems();
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].field, "management_port");
+    }
+
+    fn units_problems(units: UnitsInput) -> Vec<FieldError> {
+        Change::PutWebsite {
+            id: Some(1),
+            website: WebsiteInput {
+                name: "home".into(),
+                units: Some(units),
+                ..Default::default()
+            },
+        }
+        .problems()
+    }
+
+    #[test]
+    fn a_website_takes_a_preset_and_overrides() {
+        let problems = units_problems(UnitsInput {
+            preset: "metric".into(),
+            speed: Some("kn".into()),
+            ..Default::default()
+        });
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn an_unknown_preset_is_a_field_error() {
+        let problems = units_problems(UnitsInput {
+            preset: "imperial".into(),
+            ..Default::default()
+        });
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].field, "units.preset");
+        assert_eq!(
+            problems[0].message,
+            mw_types::units::UnitError::UnknownPreset("imperial".into()).to_string()
+        );
+    }
+
+    #[test]
+    fn a_unit_from_another_quantity_is_a_field_error() {
+        let problems = units_problems(UnitsInput {
+            preset: "us".into(),
+            speed: Some("degC".into()),
+            ..Default::default()
+        });
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].field, "units.speed");
+        assert_eq!(
+            problems[0].message,
+            "speed cannot be degC. Use one of: mph, km/h, m/s, kn."
+        );
+    }
+
+    #[test]
+    fn leaving_units_out_is_not_a_problem() {
+        let problems = Change::PutWebsite {
+            id: None,
+            website: WebsiteInput {
+                name: "home".into(),
+                ..Default::default()
+            },
+        }
+        .problems();
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    /// The migration's `CHECK` lists and the API's validation must admit the same codes, or a
+    /// value one accepts is one the other refuses.
+    #[test]
+    fn every_unit_the_schema_allows_is_one_the_api_accepts() {
+        let sql = include_str!("../../../migrations/config/20261214120000_data_api_v2.sql");
+        let list = |column: &str| -> Vec<String> {
+            let line = sql
+                .lines()
+                .find(|l| l.contains(&format!("{column} IN (")))
+                .unwrap_or_else(|| panic!("a CHECK for {column}"));
+            let inner = line
+                .split_once(" IN (")
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .map(|(inner, _)| inner)
+                .expect("an IN list");
+            inner
+                .split(',')
+                .map(|c| c.trim().trim_matches('\'').to_string())
+                .collect()
+        };
+
+        let presets: Vec<String> = mw_types::units::Preset::ALL
+            .iter()
+            .map(|p| p.code().to_string())
+            .collect();
+        assert_eq!(list("unit_preset"), presets);
+        for q in mw_types::QUANTITIES.iter() {
+            let choices: Vec<String> = q.choices.iter().map(|c| c.to_string()).collect();
+            assert_eq!(list(&format!("unit_{}", q.name)), choices, "{}", q.name);
+        }
     }
 }

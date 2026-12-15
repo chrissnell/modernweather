@@ -52,7 +52,7 @@ use secrecy::SecretString;
 use crate::admin::{Applied, Commit, ConfigAdmin};
 use crate::change::{
     Change, ForecastsInput, ListenerInput, PairingInput, RadarInput, ServiceInput, StationInput,
-    StorageInput, TransportInput, WebsiteInput,
+    StorageInput, TransportInput, UnitsInput, WebsiteInput,
 };
 use crate::device::{GaugeDeviceView, GaugeProbe};
 use crate::display::{Badge, Display, Section, Vocabulary};
@@ -67,7 +67,7 @@ use crate::host::{
 use crate::runtime::{self, ComponentView, ComponentsView, SummaryView};
 use crate::view::{
     ConfigView, Credential, ForecastsView, ListenerView, NodeView, PairingView, ServiceView,
-    StationView, StorageView, WebsiteView,
+    StationView, StorageView, UnitsView, WebsiteView,
 };
 
 /// Everything a management request is answered from.
@@ -429,6 +429,8 @@ fn configured(state: Arc<Mgmt>) -> Router {
         PeerView,
         SpoolView,
         TransportInput,
+        UnitsInput,
+        UnitsView,
         WebsiteInput,
         WebsiteView,
         WebsitesView,
