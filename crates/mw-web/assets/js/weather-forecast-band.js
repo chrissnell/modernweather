@@ -254,17 +254,23 @@ const WeatherForecastBand = (function () {
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const FREEZING_F = 32;
+  // The forecast arrives in the website's temperature unit; the ramp and the
+  // freezing line are in °F, so values convert in for colour.
+  const KEY_TICKS_F = [10, 32, 50, 68, 86, 105];
   // Room above and below the plot for the high / low labels.
   const LABEL_PAD_TOP = 30;
   const LABEL_PAD_BOTTOM = 26;
 
   const state = {
-    days: null, hours: null,
+    days: null, hours: null, tempUnit: 'degF', tempLabel: '°F',
     sunrise: null, sunset: null, sunriseMin: null, sunsetMin: null,
   };
 
   const hasDOM = () => typeof document !== 'undefined' && typeof window !== 'undefined';
   const byId = (id) => document.getElementById(id);
+  const asF = (t) => WeatherUtils.toFahrenheit(t, state.tempUnit);
+  const freezing = () => WeatherUtils.fromFahrenheit(FREEZING_F, state.tempUnit);
+  const freezeText = () => `${Math.round(freezing())}°`;
 
   function cssVar(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -373,7 +379,7 @@ const WeatherForecastBand = (function () {
       const yHi = yOf(hi);
       const yLo = yOf(lo);
       const grad = ctx.createLinearGradient(0, yHi, 0, Math.max(yLo, yHi + 0.5));
-      for (let s = 0; s <= 4; s++) grad.addColorStop(s / 4, tempColor(hi + (lo - hi) * (s / 4)));
+      for (let s = 0; s <= 4; s++) grad.addColorStop(s / 4, tempColor(asF(hi + (lo - hi) * (s / 4))));
       ctx.fillStyle = grad;
       ctx.fillRect(x, yHi - 1, 1.25, (yLo - yHi) + 2);
     }
@@ -382,13 +388,13 @@ const WeatherForecastBand = (function () {
     ctx.restore();
 
     // "Which nights freeze?" answered without reading ten numbers.
-    if (tmin < FREEZING_F && tmax > FREEZING_F) {
-      const freezeY = yOf(FREEZING_F);
+    if (tmin < freezing() && tmax > freezing()) {
+      const freezeY = yOf(freezing());
       drawFreezeLine(
         svg, width, freezeY, [highY, lowY],
         (x) => freezeY >= highY(x) - 6 && freezeY <= lowY(x) + 6,
         centers, days.map((d) => [yOf(d.highTemp) - 11, yOf(d.lowTemp) + 20]),
-        width / days.length < 56 ? '32°' : '32° FREEZING',
+        width / days.length < 56 ? freezeText() : `${freezeText()} FREEZING`,
       );
     }
 
@@ -400,17 +406,17 @@ const WeatherForecastBand = (function () {
       const yLo = yOf(day.lowTemp);
       [[yHi, day.highTemp], [yLo, day.lowTemp]].forEach(([cy, temp]) => {
         svg.appendChild(svgEl('circle', {
-          cx, cy, r: 3.4, fill: tempColor(temp),
+          cx, cy, r: 3.4, fill: tempColor(asF(temp)),
           stroke: cssVar('--bg-secondary'), 'stroke-width': 1.6,
         }));
       });
       svg.appendChild(svgEl('text', {
         x: cx, y: yHi - 11, class: 'fc-hi', 'text-anchor': 'middle',
-        fill: readableTempColor(day.highTemp, cardBg),
+        fill: readableTempColor(asF(day.highTemp), cardBg),
       }, `${Math.round(day.highTemp)}°`));
       svg.appendChild(svgEl('text', {
         x: cx, y: yLo + 20, class: 'fc-lo', 'text-anchor': 'middle',
-        fill: readableTempColor(day.lowTemp, cardBg),
+        fill: readableTempColor(asF(day.lowTemp), cardBg),
       }, `${Math.round(day.lowTemp)}°`));
     });
   }
@@ -443,20 +449,20 @@ const WeatherForecastBand = (function () {
       const temp = tempAt(x);
       const y = yOf(temp);
       const grad = ctx.createLinearGradient(0, y, 0, yBot);
-      grad.addColorStop(0, tempColorAlpha(temp, 1));
-      grad.addColorStop(0.55, tempColorAlpha(temp, 0.5));
-      grad.addColorStop(1, tempColorAlpha(temp, 0.12));
+      grad.addColorStop(0, tempColorAlpha(asF(temp), 1));
+      grad.addColorStop(0.55, tempColorAlpha(asF(temp), 0.5));
+      grad.addColorStop(1, tempColorAlpha(asF(temp), 0.12));
       ctx.fillStyle = grad;
       ctx.fillRect(x, y - 1, 1.25, yBot - y + 2);
     }
     ctx.restore();
     strokeCurve(ctx, width, curveY, cssVar('--fc-edge-high'), 2.5);
 
-    if (tmin < FREEZING_F && tmax > FREEZING_F) {
-      const freezeY = yOf(FREEZING_F);
+    if (tmin < freezing() && tmax > freezing()) {
+      const freezeY = yOf(freezing());
       drawFreezeLine(
         svg, width, freezeY, [curveY], (x) => freezeY >= curveY(x) - 6,
-        centers, hours.map((h) => [yOf(h.temp) - 10]), '32°',
+        centers, hours.map((h) => [yOf(h.temp) - 10]), freezeText(),
       );
     }
 
@@ -485,12 +491,12 @@ const WeatherForecastBand = (function () {
       const cx = centers[i];
       const cy = yOf(hour.temp);
       svg.appendChild(svgEl('circle', {
-        cx, cy, r: extreme ? 3.6 : 2.4, fill: tempColor(hour.temp),
+        cx, cy, r: extreme ? 3.6 : 2.4, fill: tempColor(asF(hour.temp)),
         stroke: cssVar('--bg-secondary'), 'stroke-width': 1.5,
       }));
       const label = svgEl('text', {
         x: cx, y: cy - 10, class: 'fc-hi', 'text-anchor': 'middle',
-        fill: readableTempColor(hour.temp, cardBg),
+        fill: readableTempColor(asF(hour.temp), cardBg),
       }, `${Math.round(hour.temp)}°`);
       if (!extreme) label.setAttribute('style', 'font-size:12px;font-weight:400;opacity:.85');
       svg.appendChild(label);
@@ -601,8 +607,8 @@ const WeatherForecastBand = (function () {
   function weekCard(day) {
     const cardBg = cssVar('--bg-secondary');
     const rows = [
-      ['High', `${Math.round(day.highTemp)}°F`, readableTempColor(day.highTemp, cardBg)],
-      ['Low', `${Math.round(day.lowTemp)}°F`, readableTempColor(day.lowTemp, cardBg)],
+      ['High', `${Math.round(day.highTemp)}${state.tempLabel}`, readableTempColor(asF(day.highTemp), cardBg)],
+      ['Low', `${Math.round(day.lowTemp)}${state.tempLabel}`, readableTempColor(asF(day.lowTemp), cardBg)],
       ['Precip chance', `${Math.max(0, Number(day.pop) || 0)}%`, null],
     ];
     if (day.precipAmount) rows.push([day.precipType === 'snow' ? 'Snow' : 'Rain', day.precipAmount, null]);
@@ -620,7 +626,7 @@ const WeatherForecastBand = (function () {
     return `<h4>${hour.time ? String(hour.time).replace(/<br>/g, ' · ') : ''}</h4>`
       + `<div class="fc-card-cond"><b>${hour.icon || ''}</b>${hour.weather || ''}</div>`
       + `<div class="fc-card-row"><span>Temp</span>`
-      + `<span style="color:${readableTempColor(hour.temp, cardBg)}">${Math.round(hour.temp)}°F</span></div>`
+      + `<span style="color:${readableTempColor(asF(hour.temp), cardBg)}">${Math.round(hour.temp)}${state.tempLabel}</span></div>`
       + `<div class="fc-card-row"><span>Precip chance</span><span>${Math.max(0, Number(hour.pop) || 0)}%</span></div>`;
   }
 
@@ -723,6 +729,22 @@ const WeatherForecastBand = (function () {
     if (state.hours) renderDay(state.hours);
   }
 
+  // The unit the forecast is in (a v2 unit code) and its label. Rewrites the
+  // colour key's tick labels, which the page renders in °F.
+  function setTemperatureUnit(unitCode, label) {
+    state.tempUnit = unitCode || 'degF';
+    state.tempLabel = label || '°F';
+    if (!hasDOM()) return;
+    Array.prototype.forEach.call(document.querySelectorAll('.fc-key-ticks'), (ticks) => {
+      Array.prototype.forEach.call(ticks.querySelectorAll('span'), (span, i) => {
+        if (i < KEY_TICKS_F.length) {
+          span.textContent = `${Math.round(WeatherUtils.fromFahrenheit(KEY_TICKS_F[i], state.tempUnit))}°`;
+        }
+      });
+    });
+    refresh();
+  }
+
   // Re-run the layout: the rows pick a label density from the column width and
   // the canvas is sized in device pixels, so both have to be rebuilt on resize,
   // on a tab switch (a hidden plot has no width) and on a theme change.
@@ -794,6 +816,7 @@ const WeatherForecastBand = (function () {
     renderWeek,
     renderDay,
     setSunTimes,
+    setTemperatureUnit,
     refresh,
   };
 })();

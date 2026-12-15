@@ -1,242 +1,202 @@
 // Weather Dashboard Data Service Module
-// This module handles all API calls and data fetching
+// This module handles all API calls and data fetching. Everything comes from the
+// data API v2 (/data/v2), in the units the website is set to: the page never
+// passes `units`.
 
 const WeatherDataService = (function() {
     'use strict';
-    
+
     // Precip glyphs from the Weathericons font, matching the condition-icon map
     // the server applies in internal/controllers/aerisweather/controller.go.
-    const WEATHER_ICON = { rain: '\uf019', snow: '\uf01b' };
-    
-    // API endpoints
+    const WEATHER_ICON = { rain: '', snow: '' };
+
+    const V2 = '/data/v2';
     const endpoints = {
-        latest: '/latest',
-        snow: '/snow',
-        stationinfo: '/stationinfo',
-        alerts: '/api/alerts',
-        span: function(hours) { return '/span/' + hours + 'h'; },
-        forecast: function(hours) { return '/forecast/' + hours; }
-    };
-    
-    // Fetch latest weather data
-    const fetchLatestWeather = async (stationId) => {
-        const url = stationId ? endpoints.latest + '?station_id=' + stationId : endpoints.latest;
-        return WeatherUtils.fetchWithTimeout(url);
-    };
-    
-    // Fetch snow data
-    const fetchSnowData = async (stationId) => {
-        const url = stationId ? endpoints.snow + '?station_id=' + stationId : endpoints.snow;
-        return WeatherUtils.fetchWithTimeout(url);
+        stations: V2 + '/stations',
+        metrics: V2 + '/metrics',
+        readings: (ids) => V2 + '/readings?stations=' + ids.join(','),
+        history: (id, hours) => V2 + '/stations/' + id + '/history?range=' + hours + 'h',
+        forecast: (id, span) => V2 + '/stations/' + id + '/forecast?span=' + span,
+        alerts: (id) => V2 + '/stations/' + id + '/alerts',
+        almanac: (id) => V2 + '/stations/' + id + '/almanac'
     };
 
-    // Fetch historical data for charts
-    const fetchHistoricalData = async (hours, station, stationId) => {
-        let url = endpoints.span(hours) + '?station=' + station;
-        if (stationId) {
-            url += '&station_id=' + stationId;
-        }
-        return WeatherUtils.fetchWithTimeout(url);
-    };
-    
-    // Fetch forecast data
-    const fetchForecast = async (hours, stationId) => {
-        const url = stationId ? endpoints.forecast(hours) + '?station_id=' + stationId : endpoints.forecast(hours);
-        return WeatherUtils.fetchWithTimeout(url);
+    const fetchStations = async () => WeatherUtils.fetchWithTimeout(endpoints.stations);
+
+    // Unit labels; changes only when the software does.
+    const fetchCatalogue = async () => WeatherUtils.fetchWithTimeout(endpoints.metrics);
+
+    const fetchHistory = async (stationId, hours) =>
+        WeatherUtils.fetchWithTimeout(endpoints.history(stationId, hours));
+
+    // span is 'daily' or 'hourly'.
+    const fetchForecast = async (stationId, span) =>
+        WeatherUtils.fetchWithTimeout(endpoints.forecast(stationId, span));
+
+    // null on failure, like every fetch here
+    const fetchAlerts = async (stationId) => WeatherUtils.fetchWithTimeout(endpoints.alerts(stationId));
+
+    const fetchAlmanac = async (stationId) => WeatherUtils.fetchWithTimeout(endpoints.almanac(stationId));
+
+    // The id of the station with this name, from GET /data/v2/stations.
+    const findStationId = (stationsBody, name) => {
+        if (!stationsBody || !Array.isArray(stationsBody.stations) || !name) return null;
+        const station = stationsBody.stations.find(s => s.name === name);
+        return station ? station.id : null;
     };
 
-    // Fetch current weather alerts (null on failure, like every fetch here)
-    const fetchAlerts = async (stationId) => {
-        const url = stationId ? endpoints.alerts + '?station_id=' + stationId : endpoints.alerts;
-        return WeatherUtils.fetchWithTimeout(url);
+    const findStation = (stationsBody, id) => {
+        if (!stationsBody || !Array.isArray(stationsBody.stations)) return null;
+        return stationsBody.stations.find(s => s.id === id) || null;
     };
 
-    // Fetch station info (includes snow device ID)
-    const fetchStationInfo = async () => {
-        return WeatherUtils.fetchWithTimeout(endpoints.stationinfo);
+    const readingFor = (readingsBody, id) => {
+        if (id == null || !readingsBody || !Array.isArray(readingsBody.readings)) return null;
+        return readingsBody.readings.find(r => r.station === id) || null;
     };
 
-    // Get snow device ID from station info
-    const getSnowDeviceId = (stationInfo) => {
-        if (!stationInfo || !stationInfo.snow_device || !stationInfo.stations) {
-            return null;
-        }
-        const snowDeviceName = stationInfo.snow_device;
-        const snowStation = stationInfo.stations.find(s => s.name === snowDeviceName);
-        return snowStation ? snowStation.id : null;
+    // One request for the weather, snow and air-quality stations' latest readings.
+    const fetchLiveData = async (ids) => {
+        const wanted = [ids.primary, ids.snow, ids.airQuality].filter((id, i, all) =>
+            id != null && all.indexOf(id) === i);
+        if (!wanted.length) return { weather: null, snow: null, airQuality: null };
+        const body = await WeatherUtils.fetchWithTimeout(endpoints.readings(wanted));
+        return {
+            weather: readingFor(body, ids.primary),
+            snow: readingFor(body, ids.snow),
+            airQuality: readingFor(body, ids.airQuality)
+        };
     };
 
-    // Get air quality device ID from station info
-    const getAirQualityDeviceId = (stationInfo) => {
-        if (!stationInfo || !stationInfo.air_quality_device || !stationInfo.stations) {
-            return null;
-        }
-        const aqDeviceName = stationInfo.air_quality_device;
-        const aqStation = stationInfo.stations.find(s => s.name === aqDeviceName);
-        return aqStation ? aqStation.id : null;
+    // Chart history for the weather station and, when configured, the snow and
+    // air-quality stations.
+    const fetchChartData = async (hours, ids) => {
+        const [mainData, snowData, airQualityData] = await Promise.all([
+            ids.primary != null ? fetchHistory(ids.primary, hours) : null,
+            ids.snow != null ? fetchHistory(ids.snow, hours) : null,
+            ids.airQuality != null ? fetchHistory(ids.airQuality, hours) : null
+        ]);
+        return { mainData, snowData, airQualityData };
     };
 
-    // Combined fetch for live data (weather + snow if enabled + air quality if enabled)
-    const fetchLiveData = async (snowEnabled = false, airQualityEnabled = false, stationId = null, airQualityStationId = null, snowDeviceId = null) => {
-        const promises = [fetchLatestWeather(stationId)];
+    const valuesOf = (reading) => (reading && reading.values) || {};
+    const unitOf = (reading, key) => (reading && reading.units && reading.units[key]) || null;
+    const rounded = (v) => (v != null ? Math.round(parseFloat(v)) : '--');
 
-        if (snowEnabled) {
-            promises.push(fetchSnowData(snowDeviceId));
-        }
-        
-        // Fetch air quality data from the air quality device using its station_id
-        if (airQualityEnabled && airQualityStationId !== null && airQualityStationId !== undefined) {
-            promises.push(fetchLatestWeather(airQualityStationId));
-        }
-        
-        try {
-            const results = await Promise.all(promises);
-            let airQualityData = null;
-            
-            // Extract air quality data from the air quality station response
-            if (airQualityEnabled && results[snowEnabled ? 2 : 1]) {
-                const aqResponse = results[snowEnabled ? 2 : 1];
-                airQualityData = {
-                    pm25: aqResponse.pm25 !== undefined ? aqResponse.pm25 : null,
-                    pm10: aqResponse.extrafloat2 !== undefined ? aqResponse.extrafloat2 : null,  // PM10 stored in extrafloat2
-                    pm1: aqResponse.extrafloat1 !== undefined ? aqResponse.extrafloat1 : null,   // PM1.0 stored in extrafloat1
-                    co2: aqResponse.co2 !== undefined ? aqResponse.co2 : null,
-                    tvoc: aqResponse.extrafloat3 !== undefined ? aqResponse.extrafloat3 : null,  // TVOC stored in extrafloat3
-                    nox: aqResponse.extrafloat4 !== undefined ? aqResponse.extrafloat4 : null    // NOx stored in extrafloat4
-                };
-            }
-            
-            return {
-                weather: results[0],
-                snow: results[1] || null,
-                airQuality: airQualityData
-            };
-        } catch (error) {
-            console.error('Error fetching live data:', error);
-            return { weather: null, snow: null, airQuality: null };
-        }
-    };
-    
-    // Combined fetch for chart data
-    const fetchChartData = async (hours, config) => {
-        const { pullFromDevice, snowEnabled, snowDevice, airQualityEnabled, airQualityDevice, airQualityDeviceID, stationID } = config;
-        const promises = [fetchHistoricalData(hours, pullFromDevice, stationID)];
-        
-        if (snowEnabled && snowDevice) {
-            promises.push(fetchHistoricalData(hours, snowDevice, stationID));
-        }
-        
-        if (airQualityEnabled && airQualityDevice && airQualityDeviceID !== null && airQualityDeviceID !== undefined) {
-            promises.push(fetchHistoricalData(hours, airQualityDevice, airQualityDeviceID));
-        }
-        
-        try {
-            const results = await Promise.all(promises);
-            return {
-                mainData: results[0],
-                snowData: snowEnabled ? (results[1] || null) : null,
-                airQualityData: airQualityEnabled ? (results[snowEnabled ? 2 : 1] || null) : null
-            };
-        } catch (error) {
-            console.error('Error fetching chart data:', error);
-            return { mainData: null, snowData: null, airQualityData: null };
-        }
-    };
-    
-    // Process live weather data into display format
-    const processLiveWeatherData = (data) => {
-        if (!data) return null;
-        
+    // A reading's values as the page shows them. Dew point and feels-like come
+    // from the server; sun and moon from the almanac.
+    const processLiveWeatherData = (reading, sky = {}) => {
+        if (!reading) return null;
+        const v = valuesOf(reading);
+        const rain = (key) => WeatherUtils.formatValue(v[key], WeatherUtils.places(unitOf(reading, key), 2));
+
         return {
             // Temperature & Atmospheric
-            temperature: WeatherUtils.formatTemperatureValue(data.otemp),
-            feelsLike: WeatherUtils.formatTemperatureValue(
-                data.heatidx || data.windch || data.otemp
-            ),
-            humidity: WeatherUtils.formatValue(data.ohum, 1),
-            dewPoint: WeatherUtils.formatTemperatureValue(
-                WeatherUtils.calculateDewPoint(data.otemp, data.ohum)
-            ),
-            barometer: WeatherUtils.formatValue(data.bar, 2),
-            solar: WeatherUtils.formatValue(data.solarwatts, 1),
-            skyConditions: WeatherUtils.calculateSkyConditions(
-                data.solarwatts, 
-                data.potentialsolarwatts
-            ),
-            
+            temperature: WeatherUtils.formatTemperatureValue(v.out_temp),
+            feelsLike: WeatherUtils.formatTemperatureValue(v.feels_like),
+            humidity: WeatherUtils.formatValue(v.out_humidity, 1),
+            dewPoint: WeatherUtils.formatTemperatureValue(v.dew_point),
+            barometer: WeatherUtils.formatValue(v.barometer, WeatherUtils.places(unitOf(reading, 'barometer'), 2)),
+            solar: WeatherUtils.formatValue(v.solar_watts, 1),
+            skyConditions: WeatherUtils.calculateSkyConditions(v.solar_watts, v.potential_solar_watts),
+
             // Wind
-            windSpeed: data.winds !== null && data.winds !== undefined ? Math.round(parseFloat(data.winds)) : '--',
-            windGusts: data.windgust !== null && data.windgust !== undefined ? Math.round(parseFloat(data.windgust)) : '--',
-            windDirection: data.windcard || '--',
-            windDegrees: data.windd || '--',
-            
+            windSpeed: rounded(v.wind_speed),
+            windGusts: rounded(v.wind_gust),
+            windDirection: WeatherUtils.cardinal(v.wind_dir),
+            windDegrees: v.wind_dir != null ? Math.round(v.wind_dir) : '--',
+
             // Precipitation
-            rainToday: WeatherUtils.formatValue(data.rainday, 2),
-            rainRate: WeatherUtils.formatValue(data.rainrate, 2),
-            rain24hr: WeatherUtils.formatValue(data.rainfall24h, 2),
-            rain48hr: WeatherUtils.formatValue(data.rainfall48h, 2),
-            rain72hr: WeatherUtils.formatValue(data.rainfall72h, 2),
-            rainStormTotal: WeatherUtils.formatValue(data.rainfallstorm, 2),
-            
+            rainToday: rain('rain_today'),
+            rainRate: rain('rain_rate'),
+            rain24hr: rain('rain_24h'),
+            rain48hr: rain('rain_48h'),
+            rain72hr: rain('rain_72h'),
+            rainStormTotal: rain('rain_storm_total'),
+
             // Battery
-            batteryVoltage: data.stationbatteryvoltage,
+            batteryVoltage: v.station_battery_voltage,
 
             // Sun times
-            sunrise: data.sunrise || null,
-            sunset: data.sunset || null,
+            sunrise: sky.sunrise || null,
+            sunset: sky.sunset || null,
 
             // Moon phase
-            moonPhaseName: data.moonPhaseName || null,
-            moonIllumination: data.moonIllumination != null
-                ? Math.round(data.moonIllumination * 100) : null,
-            moonAge: data.moonAge || null,
-            moonCrescentAngle: data.moonCrescentAngle != null ? data.moonCrescentAngle : 0,
+            moonPhaseName: sky.moonPhaseName || null,
+            moonIllumination: sky.moonIllumination != null ? sky.moonIllumination : null,
+            moonAge: sky.moonAge || null,
+            moonCrescentAngle: 0,
 
-            // Raw data for other uses
-            raw: data
+            raw: reading
         };
     };
-    
-    // Process snow data into display format
-    const processSnowData = (data) => {
-        if (!data) {
-            return {
-                depth: '0.00',
-                last24: '0.00',
-                last72: '0.00',
-                stormTotal: '0.00',
-                seasonTotal: '0.00',
-                accumulationRate: '0.00'
-            };
-        }
 
-        let accumulationRate = '0.00';
-        if (data.snowfallrate != null && data.snowfallrate > 0) {
-            accumulationRate = parseFloat(data.snowfallrate).toFixed(3);
-        } else if (data.snowlast24 && data.snowlast24 > 0) {
-            accumulationRate = (data.snowlast24 / 24).toFixed(3);
-        }
-
+    // Sun and moon from GET .../almanac, in the station's time zone.
+    const processSky = (almanac, timeZone) => {
+        if (!almanac) return {};
+        const sun = almanac.sun || {};
+        const moon = almanac.moon || {};
         return {
-            depth: WeatherUtils.formatValue(data.snowdepth, 2),
-            last24: WeatherUtils.formatValue(data.snowlast24, 2),
-            last72: WeatherUtils.formatValue(data.snowlast72, 2),
-            stormTotal: WeatherUtils.formatValue(data.snowstorm, 2),
-            seasonTotal: WeatherUtils.formatValue(data.snowseason, 2),
-            accumulationRate: accumulationRate
+            sunrise: WeatherUtils.formatClock(sun.sunrise, timeZone),
+            sunset: WeatherUtils.formatClock(sun.sunset, timeZone),
+            moonPhaseName: moon.phase || null,
+            moonIllumination: moon.illumination != null ? Math.round(moon.illumination * 100) : null,
+            moonAge: moon.age_days != null ? moon.age_days : null
         };
     };
-    
-    // Process forecast data
-    const processForecastData = (data, type) => {
-        if (!data || !data.data) return null;
-        
+
+    // The snow station's reading as the page shows it.
+    const processSnowData = (reading) => {
+        const v = valuesOf(reading);
+        return {
+            depth: v.snow_depth != null ? v.snow_depth : null,
+            last24: v.snow_24h != null ? v.snow_24h : null,
+            last72: v.snow_72h != null ? v.snow_72h : null,
+            stormTotal: v.snow_storm_total != null ? v.snow_storm_total : null,
+            seasonTotal: v.snow_season_total != null ? v.snow_season_total : null,
+            accumulationRate: v.snow_24h != null && v.snow_24h > 0 ? v.snow_24h / 24 : 0
+        };
+    };
+
+    // The air-quality station's reading. PM1.0, PM10, TVOC and NOx are stored in
+    // extra_float1..4.
+    const processAirQualityData = (reading) => {
+        if (!reading) return null;
+        const v = valuesOf(reading);
+        const of = (key) => (v[key] != null ? v[key] : null);
+        return {
+            pm25: of('pm25'),
+            pm10: of('extra_float2'),
+            pm1: of('extra_float1'),
+            co2: of('co2'),
+            tvoc: of('extra_float3'),
+            nox: of('extra_float4')
+        };
+    };
+
+    // A forecast amount with its unit: 0.31" for inches, as before, else "8 mm".
+    const amountText = (value, unitCode, catalogue) => {
+        if (value == null) return '';
+        if (unitCode === 'in') return value + '"';
+        return value + ' ' + WeatherUtils.labelFor(catalogue, unitCode);
+    };
+
+    // Forecast periods for the band. type is 'week' or 'day'.
+    const processForecastData = (data, type, catalogue) => {
+        if (!data || !Array.isArray(data.periods)) return null;
+        const units = data.units || {};
+        const precipFor = (period, isSnow, isRain) => {
+            if (isSnow) return amountText(period.snow, units.snow, catalogue);
+            if (isRain) return amountText(period.precipitation, units.precipitation, catalogue);
+            return null;
+        };
+
         if (type === 'week') {
-            return data.data.slice(0, 10).map((interval, i) => {
-                const date = new Date(interval.dateTimeISO);
-                const isSnow = WeatherUtils.isSnowWeather(interval.weatherPrimaryCoded);
-                const isRain = WeatherUtils.isRainWeather(interval.weatherPrimaryCoded);
-                
+            return data.periods.slice(0, 10).map((period, i) => {
+                const date = new Date(period.time);
+                const isSnow = WeatherUtils.isSnowWeather(period.weather_code);
+                const isRain = WeatherUtils.isRainWeather(period.weather_code);
+
                 let dayName;
                 if (i === 0) {
                     dayName = "Today";
@@ -248,65 +208,64 @@ const WeatherDataService = (function() {
                 } else {
                     dayName = WeatherUtils.getDayName(date.getDay());
                 }
-                
+
                 return {
                     dayName: dayName,
                     // The fallback when a narrow column can't fit the full name.
                     weekday: WeatherUtils.getDayName(date.getDay()).slice(0, 3).toUpperCase(),
                     dateLabel: WeatherUtils.formatShortDate(date),
-                    highTemp: interval.maxTempF,
-                    lowTemp: interval.minTempF,
-                    icon: interval.weatherIcon,
-                    weather: interval.compactWeather,
-                    pop: interval.pop,
+                    highTemp: period.high_temp,
+                    lowTemp: period.low_temp,
+                    icon: period.icon,
+                    weather: period.weather,
+                    pop: period.pop,
                     precipType: isSnow ? 'snow' : (isRain ? 'rain' : 'none'),
                     // Both glyphs come from the Weathericons font the condition
                     // icons use, so neither depends on an OS emoji fallback.
                     precipIcon: isSnow ? WEATHER_ICON.snow : (isRain ? WEATHER_ICON.rain : ''),
-                    precipAmount: isSnow ? interval.snowIN + '"' :
-                                 (isRain ? interval.precipIN + '"' : '')
+                    precipAmount: precipFor(period, isSnow, isRain) || ''
                 };
             });
         } else if (type === 'day') {
-            return data.data.slice(0, 24).map((interval, i) => {
-                const date = moment(interval.dateTimeISO, "YYYY-MM-DD HH:mm:ss.SSSSSS-ZZ");
-                const isSnow = WeatherUtils.isSnowWeather(interval.weatherPrimaryCoded);
-                const isRain = WeatherUtils.isRainWeather(interval.weatherPrimaryCoded);
-                
+            return data.periods.slice(0, 24).map((period, i) => {
+                const date = moment(period.time);
+                const isSnow = WeatherUtils.isSnowWeather(period.weather_code);
+                const isRain = WeatherUtils.isRainWeather(period.weather_code);
+
                 return {
                     time: (date.hour() === 0 || i === 0)
                         ? date.format("h A") + '<br>' + date.format("ddd")
                         : date.format("h A"),
                     shortTime: date.format("hA").toLowerCase(),
                     minuteOfDay: date.hour() * 60 + date.minute(),
-                    temp: interval.avgTempF,
-                    icon: interval.weatherIcon,
-                    weather: interval.compactWeather,
-                    pop: interval.pop,
+                    temp: period.temp,
+                    icon: period.icon,
+                    weather: period.weather,
+                    pop: period.pop,
                     precipType: isSnow ? 'snow' : (isRain ? 'rain' : 'none'),
                     precipIcon: isSnow ? WEATHER_ICON.snow : (isRain ? WEATHER_ICON.rain : ''),
-                    precipAmount: isSnow ? interval.snowIN + '"' :
-                                 (isRain ? interval.precipIN + '"' : interval.pop + '%')
+                    precipAmount: precipFor(period, isSnow, isRain) || period.pop + '%'
                 };
             });
         }
-        
+
         return null;
     };
-    
+
     // Public API
     return {
         // Raw fetch methods
-        fetchLatestWeather,
-        fetchSnowData,
-        fetchHistoricalData,
+        fetchStations,
+        fetchCatalogue,
+        fetchHistory,
         fetchForecast,
         fetchAlerts,
-        fetchStationInfo,
+        fetchAlmanac,
 
         // Helper methods
-        getSnowDeviceId,
-        getAirQualityDeviceId,
+        findStationId,
+        findStation,
+        readingFor,
 
         // Combined fetch methods
         fetchLiveData,
@@ -314,7 +273,9 @@ const WeatherDataService = (function() {
 
         // Data processing methods
         processLiveWeatherData,
+        processSky,
         processSnowData,
+        processAirQualityData,
         processForecastData
     };
 })();

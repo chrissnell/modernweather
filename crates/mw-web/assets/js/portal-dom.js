@@ -39,8 +39,8 @@ const PortalDOM = {
             
             const temp = document.createElement('div');
             temp.className = 'station-temp';
-            temp.textContent = station.weather ? 
-                PortalUtils.formatTemperature(station.weather.otemp) : '--';
+            temp.textContent = station.weather ?
+                PortalUtils.formatTemperature(station.weather.out_temp, station.labels.out_temp) : '--';
             
             item.appendChild(name);
             item.appendChild(status);

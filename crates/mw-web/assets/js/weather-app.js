@@ -35,15 +35,20 @@ const WeatherApp = (function() {
         updateTimerInterval: null,
         chartRefreshTimer: null,
         alertsTimer: null,
-        snowDeviceId: null,
-        airQualityDeviceId: null
+        almanacTimer: null,
+        // Station ids for the v2 API, resolved from GET /data/v2/stations.
+        ids: { primary: config.stationID || null, snow: null, airQuality: null },
+        timeZone: null,
+        catalogue: null,
+        sky: {}
     };
     
     // Constants
     const INTERVALS = {
         LIVE_DATA: 3500,
         CHART_REFRESH: 300000,
-        FORECAST_REFRESH: 4 * 60 * 60 * 1000
+        FORECAST_REFRESH: 4 * 60 * 60 * 1000,
+        ALMANAC_REFRESH: 60 * 60 * 1000
     };
     
     const CHART_RANGES = {
@@ -157,25 +162,22 @@ const WeatherApp = (function() {
         }, 1000);
     };
 
-    // Load almanac data
+    // Load almanac data: records, and the sun and moon the live cards show
     const loadAlmanac = async () => {
+        if (state.ids.primary == null) return;
         try {
-            const url = `/almanac?station=${config.pullFromDevice}`;
-            const response = await fetch(url);
-
-            if (!response.ok) {
-                throw new Error(`Failed to fetch almanac data: ${response.statusText}`);
-            }
-
-            const almanac = await response.json();
-            updateAlmanacDisplay(almanac);
+            const almanac = await WeatherDataService.fetchAlmanac(state.ids.primary);
+            if (!almanac) return;
+            state.sky = WeatherDataService.processSky(almanac, state.timeZone);
+            updateAlmanacDisplay(almanac.records || {}, almanac.units || {});
+            WeatherDOM.updateAlmanacUnits(almanac.units, state.catalogue);
         } catch (error) {
             if (config.debug) console.error('Error loading almanac data:', error);
         }
     };
 
     // Update almanac display
-    const updateAlmanacDisplay = (almanac) => {
+    const updateAlmanacDisplay = (almanac, units) => {
         // Helper function to format timestamp
         const formatTimestamp = (timestamp) => {
             if (!timestamp) return '--';
@@ -199,24 +201,25 @@ const WeatherApp = (function() {
         };
 
         // Helper function to update metric
-        const updateMetric = (valueId, timeId, record, precision = 1) => {
+        const updateMetric = (valueId, timeId, record, precision = 1, key = null) => {
             const valueEl = document.getElementById(valueId);
             const timeEl = document.getElementById(timeId);
 
-            if (valueEl && record) {
-                valueEl.textContent = record.value.toFixed(precision);
+            if (valueEl && record && record.value != null) {
+                const places = key ? WeatherUtils.places(units[key], precision) : precision;
+                valueEl.textContent = record.value.toFixed(places);
             }
             if (timeEl && record) {
-                timeEl.textContent = formatTimestamp(record.timestamp);
+                timeEl.textContent = formatTimestamp(record.time);
             }
         };
 
         // Update basic metrics
         updateMetric('almanac-high-temp', 'almanac-high-temp-time', almanac.high_temp);
         updateMetric('almanac-low-temp', 'almanac-low-temp-time', almanac.low_temp);
-        updateMetric('almanac-max-rain-hour', 'almanac-max-rain-hour-time', almanac.max_rain_hour, 2);
-        updateMetric('almanac-max-rain-day', 'almanac-max-rain-day-time', almanac.max_rain_day, 2);
-        updateMetric('almanac-low-baro', 'almanac-low-baro-time', almanac.low_barometer, 2);
+        updateMetric('almanac-max-rain-hour', 'almanac-max-rain-hour-time', almanac.max_rain_hour, 2, 'max_rain_hour');
+        updateMetric('almanac-max-rain-day', 'almanac-max-rain-day-time', almanac.max_rain_day, 2, 'max_rain_day');
+        updateMetric('almanac-low-baro', 'almanac-low-baro-time', almanac.low_barometer, 2, 'low_barometer');
         updateMetric('almanac-high-solar', 'almanac-high-solar-time', almanac.high_solar, 0);
         updateMetric('almanac-low-humidity', 'almanac-low-humidity-time', almanac.low_humidity, 0);
 
@@ -226,11 +229,13 @@ const WeatherApp = (function() {
             const windDirEl = document.getElementById('almanac-high-wind-dir');
             const windTimeEl = document.getElementById('almanac-high-wind-time');
 
-            if (windValueEl) windValueEl.textContent = almanac.high_wind_speed.value.toFixed(1);
-            if (windDirEl && almanac.high_wind_speed.wind_dir !== undefined) {
+            if (windValueEl && almanac.high_wind_speed.value != null) {
+                windValueEl.textContent = almanac.high_wind_speed.value.toFixed(1);
+            }
+            if (windDirEl && almanac.high_wind_speed.wind_dir != null) {
                 windDirEl.textContent = `from ${getWindDirection(almanac.high_wind_speed.wind_dir)}`;
             }
-            if (windTimeEl) windTimeEl.textContent = formatTimestamp(almanac.high_wind_speed.timestamp);
+            if (windTimeEl) windTimeEl.textContent = formatTimestamp(almanac.high_wind_speed.time);
         }
 
         // Update snow metrics if enabled
@@ -251,35 +256,47 @@ const WeatherApp = (function() {
         }
     };
 
-    // Load station info to get device IDs
-    const loadStationInfo = async () => {
+    // Resolve the station ids from GET /data/v2/stations (the snow and air-quality
+    // stations are named in the config block), and load the unit labels.
+    const loadStations = async () => {
         try {
-            const stationInfo = await WeatherDataService.fetchStationInfo();
-            if (stationInfo) {
-                if (config.snowEnabled) {
-                    state.snowDeviceId = WeatherDataService.getSnowDeviceId(stationInfo);
-                    if (config.debug) console.log('Snow device ID:', state.snowDeviceId);
-                }
-                if (config.airQualityEnabled) {
-                    state.airQualityDeviceId = WeatherDataService.getAirQualityDeviceId(stationInfo);
-                    if (config.debug) console.log('Air quality device ID:', state.airQualityDeviceId);
-                }
+            const [stations, catalogue] = await Promise.all([
+                WeatherDataService.fetchStations(),
+                WeatherDataService.fetchCatalogue()
+            ]);
+            state.catalogue = catalogue;
+            if (!stations) return;
+            if (!WeatherDataService.findStation(stations, state.ids.primary)) {
+                state.ids.primary = WeatherDataService.findStationId(stations, config.pullFromDevice);
             }
+            if (config.snowEnabled) {
+                state.ids.snow = WeatherDataService.findStationId(stations, config.snowDevice);
+            }
+            if (config.airQualityEnabled) {
+                state.ids.airQuality = WeatherDataService.findStationId(stations, config.airQualityDevice)
+                    || config.airQualityDeviceID || null;
+            }
+            const primary = WeatherDataService.findStation(stations, state.ids.primary);
+            state.timeZone = primary ? primary.timezone : null;
+            if (config.debug) console.log('Station ids:', state.ids);
         } catch (error) {
-            if (config.debug) console.error('Error loading station info:', error);
+            if (config.debug) console.error('Error loading stations:', error);
         }
     };
 
     // Load initial data
     const loadInitialData = async () => {
-        // First, load station info to get device IDs (needed for snow data)
-        await loadStationInfo();
+        // First, resolve the station ids and the unit labels
+        await loadStations();
 
-        // Load all data in parallel for faster initial load
+        // The almanac carries the sun and moon the live cards show
+        await loadAlmanac();
+        state.almanacTimer = setInterval(loadAlmanac, INTERVALS.ALMANAC_REFRESH);
+
+        // Load the rest in parallel for faster initial load
         const promises = [
             refreshLiveData(),
-            loadChartsForRange(state.currentRange),
-            loadAlmanac()
+            loadChartsForRange(state.currentRange)
         ];
 
         // Add forecast promises if Aeris Weather is enabled
@@ -295,24 +312,22 @@ const WeatherApp = (function() {
     // Refresh live data
     const refreshLiveData = async () => {
         try {
-            const { weather, snow, airQuality } = await WeatherDataService.fetchLiveData(
-                config.snowEnabled,
-                config.airQualityEnabled,
-                config.stationID,
-                state.airQualityDeviceId,
-                state.snowDeviceId
-            );
+            const { weather, snow, airQuality } = await WeatherDataService.fetchLiveData(state.ids);
             
             if (weather) {
-                const processedWeather = WeatherDataService.processLiveWeatherData(weather);
+                const processedWeather = WeatherDataService.processLiveWeatherData(weather, state.sky);
                 const processedSnow = config.snowEnabled ? 
                     WeatherDataService.processSnowData(snow) : null;
                 
                 WeatherDOM.updateLiveWeather(processedWeather, processedSnow);
+                WeatherDOM.updateLiveUnits(weather.units, state.catalogue);
+                if (config.snowEnabled && snow) {
+                    WeatherDOM.updateSnowUnits(snow.units, state.catalogue);
+                }
                 
                 // Update air quality data if enabled and available
                 if (config.airQualityEnabled && airQuality) {
-                    WeatherDOM.updateAirQualityData(airQuality);
+                    WeatherDOM.updateAirQualityData(WeatherDataService.processAirQualityData(airQuality));
                 }
                 
                 state.secondsSinceLastUpdate = 0;
@@ -326,106 +341,76 @@ const WeatherApp = (function() {
         }
     };
     
+    const AIR_QUALITY_CHARTS = ['pm25', 'pm10', 'co2', 'tvocindex', 'noxindex'];
+
     // Load charts for a specific range
     const loadChartsForRange = async (range) => {
         const hours = CHART_RANGES[range];
-        console.log('[SNOW DEBUG] loadChartsForRange called:', { range, hours, snowEnabled: config.snowEnabled });
 
         try {
-            // Merge config with state-based device IDs
-            const chartConfig = {
-                ...config,
-                airQualityDeviceID: state.airQualityDeviceId
+            const ids = {
+                primary: state.ids.primary,
+                snow: config.snowEnabled ? state.ids.snow : null,
+                airQuality: config.airQualityEnabled ? state.ids.airQuality : null
             };
-            const { mainData, snowData, airQualityData } = await WeatherDataService.fetchChartData(hours, chartConfig);
+            const { mainData, snowData, airQualityData } = await WeatherDataService.fetchChartData(hours, ids);
 
             if (!mainData) {
-                console.log('[SNOW DEBUG] No mainData returned, aborting chart load');
+                if (config.debug) console.log('No history returned, aborting chart load');
                 return;
             }
 
-            console.log('[SNOW DEBUG] Chart data fetched:', {
-                hasMainData: !!mainData,
-                hasSnowData: !!snowData,
-                mainDataLength: mainData?.length,
-                snowDataLength: snowData?.length
-            });
-
             // Create charts for each metric
-            const chartMetrics = Object.keys(WeatherCharts.chartTypeConfigs);
-            console.log('[SNOW DEBUG] Chart metrics to process:', chartMetrics);
-            
-            for (const metric of chartMetrics) {
-                // Skip snow chart if not enabled
-                if (metric === 'snowdepth' && !config.snowEnabled) {
-                    console.log('[SNOW DEBUG] Skipping snowdepth chart - snow not enabled');
-                    continue;
-                }
-                if (metric === 'snowdepth') {
-                    console.log('[SNOW DEBUG] Processing snowdepth chart metric');
-                }
+            for (const metric of Object.keys(WeatherCharts.chartTypeConfigs)) {
+                if (metric === 'snowdepth' && !config.snowEnabled) continue;
+                if (AIR_QUALITY_CHARTS.includes(metric) && !config.airQualityEnabled) continue;
                 
-                // Skip air quality charts if not enabled
-                if ((metric === 'pm25' || metric === 'pm10' || metric === 'co2' || metric === 'tvocindex' || metric === 'noxindex') && !config.airQualityEnabled) continue;
-                
-                const elementId = metric + 'Chart' + range;
-                const element = WeatherDOM.getCachedElement(elementId);
+                const element = WeatherDOM.getCachedElement(metric + 'Chart' + range);
+                if (!element) continue;
 
+                // Determine which data source to use
+                let dataSource = mainData;
                 if (metric === 'snowdepth') {
-                    console.log(`[SNOW DEBUG] Chart element check: elementId=${elementId}, exists=${!!element}, snowEnabled=${config.snowEnabled}`);
+                    dataSource = snowData || mainData;
+                } else if (AIR_QUALITY_CHARTS.includes(metric)) {
+                    dataSource = airQualityData;
+                    if (!dataSource) continue;
                 }
 
-                if (element) {
-                    if (metric === 'snowdepth') {
-                        console.log('[SNOW DEBUG] Snow chart element found, proceeding with chart creation');
-                    }
-                    // Determine which data source to use
-                    let dataSource = mainData;
-                    if (metric === 'snowdepth') {
-                        dataSource = snowData || mainData;
-                    } else if (metric === 'pm25' || metric === 'pm10' || metric === 'co2' || metric === 'tvocindex' || metric === 'noxindex') {
-                        dataSource = airQualityData;
-                        if (!dataSource) continue;
-                    }
+                const chartData = WeatherCharts.processChartData(dataSource, metric);
+                const options = {
+                    ...WeatherCharts.getChartConfig(metric),
+                    ...WeatherCharts.unitOptions(metric, dataSource, state.catalogue),
+                    additionalSeries: WeatherCharts.getAdditionalSeriesData(dataSource, metric)
+                };
 
-                    // Process data for this chart type
-                    const chartData = WeatherCharts.processChartData(
-                        dataSource,
-                        metric,
-                        { snowData: snowData, airQualityData: airQualityData }
-                    );
-
-                    // Get additional series if any
-                    const additionalSeries = WeatherCharts.getAdditionalSeriesData(dataSource, metric, snowData);
-
-                    // Create the chart
-                    const chartConfig = WeatherCharts.getChartConfig(metric);
-                    const options = {
-                        ...chartConfig,
-                        additionalSeries: additionalSeries
-                    };
-
-                    // Create chart with proper title
-                    const title = metric.charAt(0).toUpperCase() + metric.slice(1).replace(/([A-Z])/g, ' $1');
-                    WeatherCharts.createChart(metric, element, chartData, title, options);
-                }
+                // Create chart with proper title
+                const title = metric.charAt(0).toUpperCase() + metric.slice(1).replace(/([A-Z])/g, ' $1');
+                WeatherCharts.createChart(metric, element, chartData, title, options);
             }
         } catch (error) {
             if (config.debug) console.error('Error loading charts:', error);
         }
     };
+
+    // The band colours by temperature, so it needs the unit the forecast is in
+    const setForecastUnit = (data) => {
+        const code = data.units && (data.units.high_temp || data.units.temp);
+        if (code) WeatherForecastBand.setTemperatureUnit(code, WeatherUtils.labelFor(state.catalogue, code));
+    };
     
     // Refresh week forecast
     const refreshWeekForecast = async () => {
         try {
-            const data = await WeatherDataService.fetchForecast(240, config.stationID);
+            const data = await WeatherDataService.fetchForecast(state.ids.primary, 'daily');
             if (!data) {
                 setTimeout(refreshWeekForecast, 60000);
                 return;
             }
             
-            const processed = WeatherDataService.processForecastData(data, 'week');
-            const lastUpdated = WeatherUtils.formatLastUpdated(data.lastUpdated);
+            setForecastUnit(data);
+            const processed = WeatherDataService.processForecastData(data, 'week', state.catalogue);
+            const lastUpdated = WeatherUtils.formatLastUpdated(data.updated);
             
             WeatherDOM.updateWeekForecast(processed, lastUpdated);
             
@@ -440,14 +425,15 @@ const WeatherApp = (function() {
     // Refresh day forecast
     const refreshDayForecast = async () => {
         try {
-            const data = await WeatherDataService.fetchForecast(24, config.stationID);
+            const data = await WeatherDataService.fetchForecast(state.ids.primary, 'hourly');
             if (!data) {
                 setTimeout(refreshDayForecast, 60000);
                 return;
             }
             
-            const processed = WeatherDataService.processForecastData(data, 'day');
-            const lastUpdated = WeatherUtils.formatLastUpdated(data.lastUpdated);
+            setForecastUnit(data);
+            const processed = WeatherDataService.processForecastData(data, 'day', state.catalogue);
+            const lastUpdated = WeatherUtils.formatLastUpdated(data.updated);
             
             WeatherDOM.updateDayForecast(processed, lastUpdated);
             
@@ -487,6 +473,9 @@ const WeatherApp = (function() {
         }
         if (state.alertsTimer) {
             clearInterval(state.alertsTimer);
+        }
+        if (state.almanacTimer) {
+            clearInterval(state.almanacTimer);
         }
 
         WeatherCharts.destroyAllCharts();
