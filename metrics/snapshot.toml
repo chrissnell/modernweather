@@ -3002,3 +3002,51 @@ levels = []
 deprecated = false
 introduced_in = "0.2.0"
 
+[[allocated]]
+kind = "derived_metric"
+key = "snow_depth_corrected"
+column = ""
+sql_type = ""
+field_number = 235
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "snowfall_rate"
+column = ""
+sql_type = ""
+field_number = 236
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "aqi_pm25"
+column = ""
+sql_type = ""
+field_number = 237
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+
+[[allocated]]
+kind = "derived_metric"
+key = "aqi_pm10"
+column = ""
+sql_type = ""
+field_number = 238
+proto_type = "float"
+aggregates = []
+levels = []
+deprecated = false
+introduced_in = "0.2.0"
+

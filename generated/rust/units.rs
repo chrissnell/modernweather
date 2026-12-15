@@ -52,6 +52,7 @@ pub enum Unit {
     Km,
     M,
     Ft,
+    CmPerHour,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,7 +76,7 @@ pub struct UnitInfo {
     pub decimals: Option<u8>,
 }
 
-pub static UNIT_INFO: [UnitInfo; 38] = [
+pub static UNIT_INFO: [UnitInfo; 39] = [
     UnitInfo { unit: Unit::DegF, name: "degF", label: "°F", number: Some(1), choice: Some("degF"), decimals: Some(1) },
     UnitInfo { unit: Unit::DegC, name: "degC", label: "°C", number: Some(2), choice: Some("degC"), decimals: Some(1) },
     UnitInfo { unit: Unit::Mph, name: "mph", label: "mph", number: Some(3), choice: Some("mph"), decimals: Some(1) },
@@ -114,6 +115,7 @@ pub static UNIT_INFO: [UnitInfo; 38] = [
     UnitInfo { unit: Unit::Km, name: "km", label: "km", number: Some(36), choice: Some("km"), decimals: Some(1) },
     UnitInfo { unit: Unit::M, name: "m", label: "m", number: Some(37), choice: None, decimals: Some(0) },
     UnitInfo { unit: Unit::Ft, name: "ft", label: "ft", number: Some(38), choice: None, decimals: Some(0) },
+    UnitInfo { unit: Unit::CmPerHour, name: "cm_per_hour", label: "cm/h", number: Some(39), choice: Some("cm"), decimals: Some(1) },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -124,10 +126,11 @@ pub struct Conversion {
     pub offset: f64,
 }
 
-pub static CONVERSIONS: [Conversion; 14] = [
+pub static CONVERSIONS: [Conversion; 16] = [
     Conversion { from: Unit::DegF, to: Unit::DegC, scale: 0.5555555556, offset: -17.7777777778 },
     Conversion { from: Unit::Mph, to: Unit::KmPerH, scale: 1.609344, offset: 0.0 },
     Conversion { from: Unit::Mm, to: Unit::In, scale: 0.0393700787, offset: 0.0 },
+    Conversion { from: Unit::MmPerHour, to: Unit::InPerHour, scale: 0.0393700787, offset: 0.0 },
     Conversion { from: Unit::In, to: Unit::Mm, scale: 25.4, offset: 0.0 },
     Conversion { from: Unit::Mph, to: Unit::MPerS, scale: 0.44704, offset: 0.0 },
     Conversion { from: Unit::Mph, to: Unit::Kn, scale: 0.8689762419, offset: 0.0 },
@@ -139,6 +142,7 @@ pub static CONVERSIONS: [Conversion; 14] = [
     Conversion { from: Unit::InPerHour, to: Unit::MmPerHour, scale: 25.4, offset: 0.0 },
     Conversion { from: Unit::Mi, to: Unit::Km, scale: 1.609344, offset: 0.0 },
     Conversion { from: Unit::M, to: Unit::Ft, scale: 3.280839895, offset: 0.0 },
+    Conversion { from: Unit::MmPerHour, to: Unit::CmPerHour, scale: 0.1, offset: 0.0 },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -171,7 +175,7 @@ pub struct DerivedMeta {
     pub field_number: u32,
 }
 
-pub static DERIVED: [DerivedMeta; 13] = [
+pub static DERIVED: [DerivedMeta; 17] = [
     DerivedMeta { name: "wind_gust", label: "Wind gust", unit: Unit::Mph, quantity: Some(Quantity::Speed), decimals: None, field_number: 222 },
     DerivedMeta { name: "rain_24h", label: "Rain, last 24 hours", unit: Unit::In, quantity: Some(Quantity::Rain), decimals: None, field_number: 223 },
     DerivedMeta { name: "rain_48h", label: "Rain, last 48 hours", unit: Unit::In, quantity: Some(Quantity::Rain), decimals: None, field_number: 224 },
@@ -185,4 +189,8 @@ pub static DERIVED: [DerivedMeta; 13] = [
     DerivedMeta { name: "dew_point", label: "Dew point", unit: Unit::DegF, quantity: Some(Quantity::Temperature), decimals: None, field_number: 232 },
     DerivedMeta { name: "feels_like", label: "Feels like", unit: Unit::DegF, quantity: Some(Quantity::Temperature), decimals: None, field_number: 233 },
     DerivedMeta { name: "rain_today", label: "Rain today", unit: Unit::In, quantity: Some(Quantity::Rain), decimals: None, field_number: 234 },
+    DerivedMeta { name: "snow_depth_corrected", label: "Snow depth, dips removed", unit: Unit::Mm, quantity: Some(Quantity::Snow), decimals: None, field_number: 235 },
+    DerivedMeta { name: "snowfall_rate", label: "Snowfall rate", unit: Unit::MmPerHour, quantity: Some(Quantity::Snow), decimals: None, field_number: 236 },
+    DerivedMeta { name: "aqi_pm25", label: "Air quality index, PM2.5", unit: Unit::Aqi, quantity: None, decimals: None, field_number: 237 },
+    DerivedMeta { name: "aqi_pm10", label: "Air quality index, PM10", unit: Unit::Aqi, quantity: None, decimals: None, field_number: 238 },
 ];

@@ -220,6 +220,8 @@ label = "in/h"
 range = [0.0, 100.0]
 decimals = 2
 choice = "in"
+converts_from = "mm_per_hour"
+scale = 0.0393700787
 number = 13
 
 # A bare index with no dimension, e.g. UV.
@@ -439,6 +441,15 @@ choice = "mm"
 scale = 25.4
 decimals = 1
 number = 35
+
+[[unit]]
+name = "cm_per_hour"
+label = "cm/h"
+converts_from = "mm_per_hour"
+choice = "cm"
+scale = 0.1
+decimals = 1
+number = 39
 
 [[unit]]
 name = "km"
@@ -3777,4 +3788,43 @@ field_number = 234
 label = "Rain today"
 unit = "in"
 quantity = "rain"
+introduced_in = "0.2.0"
+
+# What `/snow` serves as the depth: `snow:depth`'s newest depth from its cache row. Its
+# history is the depth with the gauge's dips erased (`mw_pipeline::snow::dips`), the
+# series the snowfall totals are counted from.
+[[metric]]
+key = "snow_depth_corrected"
+derived = true
+field_number = 235
+label = "Snow depth, dips removed"
+unit = "mm"
+quantity = "snow"
+introduced_in = "0.2.0"
+
+[[metric]]
+key = "snowfall_rate"
+derived = true
+field_number = 236
+label = "Snowfall rate"
+unit = "mm_per_hour"
+quantity = "snow"
+introduced_in = "0.2.0"
+
+# The stored index when the sensor reports one, else computed from the particulates, as
+# `/latest` and `/span` serve `aqi_pm25_aqin` and `aqi_pm10_aqin`.
+[[metric]]
+key = "aqi_pm25"
+derived = true
+field_number = 237
+label = "Air quality index, PM2.5"
+unit = "aqi"
+introduced_in = "0.2.0"
+
+[[metric]]
+key = "aqi_pm10"
+derived = true
+field_number = 238
+label = "Air quality index, PM10"
+unit = "aqi"
 introduced_in = "0.2.0"

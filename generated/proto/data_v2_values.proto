@@ -57,6 +57,7 @@ enum Unit {
     UNIT_KM = 36;  // km
     UNIT_M = 37;  // m
     UNIT_FT = 38;  // ft
+    UNIT_CM_PER_HOUR = 39;  // cm/h
 }
 
 message Values {
@@ -285,4 +286,8 @@ message Values {
     optional float dew_point = 232;  // Dew point
     optional float feels_like = 233;  // Feels like
     optional float rain_today = 234;  // Rain today
+    optional float snow_depth_corrected = 235;  // Snow depth, dips removed
+    optional float snowfall_rate = 236;  // Snowfall rate
+    optional float aqi_pm25 = 237;  // Air quality index, PM2.5
+    optional float aqi_pm10 = 238;  // Air quality index, PM10
 }

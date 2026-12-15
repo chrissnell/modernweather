@@ -290,6 +290,7 @@ export const UNITS: readonly UnitMeta[] = [
   { name: 'mmHg', label: 'mmHg' },
   { name: 'cm', label: 'cm' },
   { name: 'mm_per_hour', label: 'mm/h' },
+  { name: 'cm_per_hour', label: 'cm/h' },
   { name: 'km', label: 'km' },
   { name: 'm', label: 'm' },
   { name: 'ft', label: 'ft' },

@@ -533,7 +533,7 @@ pub struct UnitMeta {
     pub label: &'static str,
 }
 
-pub static UNITS: [UnitMeta; 38] = [
+pub static UNITS: [UnitMeta; 39] = [
     UnitMeta { name: "aqi", label: "AQI" },
     UnitMeta { name: "cbar", label: "cbar" },
     UnitMeta { name: "code", label: "" },
@@ -569,6 +569,7 @@ pub static UNITS: [UnitMeta; 38] = [
     UnitMeta { name: "mmHg", label: "mmHg" },
     UnitMeta { name: "cm", label: "cm" },
     UnitMeta { name: "mm_per_hour", label: "mm/h" },
+    UnitMeta { name: "cm_per_hour", label: "cm/h" },
     UnitMeta { name: "km", label: "km" },
     UnitMeta { name: "m", label: "m" },
     UnitMeta { name: "ft", label: "ft" },

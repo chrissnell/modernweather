@@ -167,17 +167,25 @@ enum Inputs {
     Snow,
     TempAndHumidity,
     Temp,
+    Pm25,
+    Pm10,
 }
 
 fn inputs(key: &str) -> Option<Inputs> {
     Some(match key {
         "wind_gust" => Inputs::Wind,
         "rain_today" | "rain_24h" | "rain_48h" | "rain_72h" | "rain_storm_total" => Inputs::Rain,
-        "snow_today" | "snow_24h" | "snow_72h" | "snow_storm_total" | "snow_season_total" => {
-            Inputs::Snow
-        }
+        "snow_today"
+        | "snow_24h"
+        | "snow_72h"
+        | "snow_storm_total"
+        | "snow_season_total"
+        | "snow_depth_corrected"
+        | "snowfall_rate" => Inputs::Snow,
         "dew_point" => Inputs::TempAndHumidity,
         "feels_like" => Inputs::Temp,
+        "aqi_pm25" => Inputs::Pm25,
+        "aqi_pm10" => Inputs::Pm10,
         _ => return None,
     })
 }
@@ -189,6 +197,8 @@ fn derived_present(key: &str, r: &Reading, snow: bool) -> bool {
         Some(Inputs::Snow) => snow,
         Some(Inputs::TempAndHumidity) => r.out_temp.is_some() && r.out_humidity.is_some(),
         Some(Inputs::Temp) => r.out_temp.is_some(),
+        Some(Inputs::Pm25) => r.aqi_pm25_aqin.is_some() || r.pm25.is_some(),
+        Some(Inputs::Pm10) => r.aqi_pm10_aqin.is_some() || r.pm10_in_aqin.is_some(),
         None => false,
     }
 }
@@ -421,6 +431,7 @@ mod tests {
             last72: 3.0,
             storm: 2.0,
             season: 30.0,
+            fall_rate: 0.5,
             ..SnowTotals::default()
         };
         Current {
@@ -482,6 +493,45 @@ mod tests {
             v.units["snow_distance"], "mm",
             "a sensor diagnostic stays as stored"
         );
+    }
+
+    #[test]
+    fn a_snow_gauge_serves_the_depth_and_rate_snow_serves() {
+        let inches = values(&gauge(), &us(), None);
+        assert_eq!(inches.values["snow_depth_corrected"], Value::Number(12.3));
+        assert_eq!(inches.units["snow_depth_corrected"], "in");
+        assert_eq!(inches.values["snowfall_rate"], Value::Number(0.5));
+        assert_eq!(inches.units["snowfall_rate"], "in_per_hour");
+        let cm = values(&gauge(), &metric(), None);
+        assert_eq!(cm.values["snow_depth_corrected"], Value::Number(31.2));
+        assert_eq!(cm.units["snowfall_rate"], "cm_per_hour");
+        assert_eq!(cm.values["snowfall_rate"], Value::Number(1.3));
+        assert!(!values(&weather(), &us(), None)
+            .values
+            .contains_key("snowfall_rate"));
+    }
+
+    #[test]
+    fn air_quality_indexes_are_served_where_particulates_are_measured() {
+        let reading = Reading {
+            pm25: Some(35.4),
+            ..Reading::default()
+        };
+        let cur = Current {
+            derived: derive(&reading, &Resolved::new(Utc::now(), []), None),
+            reading: Some(reading),
+            ..Current::default()
+        };
+        let v = values(&cur, &us(), None);
+        let want = mw_pipeline::enrich::aqi_pm25(35.4)
+            .map(f64::from)
+            .expect("in range");
+        assert_eq!(v.values["aqi_pm25"], Value::Number(want));
+        assert_eq!(v.units["aqi_pm25"], "aqi");
+        assert!(!v.values.contains_key("aqi_pm10"));
+        assert!(!values(&weather(), &us(), None)
+            .values
+            .contains_key("aqi_pm25"));
     }
 
     #[test]

@@ -42,6 +42,7 @@ pub fn unit(name: &str) -> Option<Unit> {
         "mmHg" => Unit::Number(Some("mmHg")),
         "cm" => Unit::Number(Some("cm")),
         "mm_per_hour" => Unit::Number(Some("mm/h")),
+        "cm_per_hour" => Unit::Number(Some("cm/h")),
         "km" => Unit::Number(Some("km")),
         "m" => Unit::Number(Some("m")),
         "ft" => Unit::Number(Some("ft")),

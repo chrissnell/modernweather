@@ -171,7 +171,11 @@ mod tests {
             c["units"]["in"],
             json!({"label": "in", "quantities": ["rain", "snow"]})
         );
-        assert_eq!(c["units"]["mm_per_hour"]["quantities"], json!(["rain"]));
+        assert_eq!(
+            c["units"]["mm_per_hour"]["quantities"],
+            json!(["rain", "snow"])
+        );
+        assert_eq!(c["units"]["cm_per_hour"]["quantities"], json!(["snow"]));
     }
 
     #[test]

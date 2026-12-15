@@ -1,15 +1,15 @@
 //! Every value v2 serves that no sensor measured, computed in one place.
 //!
 //! Window totals are read from what `window:rollup` resolved (the same declarations
-//! `/latest` reads), snow totals from `snow:*`'s cache row, and dew point and feels-like from
-//! the reading itself. No store access: callers hand in what they already hold.
+//! `/latest` reads), snow figures from `snow:*`'s cache row, and dew point, feels-like and
+//! the air quality indexes from the reading itself. No store access: callers hand in what they already hold.
 
 use std::time::Duration;
 
 use mw_component::{Declaration, Resolved, SnowTotals};
-use mw_types::{Agg, MetricKey, Reading, Window};
+use mw_types::{Agg, MetricKey, MetricValue, Reading, Window};
 
-use crate::enrich::{heat_index, wind_chill};
+use crate::enrich::{aqi_or, aqi_pm10, aqi_pm25, heat_index, wind_chill};
 
 const GUST: Declaration = (
     MetricKey::WindSpeed,
@@ -52,6 +52,10 @@ pub struct Derived {
     pub dew_point: Option<f64>,
     pub feels_like: Option<f64>,
     pub rain_today: Option<f64>,
+    pub snow_depth_corrected: Option<f64>,
+    pub snowfall_rate: Option<f64>,
+    pub aqi_pm25: Option<f64>,
+    pub aqi_pm10: Option<f64>,
 }
 
 impl Derived {
@@ -72,6 +76,10 @@ impl Derived {
             "dew_point" => self.dew_point,
             "feels_like" => self.feels_like,
             "rain_today" => self.rain_today,
+            "snow_depth_corrected" => self.snow_depth_corrected,
+            "snowfall_rate" => self.snowfall_rate,
+            "aqi_pm25" => self.aqi_pm25,
+            "aqi_pm10" => self.aqi_pm10,
             _ => return None,
         })
     }
@@ -80,25 +88,87 @@ impl Derived {
 /// Compute every derived value for one reading.
 ///
 /// `windows` should be resolved against [`crate::snapshot::WINDOWS`]; a declaration it
-/// does not hold reads as `None`. `snow` is `None` for a station with no snow totals.
+/// does not hold reads as `None`. A rain window that holds no rain is `0` for a station
+/// that reports rain. `snow` is `None` for a station with no snow totals.
 #[must_use]
 pub fn derive(reading: &Reading, windows: &Resolved, snow: Option<&SnowTotals>) -> Derived {
     let window = |d: Declaration| windows.value(d).ok().flatten();
+    let reports_rain = reading.rain_incremental.is_some();
+    let rain = |d: Declaration| match windows.value(d) {
+        Ok(v) if reports_rain => Some(v.unwrap_or(0.0)),
+        Ok(v) => v,
+        Err(_) => None,
+    };
     let mm = |inches: f32| f64::from(inches) * MM_PER_INCH;
+    let at = |key: MetricKey| number(reading, key);
     Derived {
         wind_gust: window(GUST),
-        rain_24h: window(RAIN_24H),
-        rain_48h: window(RAIN_48H),
-        rain_72h: window(RAIN_72H),
-        rain_storm_total: window(RAIN_STORM),
+        rain_24h: rain(RAIN_24H),
+        rain_48h: rain(RAIN_48H),
+        rain_72h: rain(RAIN_72H),
+        rain_storm_total: rain(RAIN_STORM),
         snow_today: snow.map(|s| mm(s.today)),
         snow_24h: snow.map(|s| mm(s.last24)),
         snow_72h: snow.map(|s| mm(s.last72)),
         snow_storm_total: snow.map(|s| mm(s.storm)),
         snow_season_total: snow.map(|s| mm(s.season)),
-        dew_point: dew_point(reading.out_temp, reading.out_humidity),
-        feels_like: feels_like(reading.out_temp, reading.out_humidity, reading.wind_speed),
-        rain_today: window(RAIN_TODAY),
+        dew_point: from_means("dew_point", at),
+        feels_like: from_means("feels_like", at),
+        rain_today: rain(RAIN_TODAY),
+        snow_depth_corrected: snow.map(|s| mm(s.depth)),
+        snowfall_rate: snow.map(|s| mm(s.fall_rate)),
+        aqi_pm25: from_means("aqi_pm25", at),
+        aqi_pm10: from_means("aqi_pm10", at),
+    }
+}
+
+fn number(reading: &Reading, key: MetricKey) -> Option<f64> {
+    match reading.value(key)? {
+        MetricValue::Float(f) => Some(f64::from(f)),
+        MetricValue::Int(i) => Some(f64::from(i)),
+        _ => None,
+    }
+}
+
+/// The stored metrics a derived value is computed from, for the derived values that are a
+/// function of one instant's readings and so of one history bucket's means.
+#[must_use]
+pub fn bucket_inputs(key: &str) -> Option<&'static [MetricKey]> {
+    Some(match key {
+        "dew_point" => &[MetricKey::OutTemp, MetricKey::OutHumidity],
+        "feels_like" => &[
+            MetricKey::OutTemp,
+            MetricKey::OutHumidity,
+            MetricKey::WindSpeed,
+        ],
+        "aqi_pm25" => &[MetricKey::AqiPm25Aqin, MetricKey::Pm25],
+        "aqi_pm10" => &[MetricKey::AqiPm10Aqin, MetricKey::Pm10InAqin],
+        _ => return None,
+    })
+}
+
+/// A [`bucket_inputs`] value from its inputs: one reading's, or one bucket's means. `None`
+/// for any other key.
+pub fn from_means(key: &str, value: impl Fn(MetricKey) -> Option<f64>) -> Option<f64> {
+    let f32_of = |k: MetricKey| value(k).map(|v| v as f32);
+    match key {
+        "dew_point" => dew_point(f32_of(MetricKey::OutTemp), f32_of(MetricKey::OutHumidity)),
+        "feels_like" => feels_like(
+            f32_of(MetricKey::OutTemp),
+            f32_of(MetricKey::OutHumidity),
+            f32_of(MetricKey::WindSpeed),
+        ),
+        "aqi_pm25" => aqi_or(
+            value(MetricKey::AqiPm25Aqin),
+            value(MetricKey::Pm25),
+            aqi_pm25,
+        ),
+        "aqi_pm10" => aqi_or(
+            value(MetricKey::AqiPm10Aqin),
+            value(MetricKey::Pm10InAqin),
+            aqi_pm10,
+        ),
+        _ => None,
     }
 }
 
@@ -257,6 +327,8 @@ mod tests {
             last72: 3.0,
             storm: 4.0,
             season: 10.0,
+            depth: 4.7,
+            fall_rate: 0.5,
             ..Default::default()
         };
         let d = derive(&reading(None, None, None), &none(), Some(&t));
@@ -265,6 +337,8 @@ mod tests {
         assert_eq!(d.snow_72h, Some(3.0 * 25.4));
         assert_eq!(d.snow_storm_total, Some(4.0 * 25.4));
         assert_eq!(d.snow_season_total, Some(254.0));
+        assert_eq!(d.snow_depth_corrected, Some(f64::from(4.7_f32) * 25.4));
+        assert_eq!(d.snowfall_rate, Some(12.7));
 
         let none_given = derive(&reading(None, None, None), &none(), None);
         assert_eq!(none_given.snow_24h, None);
@@ -286,6 +360,10 @@ mod tests {
             dew_point: Some(11.0),
             feels_like: Some(12.0),
             rain_today: Some(13.0),
+            snow_depth_corrected: Some(14.0),
+            snowfall_rate: Some(15.0),
+            aqi_pm25: Some(16.0),
+            aqi_pm10: Some(17.0),
         };
         let mut seen = std::collections::BTreeSet::new();
         for m in &mw_types::DERIVED {
@@ -293,7 +371,73 @@ mod tests {
             let v = full.get(m.name).flatten().expect(m.name);
             assert!(seen.insert(v.to_bits()), "{} shares a slot", m.name);
         }
-        assert_eq!(seen.len(), 13);
+        assert_eq!(seen.len(), 17);
         assert_eq!(full.get("out_temp"), None);
+    }
+
+    #[test]
+    fn a_rain_window_with_no_rain_is_zero_for_a_station_that_reports_rain() {
+        let dry = Resolved::new(
+            Utc::now(),
+            [RAIN_TODAY, RAIN_24H, RAIN_48H, RAIN_72H, RAIN_STORM].map(|d| (d, None)),
+        );
+        let gauge = Reading {
+            rain_incremental: Some(0.0),
+            ..Reading::default()
+        };
+        let d = derive(&gauge, &dry, None);
+        assert_eq!(d.rain_today, Some(0.0));
+        assert_eq!(d.rain_24h, Some(0.0));
+        assert_eq!(d.rain_storm_total, Some(0.0));
+
+        assert_eq!(
+            derive(&Reading::default(), &dry, None).rain_today,
+            None,
+            "no rain sensor"
+        );
+        assert_eq!(
+            derive(&gauge, &none(), None).rain_today,
+            None,
+            "windows not resolved"
+        );
+    }
+
+    #[test]
+    fn the_air_quality_index_is_the_stored_one_else_computed_from_particulates() {
+        let stored = Reading {
+            aqi_pm25_aqin: Some(42),
+            pm25: Some(35.4),
+            ..Reading::default()
+        };
+        assert_eq!(derive(&stored, &none(), None).aqi_pm25, Some(42.0));
+        let computed = Reading {
+            pm25: Some(35.4),
+            pm10_in_aqin: Some(80.0),
+            ..Reading::default()
+        };
+        let d = derive(&computed, &none(), None);
+        assert_eq!(d.aqi_pm25, crate::enrich::aqi_pm25(35.4).map(f64::from));
+        assert_eq!(d.aqi_pm10, crate::enrich::aqi_pm10(80.0).map(f64::from));
+        assert_eq!(derive(&Reading::default(), &none(), None).aqi_pm25, None);
+    }
+
+    #[test]
+    fn a_bucket_value_is_the_formula_over_the_buckets_means() {
+        let means = |k: MetricKey| match k {
+            MetricKey::OutTemp => Some(68.0),
+            MetricKey::OutHumidity => Some(50.0),
+            MetricKey::WindSpeed => Some(3.0),
+            _ => None,
+        };
+        let one = derive(&reading(Some(68.0), Some(50.0), Some(3.0)), &none(), None);
+        assert_eq!(from_means("dew_point", means), one.dew_point);
+        assert_eq!(from_means("feels_like", means), one.feels_like);
+        assert_eq!(from_means("rain_24h", means), None);
+        for key in ["dew_point", "feels_like", "aqi_pm25", "aqi_pm10"] {
+            let inputs = bucket_inputs(key).expect(key);
+            assert!(!inputs.is_empty());
+            assert!(mw_types::DERIVED.iter().any(|d| d.name == key));
+        }
+        assert_eq!(bucket_inputs("wind_gust"), None);
     }
 }
