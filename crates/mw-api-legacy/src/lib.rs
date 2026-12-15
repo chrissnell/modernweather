@@ -55,8 +55,7 @@
 //! [`mw_component::Deferred`], which is what makes "degrade per request" real rather than a
 //! handle that was `None` at build and stays that way.
 
-/// Stored Aeris alert text, read for the weather page: level, name, sections, office.
-pub mod alert_text;
+pub use mw_pipeline::alerts::text as alert_text;
 /// `/api/alerts` -- owned, not frozen: the weather page's alert pills.
 pub mod alerts;
 /// `/almanac` -- coupled class.
@@ -86,9 +85,7 @@ pub mod span;
 pub mod stationinfo;
 /// `/api/stations` -- coupled class.
 pub mod stations;
-/// Sunrise, sunset and the four lunar values: functions of `(date, lat, lon)` and not of a
-/// reading (W2a Decision 36).
-pub mod sun;
+pub use mw_pipeline::sun;
 
 pub use component::{register, Handlers, LegacyPlanError, RouteState, ID};
 pub use config::{LegacyConfig, Listener, StationView, WebsiteView};

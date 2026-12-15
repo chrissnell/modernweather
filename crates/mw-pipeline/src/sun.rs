@@ -158,11 +158,10 @@ where
     local_date
         .checked_add_signed(chrono::Duration::days(carry))
         .and_then(|day| day.and_hms_opt(hours, minutes, 0))
-        .map(|n| {
+        .map_or_else(String::new, |n| {
             let local = n.and_utc().with_timezone(zone);
             twelve_hour(local.hour(), local.minute())
         })
-        .unwrap_or_default()
 }
 
 /// Go's `3:04 PM`.

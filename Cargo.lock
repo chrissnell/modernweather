@@ -1786,6 +1786,8 @@ dependencies = [
  "mw-proto",
  "mw-types",
  "prost",
+ "serde",
+ "serde_json",
  "smallvec",
  "thiserror",
  "tokio",
