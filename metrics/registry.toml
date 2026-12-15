@@ -3669,7 +3669,6 @@ field_number = 222
 label = "Wind gust"
 unit = "mph"
 quantity = "speed"
-decimals = 0
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3679,7 +3678,6 @@ field_number = 223
 label = "Rain, last 24 hours"
 unit = "in"
 quantity = "rain"
-decimals = 2
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3689,7 +3687,6 @@ field_number = 224
 label = "Rain, last 48 hours"
 unit = "in"
 quantity = "rain"
-decimals = 2
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3699,7 +3696,6 @@ field_number = 225
 label = "Rain, last 72 hours"
 unit = "in"
 quantity = "rain"
-decimals = 2
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3709,7 +3705,6 @@ field_number = 226
 label = "Rain this storm"
 unit = "in"
 quantity = "rain"
-decimals = 2
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3719,7 +3714,6 @@ field_number = 227
 label = "Snow today"
 unit = "mm"
 quantity = "snow"
-decimals = 1
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3729,7 +3723,6 @@ field_number = 228
 label = "Snow, last 24 hours"
 unit = "mm"
 quantity = "snow"
-decimals = 1
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3739,7 +3732,6 @@ field_number = 229
 label = "Snow, last 72 hours"
 unit = "mm"
 quantity = "snow"
-decimals = 1
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3749,7 +3741,6 @@ field_number = 230
 label = "Snow this storm"
 unit = "mm"
 quantity = "snow"
-decimals = 1
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3759,7 +3750,6 @@ field_number = 231
 label = "Snow this season"
 unit = "mm"
 quantity = "snow"
-decimals = 1
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3769,7 +3759,6 @@ field_number = 232
 label = "Dew point"
 unit = "degF"
 quantity = "temperature"
-decimals = 1
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3779,7 +3768,6 @@ field_number = 233
 label = "Feels like"
 unit = "degF"
 quantity = "temperature"
-decimals = 1
 introduced_in = "0.2.0"
 
 [[metric]]
@@ -3789,5 +3777,4 @@ field_number = 234
 label = "Rain today"
 unit = "in"
 quantity = "rain"
-decimals = 2
 introduced_in = "0.2.0"
