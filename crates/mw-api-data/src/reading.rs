@@ -357,7 +357,7 @@ pub async fn handle_one(ask: &Ask<'_>, raw: &str) -> Result<Response<Body>, ApiE
     let body = reading(ask.h, ask.website, station, &choice, only.as_deref()).await;
     Ok(reply::json(
         &body,
-        reply::SHORT,
+        reply::LIVE,
         tag(ask.website, &choice),
         ask.headers,
     ))
@@ -377,7 +377,7 @@ pub async fn handle_many(ask: &Ask<'_>) -> Result<Response<Body>, ApiError> {
     }
     Ok(reply::json(
         &Readings { readings },
-        reply::SHORT,
+        reply::LIVE,
         tag(ask.website, &choice),
         ask.headers,
     ))
@@ -630,6 +630,28 @@ mod tests {
                 }),
             ],
             db: Some(snow),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reading_is_revalidated_on_every_poll_and_unchanged_is_304() {
+        let h = world().handlers();
+        for path in ["/data/v2/stations/2/reading", "/data/v2/readings"] {
+            let (status, headers, _) = get(&h, "backyard.test", path, &[]).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[axum::http::header::CACHE_CONTROL], "no-cache");
+            let etag = headers[axum::http::header::ETAG]
+                .to_str()
+                .expect("ascii")
+                .to_owned();
+            let (status, _, _) = get(
+                &h,
+                "backyard.test",
+                path,
+                &[(axum::http::header::IF_NONE_MATCH, etag.as_str())],
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_MODIFIED, "{path}");
         }
     }
 

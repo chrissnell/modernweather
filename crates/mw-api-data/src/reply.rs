@@ -10,6 +10,9 @@ use crate::error::ApiError;
 
 /// Readings and lists: a client polling with `If-None-Match` gets `304` between readings.
 pub const SHORT: &str = "public, max-age=15";
+/// Current readings: revalidated on every poll, as fresh as `/latest`, with the `ETag`
+/// answering `304` between readings.
+pub const LIVE: &str = "no-cache";
 /// The catalogue, which changes only with the software.
 pub const DAY: &str = "public, max-age=86400";
 /// Forecasts, alerts and the almanac.
