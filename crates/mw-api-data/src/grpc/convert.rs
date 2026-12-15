@@ -410,6 +410,7 @@ pub fn almanac(body: AlmanacBody) -> pb::Almanac {
         moon_phase: body.moon.phase.to_owned(),
         moon_illumination: body.moon.illumination as f32,
         moon_age_days: body.moon.age_days as f32,
+        moon_crescent_angle: body.moon.crescent_angle as f32,
         records: body
             .records
             .into_iter()

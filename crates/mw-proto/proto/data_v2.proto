@@ -267,6 +267,9 @@ message Almanac {
   float moon_illumination = 6;
   float moon_age_days = 7;
   map<string, AlmanacRecord> records = 8;
+  // Degrees clockwise to rotate an upright crescent icon so its lit side faces the sun,
+  // as seen from the station.
+  float moon_crescent_angle = 9;
 }
 
 message GetCatalogRequest {}

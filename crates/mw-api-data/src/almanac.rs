@@ -53,6 +53,9 @@ pub struct Moon {
     pub illumination: f64,
     #[serde(serialize_with = "number_of")]
     pub age_days: f64,
+    /// Degrees clockwise to rotate an upright crescent so its lit side faces the sun.
+    #[serde(serialize_with = "number_of")]
+    pub crescent_angle: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -100,6 +103,7 @@ pub fn moon_at(station: &StationView, now: DateTime<Utc>) -> Moon {
         phase: m.phase_name,
         illumination: round(m.illumination, 2),
         age_days: round(m.age_days, 1),
+        crescent_angle: round(m.crescent_angle, 1),
     }
 }
 
@@ -290,6 +294,9 @@ mod tests {
         assert!(body["sun"]["sunset"].is_string());
         assert!(body["moon"]["phase"].is_string());
         assert!(body["moon"]["illumination"].is_number());
+        let angle = body["moon"]["crescent_angle"].as_f64().expect("a number");
+        let want = mw_pipeline::sun::moon(Utc::now(), Some((39.7, -105.0))).crescent_angle;
+        assert!((angle - want).abs() < 1.0, "{angle} against {want}");
         let (_, _, body) = get(&h, "backyard.test", "/data/v2/stations/3/almanac", &[]).await;
         assert_eq!(body["sun"], json!({"sunrise": null, "sunset": null}));
         assert_eq!(body["records"], json!({}));
