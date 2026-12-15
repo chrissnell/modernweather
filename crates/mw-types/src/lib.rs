@@ -29,6 +29,7 @@ mod generated;
 mod id;
 mod partial;
 pub mod units;
+mod weather_codes;
 mod window;
 
 // Every public item of the four generated modules, re-exported and nothing added. The
@@ -50,4 +51,5 @@ pub use error::{Class, Classify, DisplayChain};
 pub use ext::Implausible;
 pub use id::{OriginId, Seq, StationId, StationKey, WebsiteId};
 pub use partial::PartialReading;
+pub use weather_codes::{weather_code, WEATHER_CODES};
 pub use window::{Agg, Window};

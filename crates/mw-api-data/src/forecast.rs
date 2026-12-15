@@ -8,7 +8,7 @@ use axum::http::Response;
 use chrono::{DateTime, Utc};
 use mw_component::ForecastQuery;
 use mw_types::units::UnitChoice;
-use mw_types::{Quantity, Unit};
+use mw_types::{weather_code, Quantity, Unit};
 use serde::Serialize;
 use serde_json::Value as Json;
 
@@ -191,8 +191,18 @@ fn period(p: &Json, choice: &UnitChoice) -> Period {
         wind_dir: num("wind_dir"),
         weather: text("weather"),
         weather_code: text("weatherPrimaryCoded"),
-        icon: text("weatherIcon"),
+        icon: match glyph(p) {
+            Some(g) => Value::Text(g.to_owned()),
+            None => text("weatherIcon"),
+        },
     }
+}
+
+/// The Weather Icons glyph for the period's coded weather. A forecast stored before the
+/// fetcher wrote glyphs carries the vendor's image name (`snow.png`) as its icon instead.
+fn glyph(p: &Json) -> Option<&'static str> {
+    let coded = p.get("weatherPrimaryCoded")?.as_str()?;
+    weather_code(coded.split(':').nth(2)?).map(|(glyph, _)| glyph)
 }
 
 /// A station's stored forecast for `span`, in `choice`'s units.
@@ -302,7 +312,7 @@ mod tests {
                    "feels_like_high": 43, "feels_like_low": 17, "pop": 70,
                    "precipitation": 0.31, "ice": 0, "snow": 3.5, "wind_speed": 9,
                    "wind_gust": 16, "wind_dir": 45, "weather": "Snow Showers",
-                   "weather_code": "S:R:S", "icon": "snow.png"})
+                   "weather_code": "S:R:S", "icon": "\u{f01b}"})
         );
         assert_eq!(body["units"]["snow"], json!("in"));
         assert_eq!(body["units"]["wind_dir"], json!("deg"));
