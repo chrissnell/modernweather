@@ -4,7 +4,7 @@
 // (R-2), and every file lands under `generated/` so that the drift check is one path
 // and a PR touching generated code without touching the registry is wrong on sight.
 
-use crate::registry::{Metric, Registry, SqlType, Tier, Unit, EPOCH_UNIT};
+use crate::registry::{Registry, SqlType, Tier, Unit, EPOCH_UNIT};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -664,8 +664,7 @@ fn rust_metrics(reg: &Registry) -> String {
          \x20   pub range: Option<(f64, f64)>,\n\
          \x20   /// Which unit choice applies to this metric. `None`: served in its stored unit.\n\
          \x20   pub quantity: Option<super::units::Quantity>,\n\
-         \x20   /// Decimal places, the metric's own or its unit's. `None` for a value that is\n\
-         \x20   /// not served as a number.\n\
+         \x20   /// The metric's own decimal places. `None`: the served unit's `decimals` apply.\n\
          \x20   pub decimals: Option<u8>,\n\
          }\n\n",
     );
@@ -704,7 +703,7 @@ fn rust_metrics(reg: &Registry) -> String {
             keys.join(", "),
             range,
             quantity_expr(m.quantity.as_deref()),
-            metric_decimals(reg, m),
+            m.decimals,
         );
     }
     s.push_str("];\n\n");
@@ -768,14 +767,6 @@ fn rust_metrics(reg: &Registry) -> String {
     }
     s.push_str("];\n");
     s
-}
-
-fn metric_decimals(reg: &Registry, m: &Metric) -> Option<u8> {
-    if m.served_as_number() {
-        reg.decimals_of(&m.unit, m.decimals)
-    } else {
-        None
-    }
 }
 
 fn quantity_expr(q: Option<&str>) -> String {
@@ -956,7 +947,8 @@ fn rust_units(reg: &Registry) -> String {
          \x20   pub label: &'static str,\n\
          \x20   pub unit: Unit,\n\
          \x20   pub quantity: Option<Quantity>,\n\
-         \x20   pub decimals: u8,\n\
+         \x20   /// The metric's own decimal places. `None`: the served unit's `decimals` apply.\n\
+         \x20   pub decimals: Option<u8>,\n\
          \x20   pub field_number: u32,\n\
          }\n\n",
     );
@@ -970,7 +962,7 @@ fn rust_units(reg: &Registry) -> String {
         let _ = writeln!(
             s,
             "    DerivedMeta {{ name: \"{}\", label: \"{}\", unit: Unit::{}, quantity: {}, \
-             decimals: {}, field_number: {} }},",
+             decimals: {:?}, field_number: {} }},",
             d.key,
             d.label.replace('"', "\\\""),
             unit_ident(&d.unit),
@@ -978,7 +970,7 @@ fn rust_units(reg: &Registry) -> String {
                 || "None".to_string(),
                 |q| format!("Some(Quantity::{})", pascal(q))
             ),
-            reg.decimals_of(&d.unit, d.decimals).unwrap_or(0),
+            d.decimals,
             d.field_number
         );
     }
