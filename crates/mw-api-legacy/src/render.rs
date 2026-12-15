@@ -44,6 +44,7 @@ use mw_types::{Agg, MetricKey, Reading, StationKey, Window};
 
 use crate::dto::{to_json_line, zf, LegacyWeatherReading};
 use crate::sun;
+use mw_pipeline::enrich::aqi_or;
 
 /// A number that changes when the bytes this renderer produces for a given source change.
 ///
@@ -469,26 +470,24 @@ pub(crate) fn cardinal_for_span(heading: f32) -> &'static str {
 /// `transform.go:209`'s `getOrCalculateAQIPM25`: the column when it is positive, otherwise
 /// computed from `pm25`.
 fn aqi_pm25(r: &Reading) -> f32 {
-    if let Some(stored) = r.aqi_pm25_aqin.filter(|v| *v > 0) {
-        return stored as f32;
-    }
-    match r.pm25.filter(|v| *v > 0.0) {
-        Some(pm25) => zf(mw_pipeline::enrich::aqi_pm25(pm25).map(|v| v as f32)),
-        None => zf(None),
-    }
+    zf(aqi_or(
+        r.aqi_pm25_aqin.map(f64::from),
+        r.pm25.map(f64::from),
+        mw_pipeline::enrich::aqi_pm25,
+    )
+    .map(|v| v as f32))
 }
 
 /// `getOrCalculateAQIPM10`, with the oddity the Go source has and this reproduces: it reads
 /// **`pm10_in_aqin`**, the AQIN device's indoor PM10, and not an outdoor PM10 the schema
 /// does not have.
 fn aqi_pm10(r: &Reading) -> f32 {
-    if let Some(stored) = r.aqi_pm10_aqin.filter(|v| *v > 0) {
-        return stored as f32;
-    }
-    match r.pm10_in_aqin.filter(|v| *v > 0.0) {
-        Some(pm10) => zf(mw_pipeline::enrich::aqi_pm10(pm10).map(|v| v as f32)),
-        None => zf(None),
-    }
+    zf(aqi_or(
+        r.aqi_pm10_aqin.map(f64::from),
+        r.pm10_in_aqin.map(f64::from),
+        mw_pipeline::enrich::aqi_pm10,
+    )
+    .map(|v| v as f32))
 }
 
 #[cfg(test)]
