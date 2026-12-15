@@ -1098,6 +1098,162 @@ mod tests {
         pool.close().await;
     }
 
+    const DATA_API_V2: i64 = 20261214120000;
+
+    async fn insert_station(pool: &SqlitePool, key: &str) -> i64 {
+        sqlx::query(
+            "INSERT INTO stations (station_key, owning_node_id, name, type, identity_kind,
+                                   transport_kind, transport_dev, transport_baud)
+             VALUES (?, x'0193f3c28b207c71ae3f10cc92d4b7aa', ?, 'davis', 'fixed', 'serial',
+                     '/dev/ttyUSB0', 19200)",
+        )
+        .bind(key)
+        .bind(key)
+        .execute(pool)
+        .await
+        .expect("a valid station")
+        .last_insert_rowid()
+    }
+
+    /// 20261214120000: `AUTOINCREMENT`, so a client holding a deleted station's id never
+    /// reads another station through it.
+    #[tokio::test]
+    async fn a_deleted_stations_id_is_never_handed_out_again() {
+        let scratch = Scratch::new("autoinc");
+        let pool = open_and_migrate(&scratch.db()).await.expect("migrate");
+        assert_eq!(insert_station(&pool, "a").await, 1);
+        assert_eq!(insert_station(&pool, "b").await, 2);
+        sqlx::query("DELETE FROM stations WHERE station_key = 'b'")
+            .execute(&pool)
+            .await
+            .expect("deletes");
+        assert_eq!(insert_station(&pool, "c").await, 3);
+        pool.close().await;
+    }
+
+    /// The rebuild runs inside sqlx's transaction with foreign keys on, so dropping the old
+    /// table cascades. What it saved must come back: the pairing, the MQTT row and all
+    /// three of the website's station keys, with the features that need them still on.
+    #[tokio::test]
+    async fn the_rebuild_keeps_every_row_and_every_reference() {
+        let scratch = Scratch::new("rebuild");
+        let pool = open(&scratch.db()).await.expect("open");
+        let earlier = Migrator {
+            migrations: std::borrow::Cow::Owned(
+                MIGRATOR
+                    .iter()
+                    .filter(|m| m.version < DATA_API_V2)
+                    .cloned()
+                    .collect(),
+            ),
+            ..Migrator::DEFAULT
+        };
+        earlier.run(&pool).await.expect("earlier migrations");
+
+        insert_station(&pool, "first").await;
+        let id = insert_station(&pool, "backyard").await;
+        for sql in [
+            "DELETE FROM stations WHERE station_key = 'first'",
+            "INSERT INTO station_service (station_key, service, remote_station_id)
+             VALUES ('backyard', 'aeris', 'r1')",
+            "INSERT INTO mqtt_station (station_key) VALUES ('backyard')",
+            "INSERT INTO website (name, primary_station_key, snow_enabled, snow_station_key,
+                                  air_quality_enabled, air_quality_station_key)
+             VALUES ('home', 'backyard', 1, 'backyard', 1, 'backyard')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.expect(sql);
+        }
+
+        MIGRATOR.run(&pool).await.expect("the rebuild applies");
+
+        let after: i64 =
+            sqlx::query_scalar("SELECT id FROM stations WHERE station_key = 'backyard'")
+                .fetch_one(&pool)
+                .await
+                .expect("the station survives");
+        assert_eq!(after, id);
+        let pairing: Option<String> = sqlx::query_scalar(
+            "SELECT remote_station_id FROM station_service WHERE station_key = 'backyard'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .expect("reads");
+        assert_eq!(pairing.as_deref(), Some("r1"));
+        let mqtt: i64 = sqlx::query_scalar("SELECT count(*) FROM mqtt_station")
+            .fetch_one(&pool)
+            .await
+            .expect("reads");
+        assert_eq!(mqtt, 1);
+        let site: (Option<String>, i64, Option<String>, i64, Option<String>) = sqlx::query_as(
+            "SELECT primary_station_key, snow_enabled, snow_station_key,
+                    air_quality_enabled, air_quality_station_key FROM website",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reads");
+        let backyard = Some("backyard".to_owned());
+        assert_eq!(site, (backyard.clone(), 1, backyard.clone(), 1, backyard));
+        let dangling = sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .expect("reads");
+        assert!(
+            dangling.is_empty(),
+            "{} dangling references",
+            dangling.len()
+        );
+        // The highest id before the rebuild is the floor for new ones.
+        assert_eq!(insert_station(&pool, "next").await, id + 1);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_website_starts_with_us_units_and_no_overrides() {
+        let scratch = Scratch::new("units");
+        let pool = open_and_migrate(&scratch.db()).await.expect("migrate");
+        sqlx::query("INSERT INTO website (name) VALUES ('home')")
+            .execute(&pool)
+            .await
+            .expect("a website with defaults");
+        let row = sqlx::query(
+            "SELECT unit_preset, unit_temperature, unit_speed, unit_pressure, unit_rain,
+                    unit_snow, unit_distance FROM website",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reads");
+        assert_eq!(row.get::<String, _>(0), "us");
+        for i in 1..7 {
+            assert_eq!(row.get::<Option<String>, _>(i), None, "column {i}");
+        }
+
+        for (column, good, bad) in [
+            ("unit_preset", "metric_ms", "imperial"),
+            ("unit_temperature", "degC", "K"),
+            ("unit_speed", "km/h", "degC"),
+            ("unit_pressure", "mmHg", "mb"),
+            ("unit_rain", "mm", "cm"),
+            ("unit_snow", "cm", "ft"),
+            ("unit_distance", "km", "nmi"),
+        ] {
+            sqlx::query(&format!("UPDATE website SET {column} = ?"))
+                .bind(good)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("{column} = {good}: {e}"));
+            let err = sqlx::query(&format!("UPDATE website SET {column} = ?"))
+                .bind(bad)
+                .execute(&pool)
+                .await
+                .expect_err(bad);
+            assert!(
+                err.to_string().contains("CHECK constraint failed"),
+                "{column} = {bad}: {err}"
+            );
+        }
+        pool.close().await;
+    }
+
     /// The three columns M3-1 added, and the round trip the station registrar depends on.
     #[tokio::test]
     async fn a_weatherlink_live_row_round_trips_through_the_station_reader() {
