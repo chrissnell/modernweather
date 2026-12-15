@@ -129,6 +129,71 @@ const WeatherDOM = (function() {
         });
     };
     
+    // Each value element whose unit follows the website's setting, and the key its
+    // unit is reported under: a reading's metric, or an almanac record.
+    const LIVE_UNITS = {
+        'temperature': 'out_temp',
+        'feels-like': 'feels_like',
+        'dew-point': 'dew_point',
+        'barometer': 'barometer',
+        'wind-speed': 'wind_speed',
+        'rain-today': 'rain_today',
+        'rain-rate': 'rain_rate',
+        'rain-24hr': 'rain_24h',
+        'rain-48hr': 'rain_48h',
+        'rain-72hr': 'rain_72h',
+        'rain-storm-total': 'rain_storm_total'
+    };
+    const SNOW_UNITS = {
+        'snow-depth': 'snow_depth',
+        'snow-24hr': 'snow_24h',
+        'snow-72hr': 'snow_72h',
+        'snow-storm-total': 'snow_storm_total',
+        'snow-season-total': 'snow_season_total'
+    };
+    const ALMANAC_UNITS = {
+        'almanac-high-temp': 'high_temp',
+        'almanac-low-temp': 'low_temp',
+        'almanac-high-wind': 'high_wind_speed',
+        'almanac-max-rain-hour': 'max_rain_hour',
+        'almanac-max-rain-day': 'max_rain_day',
+        'almanac-low-baro': 'low_barometer'
+    };
+
+    // The page is rendered with US labels; replace each with the catalogue label
+    // for the unit the response used.
+    const setUnitLabels = (idToKey, units, catalogue) => {
+        if (!units) return;
+        Object.entries(idToKey).forEach(([id, key]) => {
+            const valueEl = getCachedElement(id);
+            const unitEl = valueEl && valueEl.nextElementSibling;
+            if (!units[key] || !unitEl || !unitEl.classList.contains('metric-unit')) return;
+            unitEl.textContent = WeatherUtils.labelFor(catalogue, units[key]);
+        });
+    };
+
+    const updateLiveUnits = (units, catalogue) => {
+        setUnitLabels(LIVE_UNITS, units, catalogue);
+        // "Gusts: <span id="wind-gusts">--</span> MPH": the label is the text after the value.
+        const gusts = getCachedElement('wind-gusts');
+        const code = units && (units.wind_gust || units.wind_speed);
+        if (gusts && code && gusts.nextSibling && gusts.nextSibling.nodeType === 3) {
+            gusts.nextSibling.textContent = ' ' + WeatherUtils.labelFor(catalogue, code);
+        }
+    };
+
+    const updateSnowUnits = (units, catalogue) => {
+        setUnitLabels(SNOW_UNITS, units, catalogue);
+        const code = units && (units.snow_24h || units.snow_depth);
+        const rate = getCachedElement('snow-accumulation-rate');
+        const rateUnit = rate && rate.nextElementSibling;
+        if (code && rateUnit && rateUnit.classList.contains('metric-unit')) {
+            rateUnit.textContent = WeatherUtils.labelFor(catalogue, code) + '/h';
+        }
+    };
+
+    const updateAlmanacUnits = (units, catalogue) => setUnitLabels(ALMANAC_UNITS, units, catalogue);
+
     // Air quality thresholds configuration
     // Map air quality levels to CSS classes
     const getAirQualityClass = (level) => {
@@ -780,6 +845,9 @@ const WeatherDOM = (function() {
         updateElements,
         updateLiveWeather,
         updateSnowData,
+        updateLiveUnits,
+        updateSnowUnits,
+        updateAlmanacUnits,
         updateAirQualityData,
         updateWindrose,
         updateBatteryInfo,
