@@ -7,10 +7,13 @@
 //! `forecast::forecast`, …) and a thin JSON handler over it, so the gRPC service can serve
 //! the same bodies.
 
+pub mod alerts;
+pub mod almanac;
 pub mod catalogue;
 pub mod component;
 pub mod config;
 pub mod error;
+pub mod forecast;
 pub mod params;
 pub mod reading;
 pub mod reply;

@@ -101,12 +101,7 @@ impl ReadingStore for Db {
         &'a self,
         q: AlmanacQuery,
     ) -> BoxFuture<'a, Result<Vec<AlmanacRecord>, StoreError>> {
-        self.answer(|| {
-            self.almanac
-                .get(&q.station)
-                .cloned()
-                .unwrap_or_else(Vec::new)
-        })
+        self.answer(|| self.almanac.get(&q.station).cloned().unwrap_or_default())
     }
     fn extreme<'a>(
         &'a self,
@@ -148,7 +143,7 @@ impl AlertReader for Db {
         station: &'a StationKey,
         _now: DateTime<Utc>,
     ) -> BoxFuture<'a, Result<Vec<Alert>, StoreError>> {
-        self.answer(|| self.alerts.get(station).cloned().unwrap_or_else(Vec::new))
+        self.answer(|| self.alerts.get(station).cloned().unwrap_or_default())
     }
 }
 

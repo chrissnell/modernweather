@@ -106,10 +106,13 @@ impl RouteState {
     }
 }
 
-const PATHS: [&str; 5] = [
+const PATHS: [&str; 8] = [
     "/data/v2/stations",
     "/data/v2/stations/{station}",
     "/data/v2/stations/{station}/reading",
+    "/data/v2/stations/{station}/forecast",
+    "/data/v2/stations/{station}/alerts",
+    "/data/v2/stations/{station}/almanac",
     "/data/v2/readings",
     "/data/v2/metrics",
 ];
@@ -129,6 +132,9 @@ pub fn routes(state: Arc<RouteState>) -> Router {
         .route("/data/v2/stations", get(stations))
         .route("/data/v2/stations/{station}", get(station))
         .route("/data/v2/stations/{station}/reading", get(reading))
+        .route("/data/v2/stations/{station}/forecast", get(forecast))
+        .route("/data/v2/stations/{station}/alerts", get(alerts))
+        .route("/data/v2/stations/{station}/almanac", get(almanac))
         .route("/data/v2/readings", get(readings))
         .route("/data/v2/metrics", get(metrics))
         .with_state(state)
@@ -246,6 +252,42 @@ async fn readings(
 ) -> Response<Body> {
     answer!(state, uri, headers, query.as_deref(), |ask| {
         crate::reading::handle_many(&ask).await
+    })
+}
+
+async fn forecast(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::forecast::handle(&ask, &id).await
+    })
+}
+
+async fn alerts(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::alerts::handle(&ask, &id).await
+    })
+}
+
+async fn almanac(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::almanac::handle(&ask, &id).await
     })
 }
 
