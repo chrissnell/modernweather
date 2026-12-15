@@ -11,8 +11,14 @@ use mw_types::{MetricValue, Reading, Unit, DERIVED, METRICS};
 use serde::{Serialize, Serializer};
 use tracing::debug;
 
-use crate::component::Handlers;
+use axum::body::Body;
+use axum::http::Response;
+
+use crate::component::{Ask, Handlers};
 use crate::config::{StationView, WebsiteView};
+use crate::error::ApiError;
+use crate::params;
+use crate::reply::{self, Tag};
 
 /// How far back a station with no snapshot is looked for in the store.
 pub const STORE_LOOKBACK: Duration = Duration::hours(24);
@@ -248,6 +254,98 @@ fn numeric(
     }
 }
 
+/// One station's reading as served.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReadingBody {
+    pub station: i64,
+    #[serde(serialize_with = "optional_time")]
+    pub time: Option<DateTime<Utc>>,
+    #[serde(flatten)]
+    pub values: Values,
+}
+
+pub fn optional_time<S: Serializer>(v: &Option<DateTime<Utc>>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(t) => s.serialize_str(&rfc3339(*t)),
+        None => s.serialize_none(),
+    }
+}
+
+/// A station's current reading in `choice`'s units, narrowed to `only` when given.
+pub async fn reading(
+    h: &Handlers,
+    website: &WebsiteView,
+    station: &StationView,
+    choice: &UnitChoice,
+    only: Option<&[&'static str]>,
+) -> ReadingBody {
+    let cur = current(h, website, station).await;
+    ReadingBody {
+        station: station.id,
+        time: cur.time,
+        values: values(&cur, choice, only),
+    }
+}
+
+/// The stations a `/readings` request names, or every one in scope. A named station
+/// outside the scope is `404`, as it is on its own.
+pub fn named<'a>(
+    h: &'a Handlers,
+    website: &WebsiteView,
+    ids: Option<&[i64]>,
+) -> Result<Vec<&'a StationView>, ApiError> {
+    match ids {
+        None => Ok(h.directory.in_scope(website)),
+        Some(ids) => ids
+            .iter()
+            .map(|id| {
+                h.directory
+                    .station_in_scope(website, *id)
+                    .ok_or_else(|| ApiError::no_station(id))
+            })
+            .collect(),
+    }
+}
+
+fn tag(website: &WebsiteView, choice: &UnitChoice) -> Tag {
+    let mut t = Tag::new();
+    t.add(website.id.get()).add(choice.key());
+    t
+}
+
+pub async fn handle_one(ask: &Ask<'_>, raw: &str) -> Result<Response<Body>, ApiError> {
+    let station = ask.h.station(ask.website, raw)?;
+    let choice = params::units(&ask.query, ask.website.units)?;
+    let only = params::metrics(&ask.query)?;
+    let body = reading(ask.h, ask.website, station, &choice, only.as_deref()).await;
+    Ok(reply::json(
+        &body,
+        reply::SHORT,
+        tag(ask.website, &choice),
+        ask.headers,
+    ))
+}
+
+pub async fn handle_many(ask: &Ask<'_>) -> Result<Response<Body>, ApiError> {
+    #[derive(Serialize)]
+    struct Readings {
+        readings: Vec<ReadingBody>,
+    }
+    let choice = params::units(&ask.query, ask.website.units)?;
+    let only = params::metrics(&ask.query)?;
+    let ids = params::stations(&ask.query)?;
+    let mut readings = Vec::new();
+    for station in named(ask.h, ask.website, ids.as_deref())? {
+        readings.push(reading(ask.h, ask.website, station, &choice, only.as_deref()).await);
+    }
+    Ok(reply::json(
+        &Readings { readings },
+        reply::SHORT,
+        tag(ask.website, &choice),
+        ask.headers,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,5 +504,189 @@ mod tests {
             "derived metrics come after stored"
         );
         assert!(present(&Current::default()).is_empty());
+    }
+
+    use crate::testing::{get, reading as at, site, station, Db, World};
+    use axum::http::StatusCode;
+    use mw_types::StationKey;
+
+    fn world() -> World {
+        let mut portal = site(9, "portal.test");
+        portal.is_portal = true;
+        let mut snow = Db::default();
+        snow.snow.insert(
+            StationKey::new("gauge"),
+            SnowTotals {
+                last24: 1.6,
+                ..SnowTotals::default()
+            },
+        );
+        World {
+            websites: vec![
+                WebsiteView {
+                    primary_station: Some(StationKey::new("backyard")),
+                    snow_station: Some(StationKey::new("gauge")),
+                    ..site(1, "backyard.test")
+                },
+                WebsiteView {
+                    primary_station: Some(StationKey::new("backyard")),
+                    units: UnitChoice::from_preset(Preset::Metric),
+                    ..site(2, "metric.test")
+                },
+                portal,
+            ],
+            stations: vec![
+                station(2, "backyard", Some((39.7, -105.0))),
+                station(3, "gauge", Some((39.6, -105.9))),
+                station(4, "nowhere", None),
+            ],
+            snapshots: vec![
+                (StationKey::new("backyard"), {
+                    let mut r = at("backyard", 1);
+                    r.out_temp = Some(28.4);
+                    r.wind_speed = Some(10.0);
+                    r
+                }),
+                (StationKey::new("gauge"), {
+                    let mut r = at("gauge", 1);
+                    r.snow_depth = Some(312.0);
+                    r
+                }),
+            ],
+            db: Some(snow),
+        }
+    }
+
+    #[tokio::test]
+    async fn metric_units_convert_end_to_end() {
+        let h = world().handlers();
+        let (status, _, body) = get(
+            &h,
+            "backyard.test",
+            "/data/v2/stations/2/reading?units=metric",
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["station"], json!(2));
+        assert!(body["time"].is_string());
+        assert_eq!(body["units"]["out_temp"], json!("degC"));
+        assert_eq!(body["values"]["out_temp"], json!(-2));
+        assert_eq!(body["units"]["wind_speed"], json!("km/h"));
+        assert_eq!(body["values"]["wind_speed"], json!(16.1));
+    }
+
+    #[tokio::test]
+    async fn a_quantity_overrides_the_preset_or_the_websites_setting() {
+        let h = world().handlers();
+        let (_, _, body) = get(
+            &h,
+            "backyard.test",
+            "/data/v2/stations/2/reading?units=metric&speed=kn",
+            &[],
+        )
+        .await;
+        assert_eq!(body["units"]["wind_speed"], json!("kn"));
+        assert_eq!(body["values"]["wind_speed"], json!(8.7));
+        let (_, _, body) = get(
+            &h,
+            "metric.test",
+            "/data/v2/stations/2/reading?speed=kn",
+            &[],
+        )
+        .await;
+        assert_eq!(body["units"]["wind_speed"], json!("kn"));
+        assert_eq!(body["units"]["out_temp"], json!("degC"));
+        let (_, _, body) = get(&h, "metric.test", "/data/v2/stations/2/reading", &[]).await;
+        assert_eq!(body["units"]["wind_speed"], json!("km/h"));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_preset_is_400_naming_the_presets() {
+        let h = world().handlers();
+        let (status, _, body) = get(
+            &h,
+            "backyard.test",
+            "/data/v2/stations/2/reading?units=imperial",
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body,
+            json!({"summary": "There is no unit preset called 'imperial'. Use one of: us, metric, uk, canada, metric_ms.",
+                   "detail": null})
+        );
+    }
+
+    #[tokio::test]
+    async fn metrics_narrows_values_and_units() {
+        let h = world().handlers();
+        let (_, _, body) = get(
+            &h,
+            "backyard.test",
+            "/data/v2/stations/2/reading?metrics=out_temp",
+            &[],
+        )
+        .await;
+        assert_eq!(body["values"], json!({"out_temp": 28.4}));
+        assert_eq!(body["units"], json!({"out_temp": "degF"}));
+        let (status, _, _) = get(
+            &h,
+            "backyard.test",
+            "/data/v2/stations/2/reading?metrics=otemp",
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_snow_gauges_reading_is_in_cm_under_metric() {
+        let h = world().handlers();
+        let (_, _, body) = get(
+            &h,
+            "backyard.test",
+            "/data/v2/stations/3/reading?units=metric",
+            &[],
+        )
+        .await;
+        assert_eq!(body["values"]["snow_depth"], json!(31.2));
+        assert_eq!(body["units"]["snow_depth"], json!("cm"));
+        assert_eq!(body["values"]["snow_24h"], json!(4.1));
+        assert_eq!(body["units"]["snow_24h"], json!("cm"));
+        assert!(body["values"].get("out_temp").is_none());
+    }
+
+    #[tokio::test]
+    async fn readings_on_a_portal_has_one_element_per_located_station() {
+        let h = world().handlers();
+        let (status, _, body) = get(&h, "portal.test", "/data/v2/readings", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        let stations: Vec<i64> = body["readings"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|r| r["station"].as_i64().expect("an id"))
+            .collect();
+        assert_eq!(stations, vec![2, 3]);
+        let (_, _, body) = get(&h, "portal.test", "/data/v2/readings?stations=3", &[]).await;
+        assert_eq!(body["readings"].as_array().expect("a list").len(), 1);
+        let (status, _, body) = get(&h, "portal.test", "/data/v2/readings?stations=3,4", &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["summary"], json!("No station 4 on this website."));
+    }
+
+    #[tokio::test]
+    async fn a_station_with_no_reading_has_null_time_and_empty_values() {
+        let mut w = world();
+        w.snapshots.clear();
+        let h = w.handlers();
+        let (status, _, body) = get(&h, "backyard.test", "/data/v2/stations/2/reading", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({"station": 2, "time": null, "units": {}, "values": {}})
+        );
     }
 }

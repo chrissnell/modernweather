@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::component::{Ask, Handlers};
 use crate::config::{StationView, WebsiteView};
 use crate::error::ApiError;
-use crate::reading::{current, number, present, rfc3339};
+use crate::reading::{current, number, optional_time, present};
 use crate::reply::{self, Tag};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -65,13 +65,6 @@ pub struct StationBody {
 fn optional_number<S: serde::Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
     match v {
         Some(v) => number(*v, s),
-        None => s.serialize_none(),
-    }
-}
-
-fn optional_time<S: serde::Serializer>(v: &Option<DateTime<Utc>>, s: S) -> Result<S::Ok, S::Error> {
-    match v {
-        Some(t) => s.serialize_str(&rfc3339(*t)),
         None => s.serialize_none(),
     }
 }

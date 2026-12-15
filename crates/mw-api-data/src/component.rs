@@ -106,9 +106,11 @@ impl RouteState {
     }
 }
 
-const PATHS: [&str; 3] = [
+const PATHS: [&str; 5] = [
     "/data/v2/stations",
     "/data/v2/stations/{station}",
+    "/data/v2/stations/{station}/reading",
+    "/data/v2/readings",
     "/data/v2/metrics",
 ];
 
@@ -126,6 +128,8 @@ pub fn routes(state: Arc<RouteState>) -> Router {
     Router::new()
         .route("/data/v2/stations", get(stations))
         .route("/data/v2/stations/{station}", get(station))
+        .route("/data/v2/stations/{station}/reading", get(reading))
+        .route("/data/v2/readings", get(readings))
         .route("/data/v2/metrics", get(metrics))
         .with_state(state)
 }
@@ -219,6 +223,29 @@ async fn station(
 ) -> Response<Body> {
     answer!(state, uri, headers, query.as_deref(), |ask| {
         crate::station::handle_one(&ask, &id).await
+    })
+}
+
+async fn reading(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::reading::handle_one(&ask, &id).await
+    })
+}
+
+async fn readings(
+    State(state): State<Arc<RouteState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::reading::handle_many(&ask).await
     })
 }
 
