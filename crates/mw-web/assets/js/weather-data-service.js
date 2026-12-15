@@ -125,7 +125,7 @@ const WeatherDataService = (function() {
             moonPhaseName: sky.moonPhaseName || null,
             moonIllumination: sky.moonIllumination != null ? sky.moonIllumination : null,
             moonAge: sky.moonAge || null,
-            moonCrescentAngle: 0,
+            moonCrescentAngle: sky.moonCrescentAngle != null ? sky.moonCrescentAngle : 0,
 
             raw: reading
         };
@@ -141,20 +141,24 @@ const WeatherDataService = (function() {
             sunset: WeatherUtils.formatClock(sun.sunset, timeZone),
             moonPhaseName: moon.phase || null,
             moonIllumination: moon.illumination != null ? Math.round(moon.illumination * 100) : null,
-            moonAge: moon.age_days != null ? moon.age_days : null
+            moonAge: moon.age_days != null ? moon.age_days : null,
+            moonCrescentAngle: moon.crescent_angle != null ? moon.crescent_angle : null
         };
     };
 
-    // The snow station's reading as the page shows it.
+    // The snow station's reading as the page shows it: the depth and rate the snow
+    // components report, the rate falling back to the last day's average.
     const processSnowData = (reading) => {
         const v = valuesOf(reading);
+        const depth = v.snow_depth_corrected != null ? v.snow_depth_corrected : v.snow_depth;
         return {
-            depth: v.snow_depth != null ? v.snow_depth : null,
+            depth: depth != null ? depth : null,
             last24: v.snow_24h != null ? v.snow_24h : null,
             last72: v.snow_72h != null ? v.snow_72h : null,
             stormTotal: v.snow_storm_total != null ? v.snow_storm_total : null,
             seasonTotal: v.snow_season_total != null ? v.snow_season_total : null,
-            accumulationRate: v.snow_24h != null && v.snow_24h > 0 ? v.snow_24h / 24 : 0
+            accumulationRate: v.snowfall_rate > 0 ? v.snowfall_rate
+                : (v.snow_24h != null && v.snow_24h > 0 ? v.snow_24h / 24 : 0)
         };
     };
 

@@ -358,20 +358,28 @@ const WeatherCharts = (function() {
     // Get additional series data (for charts like solar that have multiple series)
     const getAdditionalSeriesData = (history, chartType) => {
         if (chartType === 'temperature' && history) {
-            // Heat index or wind chill where the station records them, else the temperature.
-            const temp = WeatherUtils.columnsToPoints(history, 'out_temp', 'mean');
-            const heat = WeatherUtils.columnsToPoints(history, 'heat_index', 'mean');
-            const chill = WeatherUtils.columnsToPoints(history, 'wind_chill', 'mean');
-            const feelsLike = temp.map((p, i) => {
-                const h = heat[i] ? heat[i].y : null;
-                const c = chill[i] ? chill[i].y : null;
-                return [p.x.getTime(), h != null ? h : (c != null ? c : p.y)];
-            });
             return [{
                 name: "Feels Like",
-                data: feelsLike,
+                data: pairs(history, 'feels_like', 'mean'),
                 color: 'rgb(255, 127, 80)',  // Coral color
                 dashStyle: 'ShortDash'
+            }, {
+                name: "Dewpoint",
+                data: pairs(history, 'dew_point', 'mean'),
+                color: 'rgb(135, 206, 250)',  // Light sky blue
+                dashStyle: 'ShortDot'
+            }];
+        }
+
+        if (chartType === 'snowdepth' && history) {
+            const estimated = pairs(history, 'snow_depth_corrected', 'mean').filter(p => p[1] > 0);
+            if (!estimated.length) return [];
+            return [{
+                name: "Estimated Depth (Dips Removed)",
+                data: estimated,
+                color: 'rgb(255, 127, 80)',  // Coral/orange, to stand apart from the measured depth
+                dashStyle: 'Dot',
+                lineWidth: 2
             }];
         }
 

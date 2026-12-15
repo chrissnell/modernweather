@@ -37,15 +37,17 @@ test('US readings keep two decimals for rain and pressure', () => {
 test('sun times show in the station time zone and the moon as a percentage', () => {
   const sky = service.processSky({
     sun: { sunrise: '2026-12-15T14:21:00Z', sunset: '2026-12-15T23:33:00Z' },
-    moon: { phase: 'Waxing Crescent', illumination: 0.37, age_days: 6.1 },
+    moon: { phase: 'Waxing Crescent', illumination: 0.37, age_days: 6.1, crescent_angle: -121.5 },
   }, 'America/Denver');
   assert.deepStrictEqual(sky, {
     sunrise: '7:21 AM', sunset: '4:33 PM', moonPhaseName: 'Waxing Crescent',
-    moonIllumination: 37, moonAge: 6.1,
+    moonIllumination: 37, moonAge: 6.1, moonCrescentAngle: -121.5,
   });
   const shown = service.processLiveWeatherData(reading({}, {}), sky);
   assert.strictEqual(shown.sunrise, '7:21 AM');
   assert.strictEqual(shown.moonIllumination, 37);
+  assert.strictEqual(shown.moonCrescentAngle, -121.5);
+  assert.strictEqual(service.processLiveWeatherData(reading({}, {}), {}).moonCrescentAngle, 0);
 });
 
 test('snow values come from the snow station, with no value as null', () => {
@@ -55,6 +57,15 @@ test('snow values come from the snow station, with no value as null', () => {
   assert.strictEqual(snow.last72, null);
   assert.ok(Math.abs(snow.accumulationRate - 0.2) < 1e-9);
   assert.strictEqual(service.processSnowData(null).depth, null);
+});
+
+test('snow depth and rate are the ones the gauge reports, as /snow served them', () => {
+  const snow = service.processSnowData(reading({},
+    { snow_depth: 120, snow_depth_corrected: 4.7, snow_24h: 4.8, snowfall_rate: 0.3 }));
+  assert.strictEqual(snow.depth, 4.7);
+  assert.strictEqual(snow.accumulationRate, 0.3);
+  const calm = service.processSnowData(reading({}, { snow_24h: 4.8, snowfall_rate: 0 }));
+  assert.ok(Math.abs(calm.accumulationRate - 0.2) < 1e-9, 'no current rate falls back to the day');
 });
 
 test('air quality reads the extra values PM1, PM10, TVOC and NOx are kept in', () => {

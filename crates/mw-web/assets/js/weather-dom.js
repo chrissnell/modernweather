@@ -183,12 +183,19 @@ const WeatherDOM = (function() {
     };
 
     const updateSnowUnits = (units, catalogue) => {
-        setUnitLabels(SNOW_UNITS, units, catalogue);
-        const code = units && (units.snow_24h || units.snow_depth);
+        if (!units) return;
+        // The depth shown is the gauge's reported one when there is one.
+        const depth = units.snow_depth_corrected || units.snow_depth;
+        setUnitLabels(SNOW_UNITS, { ...units, snow_depth: depth }, catalogue);
+        const code = units.snow_24h || depth;
         const rate = getCachedElement('snow-accumulation-rate');
         const rateUnit = rate && rate.nextElementSibling;
-        if (code && rateUnit && rateUnit.classList.contains('metric-unit')) {
-            rateUnit.textContent = WeatherUtils.labelFor(catalogue, code) + '/h';
+        if (rateUnit && rateUnit.classList.contains('metric-unit')) {
+            if (units.snowfall_rate) {
+                rateUnit.textContent = WeatherUtils.labelFor(catalogue, units.snowfall_rate);
+            } else if (code) {
+                rateUnit.textContent = WeatherUtils.labelFor(catalogue, code) + '/h';
+            }
         }
     };
 

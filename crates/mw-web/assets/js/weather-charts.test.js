@@ -9,11 +9,15 @@ const T0 = Date.parse('2026-12-14T00:00:00Z');
 const HOUR = 3600 * 1000;
 const HISTORY = {
   step: '1h',
-  units: { out_temp: 'degC', wind_speed: 'km/h', wind_dir: 'deg', rain_incremental: 'mm', wind_chill: 'degC' },
+  units: { out_temp: 'degC', wind_speed: 'km/h', wind_dir: 'deg', rain_incremental: 'mm',
+    feels_like: 'degC', dew_point: 'degC', snow_depth: 'cm', snow_depth_corrected: 'cm' },
   time: ['2026-12-14T00:00:00Z', '2026-12-14T01:00:00Z', '2026-12-14T02:00:00Z'],
   series: {
     out_temp: { mean: [1.5, null, -2] },
-    wind_chill: { mean: [null, null, -6] },
+    feels_like: { mean: [1.5, null, -6] },
+    dew_point: { mean: [-3.1, null, -8] },
+    snow_depth: { mean: [30, 12, 31] },
+    snow_depth_corrected: { mean: [30.5, 30.5, null] },
     wind_speed: { mean: [10, 12, 14] },
     wind_dir: { circular_mean: [90, null, 270] },
     rain_incremental: { total: [0, 0.2, null] },
@@ -35,10 +39,19 @@ test('wind vectors pair the mean speed with the circular mean direction', () => 
     [[T0, 0, 10, 90], [T0 + 2 * HOUR, 0, 14, 270]]);
 });
 
-test('feels like is the wind chill where there is one, else the temperature', () => {
-  const [feels] = charts.getAdditionalSeriesData(HISTORY, 'temperature');
+test('the temperature chart adds feels-like and dew point from the history', () => {
+  const [feels, dew] = charts.getAdditionalSeriesData(HISTORY, 'temperature');
   assert.strictEqual(feels.name, 'Feels Like');
   assert.deepStrictEqual(feels.data, [[T0, 1.5], [T0 + HOUR, null], [T0 + 2 * HOUR, -6]]);
+  assert.strictEqual(dew.name, 'Dewpoint');
+  assert.deepStrictEqual(dew.data, [[T0, -3.1], [T0 + HOUR, null], [T0 + 2 * HOUR, -8]]);
+});
+
+test('the snow chart adds the depth with the dips removed where there is one', () => {
+  const [estimated] = charts.getAdditionalSeriesData(HISTORY, 'snowdepth');
+  assert.strictEqual(estimated.name, 'Estimated Depth (Dips Removed)');
+  assert.deepStrictEqual(estimated.data, [[T0, 30.5], [T0 + HOUR, 30.5]]);
+  assert.deepStrictEqual(charts.getAdditionalSeriesData({ ...HISTORY, series: {} }, 'snowdepth'), []);
 });
 
 test('axis and tooltip units follow the history', () => {
