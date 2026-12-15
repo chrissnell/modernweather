@@ -20,6 +20,13 @@ pub struct Registry {
     /// The closed vocabulary a metric's `unit` must name (N-7).
     #[serde(default, rename = "unit")]
     pub units: Vec<Unit>,
+    /// What a client can choose a unit for, and the codes it may choose.
+    #[serde(default, rename = "quantity")]
+    pub quantities: Vec<Quantity>,
+    /// `[[metric]]` entries with `derived = true`: computed at read time, never stored.
+    /// `metrics` holds the stored ones only, so no SQL or reading type sees these.
+    #[serde(skip)]
+    pub derived: Vec<DerivedMetric>,
 }
 
 /// One declared unit of measure.
@@ -41,6 +48,53 @@ pub struct Unit {
     /// Why this unit's values are not range-checked. Exactly one of this and `range`.
     #[serde(default)]
     pub range_exempt: Option<String>,
+    /// The request code that selects this unit for its quantity (`mm_per_hour` is `mm`).
+    #[serde(default)]
+    pub choice: Option<String>,
+    /// The stored unit this one is converted from: `value * scale + offset`.
+    #[serde(default)]
+    pub converts_from: Option<String>,
+    #[serde(default)]
+    pub scale: Option<f64>,
+    #[serde(default)]
+    pub offset: Option<f64>,
+    /// The v2 protobuf `Unit` enum number. Allocated once, never reused.
+    #[serde(default)]
+    pub number: Option<u32>,
+    /// Decimal places a value in this unit is rounded to, unless its metric says otherwise.
+    #[serde(default)]
+    pub decimals: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quantity {
+    pub name: String,
+    pub label: String,
+    pub choices: Vec<String>,
+}
+
+/// A metric the server computes from stored ones. It allocates a key and a protobuf
+/// field number from the same namespace as a stored metric, and no column.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DerivedMetric {
+    pub key: String,
+    pub derived: bool,
+    pub field_number: u32,
+    pub label: String,
+    pub unit: String,
+    #[serde(default)]
+    pub quantity: Option<String>,
+    #[serde(default)]
+    pub decimals: Option<u8>,
+    pub introduced_in: String,
+    #[serde(default)]
+    pub deprecated: bool,
+    #[serde(default)]
+    pub deprecated_in: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +186,12 @@ pub struct Metric {
     /// Overrides the unit's `range` for this metric alone.
     #[serde(default)]
     pub range: Option<[f64; 2]>,
+    /// Which unit choice applies to this metric. None: it is served in its stored unit.
+    #[serde(default)]
+    pub quantity: Option<String>,
+    /// Overrides the unit's `decimals` for this metric alone.
+    #[serde(default)]
+    pub decimals: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -502,7 +562,58 @@ impl Registry {
 
     pub fn load(path: &Path) -> Result<Registry, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        Registry::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The registry with its `derived = true` metrics split out of `metrics`.
+    ///
+    /// Each `[[metric]]` is deserialised on its own so that an error names the metric:
+    /// splitting the array costs the line numbers `toml::from_str` would have given.
+    pub fn parse(text: &str) -> Result<Registry, String> {
+        let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        let entries = match table.remove("metric") {
+            None => Vec::new(),
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => return Err("`metric` must be an array of tables ([[metric]])".into()),
+        };
+        let mut reg: Registry = toml::Value::Table(table)
+            .try_into()
+            .map_err(|e: toml::de::Error| e.to_string())?;
+        for entry in entries {
+            let key = entry
+                .get("key")
+                .and_then(toml::Value::as_str)
+                .unwrap_or("?")
+                .to_string();
+            let derived = entry.get("derived").and_then(toml::Value::as_bool) == Some(true);
+            let err = |e: toml::de::Error| format!("metric '{key}': {}", e.to_string().trim());
+            if derived {
+                reg.derived.push(entry.try_into().map_err(err)?);
+            } else {
+                reg.metrics.push(entry.try_into().map_err(err)?);
+            }
+        }
+        Ok(reg)
+    }
+
+    pub fn unit(&self, name: &str) -> Option<&Unit> {
+        self.units.iter().find(|u| u.name == name)
+    }
+
+    pub fn quantity(&self, name: &str) -> Option<&Quantity> {
+        self.quantities.iter().find(|q| q.name == name)
+    }
+
+    /// Derived metrics the generated types carry, in protobuf field-number order.
+    pub fn live_derived(&self) -> Vec<&DerivedMetric> {
+        let mut v: Vec<&DerivedMetric> = self.derived.iter().filter(|d| !d.deprecated).collect();
+        v.sort_by_key(|d| d.field_number);
+        v
+    }
+
+    /// A metric's decimal places: its own, else its unit's.
+    pub fn decimals_of(&self, unit: &str, own: Option<u8>) -> Option<u8> {
+        own.or_else(|| self.unit(unit).and_then(|u| u.decimals))
     }
 
     /// Metrics in protobuf field-number order — the canonical emission order, so that
@@ -569,5 +680,81 @@ impl Registry {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRELUDE: &str = r#"
+schema_version = 1
+[defaults]
+mean_representation = "sum_count"
+levels = ["1m"]
+[[level]]
+name = "1m"
+bucket = "1 minute"
+source = "raw"
+[[dimension]]
+key = "time"
+column = "time"
+sql_type = "timestamptz"
+role = "time"
+field_number = 1
+proto_name = "readingTimestamp"
+proto_type = "google.protobuf.Timestamp"
+label = "Time"
+introduced_in = "0.1.0"
+[[dimension]]
+key = "station_id"
+column = "station_id"
+sql_type = "text"
+role = "partition"
+field_number = 221
+proto_name = "station_id"
+proto_type = "string"
+label = "Station"
+introduced_in = "0.1.0"
+[[unit]]
+name = "degF"
+label = "°F"
+range = [-100.0, 160.0]
+"#;
+
+    #[test]
+    fn a_derived_metric_is_split_from_the_stored_ones() {
+        let reg = Registry::parse(&format!(
+            "{PRELUDE}\n[[metric]]\nkey = \"dew_point\"\nderived = true\nfield_number = 232\n\
+             label = \"Dew point\"\nunit = \"degF\"\nquantity = \"temperature\"\n\
+             decimals = 1\nintroduced_in = \"0.2.0\"\n"
+        ))
+        .expect("parses");
+        assert!(reg.metrics.iter().all(|m| m.key != "dew_point"));
+        assert_eq!(reg.derived.len(), 1);
+        assert_eq!(reg.derived[0].field_number, 232);
+    }
+
+    #[test]
+    fn a_derived_metric_may_not_carry_a_column() {
+        let err = Registry::parse(&format!(
+            "{PRELUDE}\n[[metric]]\nkey = \"x\"\nderived = true\ncolumn = \"x\"\nfield_number = 300\n\
+             label = \"X\"\nunit = \"degF\"\nintroduced_in = \"0.2.0\"\n"
+        ))
+        .expect_err("a derived metric has no column");
+        assert!(err.contains("unknown field `column`"), "{err}");
+        assert!(err.contains("metric 'x'"), "{err}");
+    }
+
+    #[test]
+    fn the_shipped_registry_parses_and_keeps_its_stored_metrics() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let text = std::fs::read_to_string(root.join("metrics/registry.toml")).expect("reads");
+        let reg = Registry::parse(&text).expect("parses");
+        assert!(reg.metrics.iter().any(|m| m.key == "out_temp"));
+        assert!(reg.metrics.iter().all(|m| m.column != ""));
     }
 }
