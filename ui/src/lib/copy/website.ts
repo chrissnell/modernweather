@@ -1,5 +1,21 @@
 import { field, type FieldCopy } from './types';
 
+/** The unit presets, in the order the picker lists them. Same codes as the server's. */
+export const UNIT_PRESETS = ['us', 'metric', 'uk', 'canada', 'metric_ms'] as const;
+
+/** The units each reading can be shown in, in picker order. Same codes as the server's. */
+export const UNIT_CHOICES = {
+  temperature: ['degF', 'degC'],
+  speed: ['mph', 'km/h', 'm/s', 'kn'],
+  pressure: ['inHg', 'hPa', 'kPa', 'mmHg'],
+  rain: ['in', 'mm'],
+  snow: ['in', 'cm', 'mm'],
+  distance: ['mi', 'km']
+} as const;
+
+export type UnitQuantity = keyof typeof UNIT_CHOICES;
+export type UnitPreset = (typeof UNIT_PRESETS)[number];
+
 export const website = {
   index: {
     title: 'Website',
@@ -26,6 +42,7 @@ export const website = {
       content: 'Content',
       features: 'Panels',
       app: 'Phone app',
+      units: 'Units',
       danger: 'Remove'
     },
     deleteTitle: 'Remove this website?',
@@ -33,6 +50,66 @@ export const website = {
     deleteConfirm: 'Remove the website',
     deleteButton: 'Remove this website',
     notFound: 'There is no website with that number.'
+  },
+  units: {
+    blurb: 'How your public site shows readings. Your stored readings do not change.',
+    preset: field({
+      label: 'Units',
+      hint: 'Pick the units your visitors know.'
+    }),
+    presets: {
+      us: 'US (°F, mph, inches)',
+      metric: 'Metric (°C, km/h, mm)',
+      uk: 'UK (°C, mph, mm)',
+      canada: 'Canada (°C, km/h, kPa)',
+      metric_ms: 'Metric with wind in m/s'
+    } satisfies Record<UnitPreset, string>,
+    changeOne: 'Change one',
+    changeOneHint: 'Show one kind of reading in a different unit from the rest.',
+    samePreset: 'Same as the units above',
+    quantities: {
+      temperature: field({
+        label: 'Temperature',
+        hint: 'Outdoor and indoor temperature, dew point and feels-like.'
+      }),
+      speed: field({
+        label: 'Wind',
+        hint: 'Wind speed and gusts.'
+      }),
+      pressure: field({
+        label: 'Pressure',
+        hint: 'The barometer reading.'
+      }),
+      rain: field({
+        label: 'Rain',
+        hint: 'Rain totals and how hard it is raining.'
+      }),
+      snow: field({
+        label: 'Snow',
+        hint: 'Snow depth and snowfall totals.'
+      }),
+      distance: field({
+        label: 'Lightning distance',
+        hint: 'How far away lightning struck.'
+      })
+    } satisfies Record<UnitQuantity, FieldCopy>,
+    unitNames: {
+      degF: '°F',
+      degC: '°C',
+      mph: 'mph',
+      'km/h': 'km/h',
+      'm/s': 'm/s',
+      kn: 'knots',
+      inHg: 'inHg',
+      hPa: 'hPa (millibars)',
+      kPa: 'kPa',
+      mmHg: 'mmHg',
+      in: 'inches',
+      mm: 'millimetres',
+      cm: 'centimetres',
+      mi: 'miles',
+      km: 'kilometres'
+    } satisfies Record<(typeof UNIT_CHOICES)[UnitQuantity][number], string>
   },
   extras: {
     title: 'Extras',
