@@ -72,6 +72,7 @@
 pub mod alerts;
 pub mod almanac;
 pub mod clock;
+pub mod derived;
 pub mod enrich;
 pub mod metrics;
 pub mod rollup;
