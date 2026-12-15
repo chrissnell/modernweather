@@ -358,6 +358,7 @@ pub async fn into_store_change(
                 tls_cert_path: blank_to_none(&website.tls_cert_path),
                 tls_key_path: blank_to_none(&website.tls_key_path),
                 is_default_tls: website.is_default_tls,
+                units: mw_store::WebsiteUnits::default(),
             })
         }
         ApiChange::DeleteWebsite { id } => mw_store::Change::DeleteWebsite(*id),

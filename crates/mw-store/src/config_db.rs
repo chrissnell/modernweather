@@ -815,6 +815,7 @@ mod tests {
                 tls_cert_path: None,
                 tls_key_path: None,
                 is_default_tls: false,
+                units: WebsiteUnits::default(),
             }
         );
         assert_eq!(
@@ -837,6 +838,7 @@ mod tests {
                 tls_cert_path: None,
                 tls_key_path: None,
                 is_default_tls: false,
+                units: WebsiteUnits::default(),
             }
         );
 
@@ -1956,6 +1958,59 @@ pub struct WebsiteRow {
     /// `is_default_tls` -- W3 §6.4's SNI fallback, tried before the default website's own
     /// certificate. At most one row may set it, and only a row with a certificate may.
     pub is_default_tls: bool,
+    /// The `unit_*` columns.
+    pub units: WebsiteUnits,
+}
+
+/// The units a website's public pages show: `unit_preset` and its six overrides.
+///
+/// Strings, not `mw_types::units` types: the store holds what the schema holds, and the
+/// management API is what validates. An override of `None` follows the preset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebsiteUnits {
+    /// `unit_preset`.
+    pub preset: String,
+    /// `unit_temperature`.
+    pub temperature: Option<String>,
+    /// `unit_speed`.
+    pub speed: Option<String>,
+    /// `unit_pressure`.
+    pub pressure: Option<String>,
+    /// `unit_rain`.
+    pub rain: Option<String>,
+    /// `unit_snow`.
+    pub snow: Option<String>,
+    /// `unit_distance`.
+    pub distance: Option<String>,
+}
+
+impl Default for WebsiteUnits {
+    /// The column default: `us`, nothing overridden.
+    fn default() -> Self {
+        Self {
+            preset: "us".into(),
+            temperature: None,
+            speed: None,
+            pressure: None,
+            rain: None,
+            snow: None,
+            distance: None,
+        }
+    }
+}
+
+impl WebsiteUnits {
+    pub(crate) fn from_row(r: &sqlx::sqlite::SqliteRow) -> Self {
+        Self {
+            preset: r.get("unit_preset"),
+            temperature: r.get("unit_temperature"),
+            speed: r.get("unit_speed"),
+            pressure: r.get("unit_pressure"),
+            rain: r.get("unit_rain"),
+            snow: r.get("unit_snow"),
+            distance: r.get("unit_distance"),
+        }
+    }
 }
 
 /// Read every `config.website` row, ordered by id.
@@ -1974,7 +2029,9 @@ where
         "SELECT id, name, primary_station_key, snow_enabled, snow_station_key, hostname, \
                 page_title, about_station_html, air_quality_enabled, \
                 air_quality_station_key, is_portal, radar_enabled, radar_token, \
-                apple_app_id, tls_cert_path, tls_key_path, is_default_tls \
+                apple_app_id, tls_cert_path, tls_key_path, is_default_tls, \
+                unit_preset, unit_temperature, unit_speed, unit_pressure, unit_rain, \
+                unit_snow, unit_distance \
          FROM website ORDER BY id",
     )
     .fetch_all(pool)
@@ -2003,6 +2060,7 @@ where
                 tls_cert_path: r.get("tls_cert_path"),
                 tls_key_path: r.get("tls_key_path"),
                 is_default_tls: flag(&r, "is_default_tls")?,
+                units: WebsiteUnits::from_row(&r),
             })
         })
         .collect()

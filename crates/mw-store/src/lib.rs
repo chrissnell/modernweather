@@ -58,6 +58,7 @@ pub use crate::config_admin::{
     restore, snapshot, AerisWrite, Change, ConfigAdminError, ListenerWrite, MqttWrite, Pairing,
     ReferenceTempWrite, SeasonAdjustmentWrite, ServiceWrite, StationWrite, WebsiteWrite,
 };
+pub use crate::config_db::WebsiteUnits;
 pub use crate::coverage::{Configured, CoverageProblem, Recorded};
 pub use crate::frozen::FrozenReads;
 pub use crate::peers::{EnrolmentTokenRow, FleetPeer, PeerSnapshot, PeerStore};
