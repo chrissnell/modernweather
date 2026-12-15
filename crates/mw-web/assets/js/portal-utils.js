@@ -75,8 +75,8 @@ const PortalUtils = {
         if (dataType === 'airquality') {
             if (!this.isAirQualityStation(station)) return null;
             // The higher of the PM2.5 and PM10 AQI
-            const pm25 = weather.aqi_pm25_aqin != null ? parseFloat(weather.aqi_pm25_aqin) : null;
-            const pm10 = weather.aqi_pm10_aqin != null ? parseFloat(weather.aqi_pm10_aqin) : null;
+            const pm25 = weather.aqi_pm25 != null ? parseFloat(weather.aqi_pm25) : null;
+            const pm10 = weather.aqi_pm10 != null ? parseFloat(weather.aqi_pm10) : null;
             if (pm25 === null && pm10 === null) return null;
             if (pm25 !== null && pm10 !== null) return Math.max(pm25, pm10);
             return pm25 !== null ? pm25 : pm10;

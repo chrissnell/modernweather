@@ -97,3 +97,10 @@ test('the wind arrow colour reads the speed in mph', () => {
   assert.ok(Math.abs(utils.toUsSpeed(s) - 40.017) < 0.01);
   assert.strictEqual(utils.toUsSpeed(station([], { weather: {} })), 0);
 });
+
+test('the Air Quality tab shows the higher of the computed PM2.5 and PM10 indexes', () => {
+  const reading = (weather) => station(['pm25', 'co2'], { weather });
+  assert.strictEqual(utils.getDataValue(reading({ aqi_pm25: 42, aqi_pm10: 57 }), 'airquality'), 57);
+  assert.strictEqual(utils.getDataValue(reading({ aqi_pm25: 42 }), 'airquality'), 42);
+  assert.strictEqual(utils.getDataValue(reading({ pm25: 10, aqi_pm25_aqin: 7 }), 'airquality'), null);
+});

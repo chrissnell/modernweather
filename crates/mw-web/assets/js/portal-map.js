@@ -223,8 +223,8 @@ const PortalMap = {
                 const aqiItems = [];
                 
                 // Add AQI PM2.5 if available
-                if (station.weather.aqi_pm25_aqin !== undefined && station.weather.aqi_pm25_aqin !== null) {
-                    const aqiValue = parseInt(station.weather.aqi_pm25_aqin);
+                if (station.weather.aqi_pm25 !== undefined && station.weather.aqi_pm25 !== null) {
+                    const aqiValue = parseInt(station.weather.aqi_pm25);
                     aqiItems.push({
                         label: 'AQI PM2.5',
                         value: aqiValue,
@@ -234,8 +234,8 @@ const PortalMap = {
                 }
                 
                 // Add AQI PM10 if available
-                if (station.weather.aqi_pm10_aqin !== undefined && station.weather.aqi_pm10_aqin !== null) {
-                    const aqiValue = parseInt(station.weather.aqi_pm10_aqin);
+                if (station.weather.aqi_pm10 !== undefined && station.weather.aqi_pm10 !== null) {
+                    const aqiValue = parseInt(station.weather.aqi_pm10);
                     aqiItems.push({
                         label: 'AQI PM10',
                         value: aqiValue,
