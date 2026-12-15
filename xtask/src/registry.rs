@@ -408,7 +408,16 @@ pub struct AggColumn {
     pub strategy: Strategy,
 }
 
+/// The unit of a value that is a clock reading in epoch milliseconds. v2 serves it as a
+/// timestamp, so it is neither converted nor rounded.
+pub const EPOCH_UNIT: &str = "ms_epoch";
+
 impl Metric {
+    /// Whether v2 serves this metric as a number, which is what `decimals` applies to.
+    pub fn served_as_number(&self) -> bool {
+        self.sql_type.numeric() && self.unit != EPOCH_UNIT
+    }
+
     pub fn mean_repr(&self, defaults: &Defaults) -> MeanRepr {
         self.mean_representation
             .unwrap_or(defaults.mean_representation)

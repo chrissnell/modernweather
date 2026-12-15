@@ -142,64 +142,75 @@ legacy_rest_keys = ["stationtype"]
 name = "aqi"
 label = "AQI"
 range = [0.0, 1000.0]
+decimals = 0
 
 # Soil-moisture tension, as the sensors report it.
 [[unit]]
 name = "cbar"
 label = "cbar"
 range = [0.0, 255.0]
+decimals = 0
 
 # A small integer enumeration the station reports. Rendered by name, not as a number.
 [[unit]]
 name = "code"
 label = ""
 range_exempt = "an enumeration the station defines, not a measurement"
+decimals = 0
 
 [[unit]]
 name = "count"
 label = ""
 range = [0.0, 1000000.0]
+decimals = 0
 
 # A compass bearing. Aggregated as a vector mean, never arithmetically (D-13).
 [[unit]]
 name = "deg"
 label = "°"
 range = [0.0, 360.0]
+decimals = 0
 
 # Fahrenheit. The stations report it and the frozen surface serves it.
 [[unit]]
 name = "degF"
 label = "°F"
 range = [-100.0, 160.0]
+decimals = 1
 
 # Growing degree days.
 [[unit]]
 name = "degree_days"
 label = "°F·day"
 range = [0.0, 20000.0]
+decimals = 0
 
 # Inches, of rainfall or of snow depth.
 [[unit]]
 name = "in"
 label = "in"
 range = [0.0, 100.0]
+decimals = 2
 
 # Barometric pressure.
 [[unit]]
 name = "inHg"
 label = "inHg"
 range = [25.0, 32.5]
+decimals = 2
 
 [[unit]]
 name = "in_per_hour"
 label = "in/h"
 range = [0.0, 100.0]
+decimals = 2
 
 # A bare index with no dimension, e.g. UV.
 [[unit]]
 name = "index"
 label = ""
 range = [0.0, 15.0]
+decimals = 1
 
 # Solar energy per unit area.
 [[unit]]
@@ -207,22 +218,26 @@ name = "J_per_m2"
 label = "J/m²"
 # Wide enough for J and for the Campbell's MJ (N-23).
 range = [0.0, 50000000.0]
+decimals = 0
 
 [[unit]]
 name = "mi"
 label = "mi"
 range = [0.0, 100.0]
+decimals = 1
 
 # Millimetres, for the sensors that report metric depth directly.
 [[unit]]
 name = "mm"
 label = "mm"
 range = [0.0, 10000.0]
+decimals = 1
 
 [[unit]]
 name = "mph"
 label = "mph"
 range = [0.0, 250.0]
+decimals = 1
 
 # Milliseconds since the Unix epoch, as an integer column.
 [[unit]]
@@ -234,11 +249,13 @@ range_exempt = "a clock value; the admission skew window checks time"
 name = "percent"
 label = "%"
 range = [0.0, 100.0]
+decimals = 0
 
 [[unit]]
 name = "ppm"
 label = "ppm"
 range = [250.0, 40000.0]
+decimals = 0
 
 # A named state the station reports: a battery flag, a forecast word, a
 # leaf-wetness state. Rendered by name.
@@ -246,6 +263,7 @@ range = [250.0, 40000.0]
 name = "state"
 label = ""
 range_exempt = "an on/off or status code"
+decimals = 0
 
 # A free-text column.
 [[unit]]
@@ -264,24 +282,28 @@ range_exempt = "not a number"
 name = "ug_per_m3"
 label = "µg/m³"
 range = [0.0, 5000.0]
+decimals = 1
 
 # A dimensionless ratio. The generator omits `x-unit` for this one.
 [[unit]]
 name = "unitless"
 label = ""
 range_exempt = "the extra_float slots hold whatever the owner wires to them"
+decimals = 2
 
 # Battery and supply voltages.
 [[unit]]
 name = "V"
 label = "V"
 range = [0.0, 30.0]
+decimals = 2
 
 # Irradiance.
 [[unit]]
 name = "W_per_m2"
 label = "W/m²"
 range = [0.0, 2000.0]
+decimals = 0
 
 # ---------------------------------------------------------------------------
 # Metrics, in protobuf field-number order.
