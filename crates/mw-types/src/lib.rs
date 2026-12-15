@@ -28,6 +28,7 @@ mod ext;
 mod generated;
 mod id;
 mod partial;
+pub mod units;
 mod window;
 
 // Every public item of the four generated modules, re-exported and nothing added. The
