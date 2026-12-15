@@ -57,7 +57,7 @@ class WeatherPortalApp {
             
             // Update UI components
             if (window.PortalMap) {
-                window.PortalMap.updateMapMarkers(this.stations, this.currentDisplayType);
+                window.PortalMap.updateMapMarkers(PortalUtils.stationsForTab(this.stations, this.currentDisplayType), this.currentDisplayType);
             }
             PortalDOM.updateStationList(this.stations, (station) => this.focusOnStation(station));
             
@@ -288,7 +288,7 @@ class WeatherPortalApp {
             this.currentDisplayType = dataType;
             // Update all markers with new display type
             if (window.PortalMap) {
-                window.PortalMap.updateMapMarkers(this.stations, this.currentDisplayType);
+                window.PortalMap.updateMapMarkers(PortalUtils.stationsForTab(this.stations, this.currentDisplayType), this.currentDisplayType);
             }
             
             // If air quality is selected, prompt user to click on a station

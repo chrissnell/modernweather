@@ -2,85 +2,95 @@
 // Pure utility functions for formatting, calculations, and data processing
 
 const PortalUtils = {
-    // Temperature formatting and color functions
-    formatTemperature(temp) {
-        return temp ? `${Math.round(parseFloat(temp))}°F` : '--';
+    // Popup values, labelled with the catalogue label for the unit served.
+    formatTemperature(temp, label) {
+        return temp != null ? `${Math.round(parseFloat(temp))}${label || ''}` : '--';
     },
 
     formatHumidity(humidity) {
-        return humidity ? `${Math.round(parseFloat(humidity))}%` : '--';
+        return humidity != null ? `${Math.round(parseFloat(humidity))}%` : '--';
     },
 
-    formatPressure(pressure) {
-        return pressure ? `${parseFloat(pressure).toFixed(2)} inHg` : '--';
+    formatPressure(pressure, label, unitCode) {
+        if (pressure == null) return '--';
+        return `${parseFloat(pressure).toFixed(WeatherUtils.places(unitCode, 2))} ${label || ''}`.trim();
     },
 
-    formatWindSpeed(speed) {
-        return speed ? `${Math.round(parseFloat(speed))} mph` : '--';
+    formatWindSpeed(speed, label) {
+        return speed != null ? `${Math.round(parseFloat(speed))} ${label || ''}`.trim() : '--';
     },
 
     // Wind direction calculations
     getWindDirection(weatherData) {
-        if (weatherData.windd) {
-            return parseFloat(weatherData.windd);
+        if (weatherData && weatherData.wind_dir != null) {
+            return parseFloat(weatherData.wind_dir);
         }
         return null;
     },
 
     getWindDirectionText(weatherData) {
         const dir = this.getWindDirection(weatherData);
-        if (dir === null) return '--';
-        
-        const directions = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 
-                          'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
-        const index = Math.round(dir / 22.5) % 16;
-        return directions[index];
+        return dir === null ? '--' : WeatherUtils.cardinal(dir);
+    },
+
+    // Which stations each tab shows, from what each station reports.
+    isSnowGauge(station) {
+        return Array.isArray(station.metrics) && station.metrics.includes('snow_depth');
+    },
+
+    isWeatherStation(station) {
+        return Array.isArray(station.metrics) && station.metrics.includes('out_temp');
+    },
+
+    isAirQualityStation(station) {
+        return !!station && Array.isArray(station.metrics) && station.metrics.includes('pm25');
+    },
+
+    stationsForTab(stations, tab) {
+        if (tab === 'snow') return stations.filter(s => this.isSnowGauge(s));
+        if (tab === 'airquality') return stations.filter(s => this.isAirQualityStation(s));
+        return stations.filter(s => this.isWeatherStation(s));
+    },
+
+    // The metric each tab shows.
+    TAB_METRICS: {
+        temperature: 'out_temp',
+        humidity: 'out_humidity',
+        rainfall: 'rain_today',
+        snow: 'snow_depth',
+        barometer: 'barometer',
+        wind: 'wind_speed'
+    },
+
+    unitCodeFor(station, dataType) {
+        const key = this.TAB_METRICS[dataType];
+        return (key && station.units && station.units[key]) || null;
     },
 
     // Data value extraction
     getDataValue(station, dataType) {
-        if (!station.weather) return null;
-        
-        switch (dataType) {
-            case 'temperature':
-                return station.weather.otemp ? parseFloat(station.weather.otemp) : null;
-            case 'humidity':
-                return station.weather.ohum ? parseFloat(station.weather.ohum) : null;
-            case 'rainfall':
-                return station.weather.dayrain ? parseFloat(station.weather.dayrain) : null;
-            case 'snow':
-                return station.weather.snowdepth ? parseFloat(station.weather.snowdepth) : null;
-            case 'barometer':
-                return station.weather.bar ? parseFloat(station.weather.bar) : null;
-            case 'wind':
-                return station.weather.winds ? parseFloat(station.weather.winds) : null;
-            case 'airquality':
-                // Only show AQI data for air quality stations
-                if (!this.isAirQualityStation(station)) {
-                    return null;
-                }
-                
-                // Return the higher of PM2.5 or PM10 AQI values
-                const pm25 = (station.weather.aqi_pm25_aqin !== undefined && station.weather.aqi_pm25_aqin !== null) 
-                    ? parseFloat(station.weather.aqi_pm25_aqin) : null;
-                const pm10 = (station.weather.aqi_pm10_aqin !== undefined && station.weather.aqi_pm10_aqin !== null) 
-                    ? parseFloat(station.weather.aqi_pm10_aqin) : null;
-                
-                // If both are null, return null
-                if (pm25 === null && pm10 === null) return null;
-                
-                // If both are valid (including 0), return the max
-                if (pm25 !== null && pm10 !== null) return Math.max(pm25, pm10);
-                
-                // Return whichever is not null
-                return pm25 !== null ? pm25 : pm10;
-            default:
-                return null;
+        const weather = station.weather;
+        if (!weather) return null;
+
+        if (dataType === 'airquality') {
+            if (!this.isAirQualityStation(station)) return null;
+            // The higher of the PM2.5 and PM10 AQI
+            const pm25 = weather.aqi_pm25_aqin != null ? parseFloat(weather.aqi_pm25_aqin) : null;
+            const pm10 = weather.aqi_pm10_aqin != null ? parseFloat(weather.aqi_pm10_aqin) : null;
+            if (pm25 === null && pm10 === null) return null;
+            if (pm25 !== null && pm10 !== null) return Math.max(pm25, pm10);
+            return pm25 !== null ? pm25 : pm10;
         }
+
+        const key = this.TAB_METRICS[dataType];
+        return key && weather[key] != null ? parseFloat(weather[key]) : null;
     },
 
-    formatDataValue(value, dataType) {
+    // The marker's text. Inches keep their inch mark; other lengths carry their unit.
+    formatDataValue(value, dataType, unitCode) {
         if (value === null || value === undefined) return '--';
+        const length = (decimals) => (unitCode === 'in' || !unitCode
+            ? `${value.toFixed(decimals)}"` : `${value.toFixed(decimals)}${unitCode}`);
         
         switch (dataType) {
             case 'temperature':
@@ -88,11 +98,11 @@ const PortalUtils = {
             case 'humidity':
                 return `${Math.round(value)}%`;
             case 'rainfall':
-                return `${value.toFixed(1)}"`;
+                return length(1);
             case 'snow':
-                return `${value.toFixed(1)}"`;
+                return unitCode === 'cm' || unitCode === 'mm' ? length(0) : length(1);
             case 'barometer':
-                return `${value.toFixed(1)}`;
+                return value.toFixed(unitCode === 'inHg' || !unitCode ? 1 : (unitCode === 'kPa' ? 1 : 0));
             case 'wind':
                 return `${Math.round(value)}`;
             case 'airquality':
@@ -103,8 +113,10 @@ const PortalUtils = {
     },
 
     // Color calculation functions
-    getDataColor(value, dataType) {
+    // Colour scales are in US units; a value in any other unit converts in first.
+    getDataColor(value, dataType, unitCode) {
         if (value === null || value === undefined) return '#7f8c8d'; // Gray for no data
+        value = WeatherUtils.toUs(value, unitCode);
         
         switch (dataType) {
             case 'temperature':
@@ -186,6 +198,12 @@ const PortalUtils = {
         return '#1f4e79'; // Dark blue (calm)
     },
 
+    // A station's wind speed in mph, for the colour scales.
+    toUsSpeed(station) {
+        const speed = station.weather && station.weather.wind_speed;
+        return speed != null ? WeatherUtils.toUs(parseFloat(speed), station.units && station.units.wind_speed) : 0;
+    },
+
     getWindTriangleColor(windSpeed) {
         // Return contrasting triangle color based on wind speed circle color
         if (windSpeed >= 40) return '#00ff7f'; // Bright green (contrasts with dark red)
@@ -207,68 +225,31 @@ const PortalUtils = {
         return '#6c71c4'; // Solarized violet - Hazardous
     },
 
-    // Check if station is an air quality station based on device type
-    isAirQualityStation(station) {
-        if (!station) return false;
-        
-        // Check the station type - currently only 'airgradient' is an air quality station
-        return station.type === 'airgradient';
+    // Station status, as the server computes it: online, stale or offline.
+    statusClass(status) {
+        if (status === 'online') return 'online';
+        if (status === 'stale') return 'warning';
+        return 'error';
     },
 
-    // Station status functions
     getStatusText(station) {
-        if (station.status === 'offline') return 'Offline';
-        if (station.status === 'error') return 'Error';
-        
-        if (station.lastUpdate) {
-            const ageMinutes = (new Date() - station.lastUpdate) / (1000 * 60);
-            if (ageMinutes > 60) return 'Stale data';
-            return 'Online';
-        }
-        
-        return 'Unknown';
+        if (station.status === 'online') return 'Online';
+        if (station.status === 'stale') return 'Stale data';
+        return 'Offline';
     },
 
     getMarkerClass(station, currentDisplayType) {
-        if (station.status === 'offline') return 'offline';
-        if (station.status === 'error') return 'error';
-        
-        // Check if the specific data type is available
+        const status = this.statusClass(station.status);
+        if (status !== 'online') return status;
         const dataValue = this.getDataValue(station, currentDisplayType);
-        if (dataValue === null || dataValue === undefined) {
-            return 'no-data';
-        }
-        
-        // Check for data freshness (warning if older than 1 hour)
-        if (station.weather && station.lastUpdate) {
-            const ageMinutes = (new Date() - station.lastUpdate) / (1000 * 60);
-            if (ageMinutes > 60) return 'warning';
-        }
-        
-        return 'online';
-    },
-
-    // URL construction helper
-    constructStationUrl(website) {
-        if (!website || !website.hostname) return null;
-        
-        // Construct URL with proper protocol and port
-        let url = `${website.protocol}://${website.hostname}`;
-        
-        // Only include port if it's not the standard port for the protocol
-        const isStandardPort = (website.protocol === 'http' && website.port === 80) ||
-                               (website.protocol === 'https' && website.port === 443);
-        
-        if (!isStandardPort) {
-            url += `:${website.port}`;
-        }
-        
-        return url;
+        return dataValue === null || dataValue === undefined ? 'no-data' : status;
     }
 };
 
 // Make PortalUtils globally accessible
-window.PortalUtils = PortalUtils;
+if (typeof window !== 'undefined') {
+    window.PortalUtils = PortalUtils;
+}
 
 // Export for use in other modules (Node.js environments)
 if (typeof module !== 'undefined' && module.exports) {
