@@ -107,17 +107,27 @@ pub fn metric_key(name: &str) -> Result<&'static str, ApiError> {
 
 /// `metrics`, a comma list of registry keys.
 pub fn metrics(q: &Query) -> Result<Option<Vec<&'static str>>, ApiError> {
-    let Some(raw) = q.get("metrics") else {
-        return Ok(None);
-    };
+    q.get("metrics")
+        .map(|raw| metric_list(comma(raw)))
+        .transpose()
+}
+
+/// Registry keys, each checked, without repeats.
+pub fn metric_list<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<&'static str>, ApiError> {
     let mut out: Vec<&'static str> = Vec::new();
-    for name in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+    for name in names {
         let key = metric_key(name)?;
         if !out.contains(&key) {
             out.push(key);
         }
     }
-    Ok(Some(out))
+    Ok(out)
+}
+
+fn comma(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split(',').map(str::trim).filter(|s| !s.is_empty())
 }
 
 /// `stations`, a comma list of station ids.
@@ -126,7 +136,7 @@ pub fn stations(q: &Query) -> Result<Option<Vec<i64>>, ApiError> {
         return Ok(None);
     };
     let mut out = Vec::new();
-    for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+    for part in comma(raw) {
         let id = part.parse::<i64>().map_err(|_| {
             bad(format!(
                 "'{part}' is not a station id. Use numbers, such as stations=2,5."
@@ -214,11 +224,17 @@ pub fn aggregate_name(s: Strategy) -> &'static str {
 
 /// `aggregates`, a comma list drawn from [`AGGREGATES`].
 pub fn aggregates(q: &Query) -> Result<Option<Vec<Strategy>>, ApiError> {
-    let Some(raw) = q.get("aggregates") else {
-        return Ok(None);
-    };
+    q.get("aggregates")
+        .map(|raw| aggregate_list(comma(raw)))
+        .transpose()
+}
+
+/// Aggregate names, each checked, without repeats.
+pub fn aggregate_list<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<Strategy>, ApiError> {
     let mut out = Vec::new();
-    for name in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+    for name in names {
         let s = AGGREGATES
             .into_iter()
             .find(|s| aggregate_name(*s) == name)
@@ -233,7 +249,7 @@ pub fn aggregates(q: &Query) -> Result<Option<Vec<Strategy>>, ApiError> {
             out.push(s);
         }
     }
-    Ok(Some(out))
+    Ok(out)
 }
 
 fn bad(summary: String) -> ApiError {

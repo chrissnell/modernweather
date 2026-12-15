@@ -17,11 +17,20 @@ mw-component.workspace = true
 # Derived values, sun and moon, and alert parsing, shared with the legacy surface.
 mw-pipeline.workspace = true
 mw-http.workspace = true
+# The v2 schema's messages, for the `WeatherData` gRPC service.
+mw-proto.workspace = true
 
 axum.workspace = true
 arc-swap.workspace = true
-# `ApiError::to_status`, so the gRPC service reports the same errors.
+# The `WeatherData` service, written out over `tonic::server::Grpc` as mw-collector's is.
 tonic.workspace = true
+tonic-prost.workspace = true
+prost.workspace = true
+# `WatchReadings`: the stations' snapshot watches merged into one response stream, which
+# ends when the component's stop token is cancelled.
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
@@ -29,5 +38,4 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
 tower.workspace = true

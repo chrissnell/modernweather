@@ -17,6 +17,7 @@ use mw_component::{
 };
 use mw_types::units::{Preset, UnitChoice};
 use mw_types::{Envelope, Reading, StationKey, WebsiteId};
+use tokio::sync::watch;
 use tower::ServiceExt as _;
 
 use crate::component::{Handlers, RouteState, Source};
@@ -227,22 +228,68 @@ impl SnowCache for Db {
     }
 }
 
+/// Snapshots, and a watch for every configured key that [`Live::publish`] feeds.
 #[derive(Debug)]
-struct Snapshots(Arc<SnapshotTable>);
+struct Snapshots {
+    table: Arc<SnapshotTable>,
+    websites: Vec<WebsiteView>,
+    watches: HashMap<SnapshotKey, watch::Sender<Option<Arc<Snapshot>>>>,
+}
 
 impl LatestSnapshot for Snapshots {
     fn get(&self, key: &SnapshotKey) -> Option<Arc<Snapshot>> {
-        self.0.get(key).map(Arc::clone)
+        self.table.get(key).map(Arc::clone)
     }
-    fn subscribe(
-        &self,
-        _key: &SnapshotKey,
-    ) -> Option<tokio::sync::watch::Receiver<Option<Arc<Snapshot>>>> {
-        None
+    fn subscribe(&self, key: &SnapshotKey) -> Option<watch::Receiver<Option<Arc<Snapshot>>>> {
+        self.watches.get(key).map(watch::Sender::subscribe)
     }
     fn table(&self) -> Arc<SnapshotTable> {
-        Arc::clone(&self.0)
+        Arc::clone(&self.table)
     }
+}
+
+/// Publishes a new snapshot to the watchers of one key.
+#[derive(Debug, Clone)]
+pub struct Live(Arc<Snapshots>);
+
+impl Live {
+    pub fn publish(&self, website: WebsiteId, station: &str, reading: Reading) {
+        let w = self
+            .0
+            .websites
+            .iter()
+            .find(|w| w.id == website)
+            .expect("a configured website");
+        let key = SnapshotKey::new(website, StationKey::new(station));
+        self.0.watches[&key].send_replace(Some(render(w, &key.station, reading)));
+    }
+}
+
+fn render(w: &WebsiteView, station: &StationKey, reading: Reading) -> Arc<Snapshot> {
+    let source = SnapshotSource {
+        key: SnapshotKey::new(w.id, station.clone()),
+        website: mw_component::WebsiteView {
+            id: w.id,
+            name: w.name.clone(),
+            primary_station: w.primary_station.clone(),
+            snow_enabled: w.snow_station.is_some(),
+            snow_station: w.snow_station.clone(),
+        },
+        reading,
+        meta: StationMeta::default(),
+        display_name: None,
+        windows: Resolved::new(Utc::now(), []),
+    };
+    Arc::new(
+        Snapshot::render(
+            source,
+            Staleness::Fresh,
+            Utc::now(),
+            PayloadRev::of(1, Generation::ZERO),
+            Arc::new(NoRender),
+        )
+        .expect("renders"),
+    )
 }
 
 #[derive(Debug)]
@@ -277,36 +324,37 @@ pub struct World {
 
 impl World {
     pub fn handlers(self) -> Arc<Handlers> {
+        self.live().0
+    }
+
+    /// The handlers, and the means to publish new snapshots to live feeds.
+    pub fn live(self) -> (Arc<Handlers>, Live) {
         let mut table = SnapshotTable::new();
         for (station, reading) in &self.snapshots {
             for w in &self.websites {
-                let source = SnapshotSource {
-                    key: SnapshotKey::new(w.id, station.clone()),
-                    website: mw_component::WebsiteView {
-                        id: w.id,
-                        name: w.name.clone(),
-                        primary_station: w.primary_station.clone(),
-                        snow_enabled: w.snow_station.is_some(),
-                        snow_station: w.snow_station.clone(),
-                    },
-                    reading: reading.clone(),
-                    meta: StationMeta::default(),
-                    display_name: None,
-                    windows: Resolved::new(Utc::now(), []),
-                };
-                let snapshot = Snapshot::render(
-                    source,
-                    Staleness::Fresh,
-                    Utc::now(),
-                    PayloadRev::of(1, Generation::ZERO),
-                    Arc::new(NoRender),
-                )
-                .expect("renders");
-                table.insert(Arc::new(snapshot));
+                table.insert(render(w, station, reading.clone()));
             }
         }
+        let watches = self
+            .websites
+            .iter()
+            .flat_map(|w| {
+                self.stations
+                    .iter()
+                    .map(|s| SnapshotKey::new(w.id, s.key.clone()))
+            })
+            .map(|key| {
+                let current = table.get(&key).map(Arc::clone);
+                (key, watch::Sender::new(current))
+            })
+            .collect();
+        let snapshots = Arc::new(Snapshots {
+            table: Arc::new(table),
+            websites: self.websites.clone(),
+            watches,
+        });
         let db = self.db.map(Arc::new);
-        Arc::new(Handlers {
+        let handlers = Arc::new(Handlers {
             directory: Arc::new(Directory::new(
                 self.websites,
                 self.stations,
@@ -315,13 +363,15 @@ impl World {
                     tls: true,
                 },
             )),
-            snapshot: Arc::new(Snapshots(Arc::new(table))),
+            snapshot: Arc::clone(&snapshots) as Arc<dyn LatestSnapshot>,
             store: Source::Fixed(db.clone().map(|d| d as Arc<dyn Store>)),
             forecasts: Source::Fixed(db.clone().map(|d| d as Arc<dyn ForecastStore>)),
             alerts: Source::Fixed(db.clone().map(|d| d as Arc<dyn AlertReader>)),
             snow: Source::Fixed(db.map(|d| d as Arc<dyn SnowCache>)),
             history_cache: crate::history_cache::HistoryCache::new(),
-        })
+            stop: tokio_util::sync::CancellationToken::new(),
+        });
+        (handlers, Live(snapshots))
     }
 }
 
@@ -388,4 +438,100 @@ pub async fn get(
         serde_json::from_slice(&bytes).expect("json")
     };
     (status, headers, json)
+}
+
+/// One gRPC call through the real router, with `host` as the request's authority.
+pub struct Call {
+    body: Body,
+    data: Vec<u8>,
+    status: Option<tonic::Status>,
+}
+
+impl std::fmt::Debug for Call {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Call")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+pub async fn call(
+    h: &Arc<Handlers>,
+    host: &str,
+    path: &str,
+    message: &impl prost::Message,
+) -> Call {
+    let state = Arc::new(RouteState::new());
+    state.install(Arc::clone(h));
+    let bytes = message.encode_to_vec();
+    let mut framed = vec![0];
+    framed.extend_from_slice(&u32::try_from(bytes.len()).expect("small").to_be_bytes());
+    framed.extend_from_slice(&bytes);
+    let request = Request::post(format!("http://{host}{path}"))
+        .header(header::CONTENT_TYPE, "application/grpc")
+        .header(header::TE, "trailers")
+        .body(Body::from(framed))
+        .expect("a request");
+    let response = crate::routes(state)
+        .oneshot(request)
+        .await
+        .expect("infallible");
+    assert_eq!(response.status(), StatusCode::OK, "gRPC answers 200");
+    Call {
+        status: tonic::Status::from_header_map(response.headers()),
+        body: response.into_body(),
+        data: Vec::new(),
+    }
+}
+
+impl Call {
+    /// The next message, or `None` once the stream has ended.
+    pub async fn message<M: prost::Message + Default>(&mut self) -> Option<M> {
+        use axum::body::HttpBody as _;
+        loop {
+            if let Some(len) = self.data.get(1..5) {
+                let len = u32::from_be_bytes(len.try_into().expect("four bytes")) as usize;
+                if self.data.len() >= 5 + len {
+                    let m = M::decode(&self.data[5..5 + len]).expect("decodes");
+                    self.data.drain(..5 + len);
+                    return Some(m);
+                }
+            }
+            let frame =
+                std::future::poll_fn(|cx| std::pin::Pin::new(&mut self.body).poll_frame(cx)).await;
+            match frame {
+                None => return None,
+                Some(frame) => {
+                    let frame = frame.expect("a frame");
+                    match frame.into_data() {
+                        Ok(data) => self.data.extend_from_slice(&data),
+                        Err(frame) => {
+                            if let Ok(trailers) = frame.into_trailers() {
+                                self.status = tonic::Status::from_header_map(&trailers);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The one message of a unary call that succeeded.
+    pub async fn ok<M: prost::Message + Default>(mut self) -> M {
+        let m = self.message().await;
+        assert_eq!(self.code().await, tonic::Code::Ok, "{:?}", self.status);
+        m.expect("a message")
+    }
+
+    /// The call's final status, read to the end.
+    pub async fn code(&mut self) -> tonic::Code {
+        while self.status.is_none() && self.message::<()>().await.is_some() {}
+        self.status
+            .as_ref()
+            .map_or(tonic::Code::Unknown, tonic::Status::code)
+    }
+
+    pub fn summary(&self) -> &str {
+        self.status.as_ref().map_or("", tonic::Status::message)
+    }
 }

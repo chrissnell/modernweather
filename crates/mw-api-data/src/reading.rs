@@ -2,9 +2,10 @@
 //! units asked for.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use mw_component::{LatestQuery, Resolved, SnapshotKey, SnowTotals};
+use mw_component::{LatestQuery, Resolved, Snapshot, SnapshotKey, SnowTotals};
 use mw_pipeline::derived::{derive, Derived};
 use mw_types::units::UnitChoice;
 use mw_types::{MetricValue, Reading, Unit, DERIVED, METRICS};
@@ -36,11 +37,21 @@ pub struct Current {
 /// The newest reading: the snapshot when there is one, else the store's newest within
 /// [`STORE_LOOKBACK`]. A store that cannot be reached reads as no reading.
 pub async fn current(h: &Handlers, website: &WebsiteView, station: &StationView) -> Current {
-    let now = Utc::now();
-    let (time, reading, windows) = match h
+    let snapshot = h
         .snapshot
-        .get(&SnapshotKey::new(website.id, station.key.clone()))
-    {
+        .get(&SnapshotKey::new(website.id, station.key.clone()));
+    from_snapshot(h, station, snapshot).await
+}
+
+/// [`current`] from a snapshot already in hand, as a live feed receives it. `None` reads
+/// the store.
+pub async fn from_snapshot(
+    h: &Handlers,
+    station: &StationView,
+    snapshot: Option<Arc<Snapshot>>,
+) -> Current {
+    let now = Utc::now();
+    let (time, reading, windows) = match snapshot {
         Some(s) => (
             Some(s.observed_at()),
             Some(s.source().reading.clone()),
@@ -286,11 +297,20 @@ pub async fn reading(
     choice: &UnitChoice,
     only: Option<&[&'static str]>,
 ) -> ReadingBody {
-    let cur = current(h, website, station).await;
+    body(station, &current(h, website, station).await, choice, only)
+}
+
+/// `cur` as `station`'s served reading.
+pub fn body(
+    station: &StationView,
+    cur: &Current,
+    choice: &UnitChoice,
+    only: Option<&[&'static str]>,
+) -> ReadingBody {
     ReadingBody {
         station: station.id,
         time: cur.time,
-        values: values(&cur, choice, only),
+        values: values(cur, choice, only),
     }
 }
 

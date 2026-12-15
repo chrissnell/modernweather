@@ -19,6 +19,7 @@ use mw_component::{
     ReadingStore, RouteEntry, RouteManifest, RouteProvider, Scope, Serve, SnowCache, Store,
     Trigger,
 };
+use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::config::{DataConfig, Directory, StationView, WebsiteView};
@@ -53,6 +54,8 @@ pub struct Handlers {
     pub alerts: Source<Arc<dyn AlertReader>>,
     pub snow: Source<Arc<dyn SnowCache>>,
     pub history_cache: HistoryCache,
+    /// Cancelled when the component stops, which ends every live feed it started.
+    pub stop: CancellationToken,
 }
 
 impl std::fmt::Debug for Handlers {
@@ -78,7 +81,10 @@ impl Handlers {
 
     /// A `{station}` path segment, in this website's scope.
     pub fn station(&self, website: &WebsiteView, raw: &str) -> Result<&StationView, ApiError> {
-        let id = crate::params::station_id(raw)?;
+        self.station_by_id(website, crate::params::station_id(raw)?)
+    }
+
+    pub fn station_by_id(&self, website: &WebsiteView, id: i64) -> Result<&StationView, ApiError> {
         self.directory
             .station_in_scope(website, id)
             .ok_or_else(|| ApiError::no_station(id))
@@ -126,6 +132,11 @@ pub fn manifest() -> RouteManifest {
         PATHS
             .iter()
             .map(|p| RouteEntry::exact(*p, Methods::READ))
+            .chain(
+                crate::grpc::PATHS
+                    .iter()
+                    .map(|p| RouteEntry::exact(*p, Methods::POST)),
+            )
             .collect(),
     )
 }
@@ -141,6 +152,7 @@ pub fn routes(state: Arc<RouteState>) -> Router {
         .route("/data/v2/stations/{station}/history", get(history))
         .route("/data/v2/readings", get(readings))
         .route("/data/v2/metrics", get(metrics))
+        .merge(crate::grpc::routes())
         .with_state(state)
 }
 
@@ -352,6 +364,7 @@ pub fn register<C: DataConfig>(cfg: &C, out: &mut Vec<ComponentSpec>) -> Result<
                         alerts: Source::Deferred(cx.deferred::<Arc<dyn AlertReader>>()?),
                         snow: Source::Deferred(cx.deferred::<Arc<dyn SnowCache>>()?),
                         history_cache: HistoryCache::new(),
+                        stop: CancellationToken::new(),
                     };
                     info!(
                         websites = handlers.directory.websites().len(),
@@ -446,6 +459,7 @@ impl Serve for Data {
             self.routes
                 .publish(Arc::new(Mounted) as Arc<dyn RouteProvider>);
             cx.cancelled().await;
+            self.handlers.stop.cancel();
             self.routes.revoke();
             self.state.clear();
             info!("the v2 data API is unmounted");
@@ -522,12 +536,21 @@ mod tests {
     }
 
     #[test]
-    fn every_path_is_exact_read_only_and_under_data_v2() {
+    fn json_paths_are_read_only_under_data_v2_and_grpc_methods_are_posts() {
         let m = manifest();
         assert_eq!(m.scope, Scope::Any);
+        assert_eq!(m.entries.len(), PATHS.len() + crate::grpc::PATHS.len());
         for e in &m.entries {
-            assert_eq!(e.methods, Methods::READ, "{}", e.pattern);
-            assert!(e.pattern.starts_with("/data/v2/"), "{}", e.pattern);
+            if e.pattern.starts_with("/data/v2/") {
+                assert_eq!(e.methods, Methods::READ, "{}", e.pattern);
+            } else {
+                assert!(
+                    e.pattern.starts_with("/modernweather.data.v2.WeatherData/"),
+                    "{}",
+                    e.pattern
+                );
+                assert_eq!(e.methods, Methods::POST, "{}", e.pattern);
+            }
         }
         let table = route_table(Arc::new(RouteState::new())).expect("a table");
         assert_eq!(table.owner().as_str(), ID);

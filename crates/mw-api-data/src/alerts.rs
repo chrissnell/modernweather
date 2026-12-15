@@ -99,6 +99,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_grpc_alerts_are_the_same_alerts() {
+        use mw_proto::wire::modernweather::data::v2 as pb;
+        let mut db = Db::default();
+        db.alerts
+            .insert(StationKey::new("backyard"), vec![warning()]);
+        let h = world(Some(db)).handlers();
+        let r: pb::GetAlertsResponse = crate::testing::call(
+            &h,
+            "backyard.test",
+            crate::grpc::GET_ALERTS,
+            &pb::GetAlertsRequest { station: 2 },
+        )
+        .await
+        .ok()
+        .await;
+        assert_eq!(r.station, 2);
+        let a = &r.alerts[0];
+        assert_eq!((a.id.as_str(), a.level.as_str()), ("a1", "warning"));
+        assert_eq!(a.name, "Winter Storm Warning");
+        let begins: chrono::DateTime<Utc> = "2026-12-14T17:00:00Z".parse().expect("an instant");
+        assert_eq!(a.begins_at.map(|t| t.seconds), Some(begins.timestamp()));
+        assert_eq!(a.expires_at, None);
+        assert_eq!(
+            a.sections.as_ref().and_then(|s| s.what.as_deref()),
+            Some("Snow.")
+        );
+    }
+
+    #[tokio::test]
     async fn no_reader_or_a_failing_one_is_503() {
         let h = world(None).handlers();
         let (status, _, body) = get(&h, "backyard.test", "/data/v2/stations/2/alerts", &[]).await;
