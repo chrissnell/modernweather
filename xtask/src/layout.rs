@@ -1098,7 +1098,11 @@ mod tests {
     fn the_shipped_declaration_covers_every_crate_in_the_tree() {
         let root = crate::repo_root();
         let decl = load(&root).unwrap();
-        assert_eq!(decl.crates.len(), 18, "W3 §1.2 decided eighteen crates");
+        assert_eq!(
+            decl.crates.len(),
+            19,
+            "W3 §1.2 decided eighteen crates; the data API v2 added mw-api-data"
+        );
         // Every rule id the done-criteria or a design decision name, so that deleting one
         // from ci/layers.toml fails a test rather than quietly shrinking the gate.
         for id in [
