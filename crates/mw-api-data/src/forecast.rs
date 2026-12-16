@@ -9,6 +9,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use mw_component::ForecastQuery;
 use mw_types::units::UnitChoice;
 use mw_types::{weather_code, Quantity, Unit};
+use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::Value as Json;
 
@@ -44,6 +45,14 @@ impl Span {
         match self {
             Self::Daily => 240,
             Self::Hourly => 24,
+        }
+    }
+
+    /// How many periods that forecast holds: a day each, or an hour each.
+    pub fn periods(self) -> usize {
+        match self {
+            Self::Daily => self.hours() as usize / 24,
+            Self::Hourly => self.hours() as usize,
         }
     }
 }
@@ -113,6 +122,79 @@ fn optional_date<S: Serializer>(v: &Option<NaiveDate>, s: S) -> Result<S::Ok, S:
     match v {
         Some(d) => s.collect_str(&d.format("%Y-%m-%d")),
         None => s.serialize_none(),
+    }
+}
+
+impl Period {
+    /// The serialized keys, in order.
+    pub const FIELDS: [&'static str; 17] = [
+        "date",
+        "time",
+        "high_temp",
+        "low_temp",
+        "temp",
+        "feels_like_high",
+        "feels_like_low",
+        "pop",
+        "precipitation",
+        "ice",
+        "snow",
+        "wind_speed",
+        "wind_gust",
+        "wind_dir",
+        "weather",
+        "weather_code",
+        "icon",
+    ];
+}
+
+/// A forecast cut down to `fields`: each period keeps only those keys, in [`Period::FIELDS`]
+/// order, and `units` only the ones among them.
+#[derive(Serialize)]
+struct Narrowed {
+    station: i64,
+    #[serde(serialize_with = "optional_time")]
+    updated: Option<DateTime<Utc>>,
+    units: BTreeMap<&'static str, &'static str>,
+    periods: Vec<Picked>,
+}
+
+struct Picked {
+    period: Json,
+    fields: Vec<&'static str>,
+}
+
+impl Serialize for Picked {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(self.fields.len()))?;
+        for key in &self.fields {
+            map.serialize_entry(key, &self.period[*key])?;
+        }
+        map.end()
+    }
+}
+
+impl Narrowed {
+    fn new(body: ForecastBody, mut fields: Vec<&'static str>) -> Result<Self, serde_json::Error> {
+        fields.sort_by_key(|f| Period::FIELDS.iter().position(|k| k == f));
+        let periods = body
+            .periods
+            .iter()
+            .map(|p| {
+                Ok(Picked {
+                    period: serde_json::to_value(p)?,
+                    fields: fields.clone(),
+                })
+            })
+            .collect::<Result<_, serde_json::Error>>()?;
+        let mut units = body.units;
+        units.retain(|k, _| fields.contains(k));
+        Ok(Self {
+            station: body.station,
+            updated: body.updated,
+            units,
+            periods,
+        })
     }
 }
 
@@ -290,13 +372,31 @@ pub async fn handle(ask: &Ask<'_>, raw: &str) -> Result<Response<Body>, ApiError
     let station = ask.h.station(ask.website, raw)?;
     let choice = crate::params::units(&ask.query, ask.website.units)?;
     let span = Span::parse(ask.query.get("span"))?;
-    let body = forecast(ask.h, station, span, &choice).await?;
-    Ok(reply::json(
-        &body,
-        reply::MINUTE,
-        tag(ask.website, &choice),
-        ask.headers,
-    ))
+    let (count, other) = match span {
+        Span::Daily => ("days", "hours"),
+        Span::Hourly => ("hours", "days"),
+    };
+    if ask.query.get(other).is_some() {
+        return Err(ApiError::BadRequest(match span {
+            Span::Daily => "hours is for the hourly forecast; use days with span=daily.".into(),
+            Span::Hourly => "days is for the daily forecast; use hours with span=hourly.".into(),
+        }));
+    }
+    let keep = crate::params::count(&ask.query, count, 1..=span.periods())?;
+    let fields = crate::params::fields(&ask.query)?;
+    let mut body = forecast(ask.h, station, span, &choice).await?;
+    if let Some(n) = keep {
+        body.periods.truncate(n);
+    }
+    let tag = tag(ask.website, &choice);
+    let Some(fields) = fields else {
+        return Ok(reply::json(&body, reply::MINUTE, tag, ask.headers));
+    };
+    let narrowed = Narrowed::new(body, fields).map_err(|e| {
+        tracing::warn!(err = %e, "a forecast could not be narrowed");
+        ApiError::Unavailable("The response could not be built.".into())
+    })?;
+    Ok(reply::json(&narrowed, reply::MINUTE, tag, ask.headers))
 }
 
 fn tag(website: &WebsiteView, choice: &UnitChoice) -> Tag {
@@ -308,14 +408,16 @@ fn tag(website: &WebsiteView, choice: &UnitChoice) -> Tag {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{get, site, station, Db, World};
+    use crate::testing::{get, get_bytes, site, station, Db, World};
     use axum::http::StatusCode;
     use mw_component::Forecast;
     use mw_types::units::Preset;
     use mw_types::StationKey;
     use serde_json::json;
+    use std::sync::Arc;
 
     const RECORDED: &str = include_str!("testdata/forecast-240.json");
+    const SERVED: &str = include_str!("testdata/forecast-240-served.json");
 
     fn world(db: Option<Db>) -> World {
         World {
@@ -376,6 +478,160 @@ mod tests {
             assert_eq!(first.map(String::as_str), Some("date"));
             assert!(p["date"].as_str().expect("a date").starts_with("2026-"));
         }
+    }
+
+    /// What the website gets: the default forecast, byte for byte as it was served before
+    /// `days`, `hours` and `fields` existed.
+    #[tokio::test]
+    async fn the_default_forecast_is_unchanged() {
+        let h = world(Some(with_forecast(240, RECORDED))).handlers();
+        let (status, _, bytes) =
+            get_bytes(&h, "backyard.test", "/data/v2/stations/2/forecast", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(&bytes[..], SERVED.as_bytes());
+    }
+
+    async fn periods(h: &Arc<Handlers>, query: &str) -> Vec<Json> {
+        let path = format!("/data/v2/stations/2/forecast?{query}");
+        let (status, _, body) = get(h, "backyard.test", &path, &[]).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        body["periods"].as_array().expect("a list").clone()
+    }
+
+    async fn refused(h: &Arc<Handlers>, query: &str) -> String {
+        let path = format!("/data/v2/stations/2/forecast?{query}");
+        let (status, _, body) = get(h, "backyard.test", &path, &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        body["summary"].as_str().expect("a summary").to_owned()
+    }
+
+    #[tokio::test]
+    async fn days_and_hours_keep_the_first_periods() {
+        let hourly: Vec<Json> = (0..24).map(|i| json!({ "pop": i })).collect();
+        let mut db = with_forecast(240, RECORDED);
+        db.forecasts
+            .extend(with_forecast(24, &Json::from(hourly).to_string()).forecasts);
+        let h = world(Some(db)).handlers();
+        let daily = periods(&h, "days=7").await;
+        assert_eq!(daily.len(), 7);
+        assert_eq!(daily[0]["date"], json!("2026-10-28"));
+        let hourly = periods(&h, "span=hourly&hours=5").await;
+        assert_eq!(hourly.len(), 5);
+        assert_eq!(hourly[4]["pop"], json!(4));
+        assert_eq!(periods(&h, "days=10").await.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn a_shorter_forecast_gives_what_there_is() {
+        let h = world(Some(with_forecast(240, r#"[{"pop": 5}, {"pop": 6}]"#))).handlers();
+        assert_eq!(periods(&h, "days=7").await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_count_out_of_range_or_for_the_other_span_is_400() {
+        let h = world(Some(with_forecast(240, RECORDED))).handlers();
+        for q in ["days=0", "days=11", "days=x", "days=-1"] {
+            assert!(
+                refused(&h, q).await.ends_with("Use days between 1 and 10."),
+                "{q}"
+            );
+        }
+        assert!(refused(&h, "span=hourly&hours=25")
+            .await
+            .ends_with("Use hours between 1 and 24."));
+        assert_eq!(
+            refused(&h, "days=3&span=hourly").await,
+            "days is for the daily forecast; use hours with span=hourly."
+        );
+        assert_eq!(
+            refused(&h, "hours=3").await,
+            "hours is for the hourly forecast; use days with span=daily."
+        );
+    }
+
+    #[tokio::test]
+    async fn fields_narrow_each_period_and_the_units() {
+        let h = world(Some(with_forecast(240, RECORDED))).handlers();
+        let (status, _, body) = get(
+            &h,
+            "backyard.test",
+            "/data/v2/stations/2/forecast?days=7&fields=date,high_temp,low_temp,pop,weather_code",
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let periods = body["periods"].as_array().expect("a list");
+        assert_eq!(periods.len(), 7);
+        for p in periods {
+            let keys: Vec<&str> = p
+                .as_object()
+                .expect("a period")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            let mut want = vec!["date", "high_temp", "low_temp", "pop", "weather_code"];
+            want.sort_unstable();
+            assert_eq!(keys, want);
+        }
+        assert_eq!(
+            periods[2],
+            json!({"date": "2026-10-30", "high_temp": 46, "low_temp": 22, "pop": 70,
+                   "weather_code": "S:R:S"})
+        );
+        assert_eq!(
+            body["units"],
+            json!({"high_temp": "degF", "low_temp": "degF", "pop": "percent"})
+        );
+        assert_eq!(body["station"], json!(2));
+        assert_eq!(body["updated"], json!("2026-10-28T15:45:12Z"));
+    }
+
+    #[tokio::test]
+    async fn narrowed_periods_keep_the_field_order() {
+        let h = world(Some(with_forecast(240, RECORDED))).handlers();
+        let (_, _, bytes) = get_bytes(
+            &h,
+            "backyard.test",
+            "/data/v2/stations/2/forecast?days=1&fields=weather_code,pop,date",
+            &[],
+        )
+        .await;
+        let text = std::str::from_utf8(&bytes).expect("utf-8");
+        assert!(
+            text.contains(r#""periods":[{"date":"2026-10-28","pop":"#),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_field_is_400_listing_the_valid_ones() {
+        let h = world(Some(with_forecast(240, RECORDED))).handlers();
+        assert_eq!(
+            refused(&h, "fields=date,hight_temp").await,
+            format!(
+                "There is no forecast field called 'hight_temp'. Use one of: {}.",
+                Period::FIELDS.join(", ")
+            )
+        );
+    }
+
+    #[test]
+    fn fields_are_the_serialized_keys_in_order() {
+        let p = period(&json!({}), &UnitChoice::from_preset(Preset::Us));
+        let text = serde_json::to_string(&p).expect("json");
+        let keys = serde_json::from_str::<Json>(&text).expect("json");
+        assert_eq!(keys.as_object().expect("a map").len(), Period::FIELDS.len());
+        let at: Vec<usize> = Period::FIELDS
+            .iter()
+            .map(|f| text.find(&format!("\"{f}\":")).expect(f))
+            .collect();
+        assert!(at.is_sorted(), "{text}");
+    }
+
+    #[test]
+    fn periods_follow_the_stored_hours() {
+        assert_eq!(Span::Daily.periods(), 10);
+        assert_eq!(Span::Hourly.periods(), 24);
     }
 
     #[tokio::test]

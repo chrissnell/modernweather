@@ -83,6 +83,16 @@ registry_schema!(
 );
 
 registry_schema!(
+    /// A forecast period's key, for `fields=`.
+    ForecastField,
+    "ForecastField",
+    string_enum(
+        "A key of each forecast period.",
+        crate::forecast::Period::FIELDS,
+    )
+);
+
+registry_schema!(
     /// A served value: a number, text, an RFC 3339 time, or `null` for no value.
     ServedValue,
     "ServedValue",
@@ -185,6 +195,25 @@ pub struct SpanParam {
     span: Option<String>,
 }
 
+/// The forecast's narrowing options. Parsed by [`crate::forecast::handle`].
+#[derive(Debug, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[expect(
+    dead_code,
+    reason = "a schema declaration; the handlers parse the raw query"
+)]
+pub struct ForecastParams {
+    /// Only the first this many days, 1 to 10. For the daily forecast only.
+    #[param(minimum = 1, maximum = 10)]
+    days: Option<u32>,
+    /// Only the first this many hours, 1 to 24. For `span=hourly` only.
+    #[param(minimum = 1, maximum = 24)]
+    hours: Option<u32>,
+    /// Only these period keys, and their units, are sent. Without it, every key is.
+    #[param(value_type = Option<Vec<ForecastField>>, style = Form, explode = false)]
+    fields: Option<String>,
+}
+
 /// History's range, step and summaries. Parsed by [`crate::history::plan`].
 #[derive(Debug, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -267,6 +296,7 @@ pub enum NotModified {
         MetricName,
         UnitPreset,
         Aggregate,
+        ForecastField,
         ServedValue,
         TemperatureUnit,
         SpeedUnit,

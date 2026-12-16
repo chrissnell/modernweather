@@ -446,6 +446,22 @@ pub async fn get(
     path: &str,
     request: &[(header::HeaderName, &str)],
 ) -> (StatusCode, HeaderMap, serde_json::Value) {
+    let (status, headers, bytes) = get_bytes(h, host, path, request).await;
+    let json = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("json")
+    };
+    (status, headers, json)
+}
+
+/// [`get`], with the body as sent.
+pub async fn get_bytes(
+    h: &Arc<Handlers>,
+    host: &str,
+    path: &str,
+    request: &[(header::HeaderName, &str)],
+) -> (StatusCode, HeaderMap, axum::body::Bytes) {
     let state = Arc::new(RouteState::new());
     state.install(Arc::clone(h));
     let mut builder = Request::builder().uri(path).header(header::HOST, host);
@@ -461,12 +477,7 @@ pub async fn get(
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
         .await
         .expect("a body");
-    let json = if bytes.is_empty() {
-        serde_json::Value::Null
-    } else {
-        serde_json::from_slice(&bytes).expect("json")
-    };
-    (status, headers, json)
+    (status, headers, bytes)
 }
 
 /// One gRPC call through the real router, with `host` as the request's authority.

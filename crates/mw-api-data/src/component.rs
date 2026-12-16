@@ -355,7 +355,12 @@ pub(crate) async fn readings(
     get,
     path = "/data/v2/stations/{station}/forecast",
     tag = "forecast",
-    params(crate::openapi::StationPath, crate::openapi::SpanParam, crate::openapi::UnitParams),
+    params(
+        crate::openapi::StationPath,
+        crate::openapi::SpanParam,
+        crate::openapi::ForecastParams,
+        crate::openapi::UnitParams
+    ),
     responses(
         (status = 200, body = crate::forecast::ForecastBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=60"))),
         crate::openapi::NotModified,
