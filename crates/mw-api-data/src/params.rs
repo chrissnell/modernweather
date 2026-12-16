@@ -1,6 +1,8 @@
 //! Query parameters, each parsed into the type the query layer takes, with an error a person
 //! can act on.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Duration, Utc};
 use mw_types::units::{Preset, UnitChoice};
 use mw_types::{Strategy, DERIVED, METRICS, QUANTITIES};
@@ -130,23 +132,39 @@ fn comma(raw: &str) -> impl Iterator<Item = &str> {
     raw.split(',').map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// The most station ids one request may name; no install has anywhere near this many.
+pub const MAX_STATIONS: usize = 100;
+
+/// `ids` without repeats, in the order first named, or a bad request past [`MAX_STATIONS`].
+pub fn unique_stations(ids: &[i64]) -> Result<Vec<i64>, ApiError> {
+    if ids.len() > MAX_STATIONS {
+        return Err(too_many_stations());
+    }
+    let mut seen = HashSet::with_capacity(ids.len());
+    Ok(ids.iter().copied().filter(|id| seen.insert(*id)).collect())
+}
+
+fn too_many_stations() -> ApiError {
+    bad(format!("Ask for at most {MAX_STATIONS} stations at once."))
+}
+
 /// `stations`, a comma list of station ids.
 pub fn stations(q: &Query) -> Result<Option<Vec<i64>>, ApiError> {
     let Some(raw) = q.get("stations") else {
         return Ok(None);
     };
-    let mut out = Vec::new();
+    let mut ids = Vec::new();
     for part in comma(raw) {
-        let id = part.parse::<i64>().map_err(|_| {
+        if ids.len() == MAX_STATIONS {
+            return Err(too_many_stations());
+        }
+        ids.push(part.parse::<i64>().map_err(|_| {
             bad(format!(
                 "'{part}' is not a station id. Use numbers, such as stations=2,5."
             ))
-        })?;
-        if !out.contains(&id) {
-            out.push(id);
-        }
+        })?);
     }
-    Ok(Some(out))
+    unique_stations(&ids).map(Some)
 }
 
 /// A `{station}` path segment. One that is not a number is a station that does not exist.
@@ -318,6 +336,21 @@ mod tests {
             summary(metrics(&q("metrics=out_temp,otemp"))),
             "There is no metric called 'otemp'."
         );
+    }
+
+    #[test]
+    fn stations_keep_their_first_order_and_are_capped_at_a_hundred() {
+        assert_eq!(
+            stations(&q("stations=3,2,3,1,2")).expect("valid"),
+            Some(vec![3, 2, 1])
+        );
+        let many: Vec<String> = (1..=101).map(|i| i.to_string()).collect();
+        assert_eq!(
+            summary(stations(&q(&format!("stations={}", many.join(","))))),
+            "Ask for at most 100 stations at once."
+        );
+        let hundred: Vec<String> = (1..=100).map(|i| i.to_string()).collect();
+        assert!(stations(&q(&format!("stations={}", hundred.join(",")))).is_ok());
     }
 
     #[test]

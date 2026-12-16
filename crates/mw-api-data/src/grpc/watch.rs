@@ -41,7 +41,8 @@ pub async fn handle(State(state): State<Arc<RouteState>>, request: Request) -> R
     let mut grpc = Grpc::new(tonic_prost::ProstCodec::<
         pb::Reading,
         pb::WatchReadingsRequest,
-    >::default());
+    >::default())
+    .max_decoding_message_size(super::MAX_REQUEST);
     grpc.server_streaming(Watch { h, website }, request)
         .await
         .map(Body::new)
@@ -76,7 +77,7 @@ fn start(
 ) -> Result<Watching, ApiError> {
     let choice = convert::units(website, req.units.as_ref())?;
     let only = convert::metrics(&req.metrics)?;
-    let ids = convert::station_ids(&req.stations);
+    let ids = convert::station_ids(&req.stations)?;
     let mut stations = Vec::new();
     let mut changes = StreamMap::new();
     for (i, station) in reading::named(h, website, ids.as_deref())?

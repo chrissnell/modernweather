@@ -97,17 +97,11 @@ pub fn metrics(names: &[String]) -> Result<Option<Vec<&'static str>>, ApiError> 
 }
 
 /// Station ids without repeats, in the order asked; none is every station in scope.
-pub fn station_ids(ids: &[i64]) -> Option<Vec<i64>> {
+pub fn station_ids(ids: &[i64]) -> Result<Option<Vec<i64>>, ApiError> {
     if ids.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
-        if !out.contains(id) {
-            out.push(*id);
-        }
-    }
-    Some(out)
+    params::unique_stations(ids).map(Some)
 }
 
 pub fn timestamp(t: DateTime<Utc>) -> Timestamp {
@@ -484,6 +478,15 @@ mod tests {
             }
             _ => Value::Number(1.5),
         }
+    }
+
+    #[test]
+    fn station_ids_keep_their_first_order() {
+        assert_eq!(
+            station_ids(&[3, 2, 3, 1, 2]).expect("valid"),
+            Some(vec![3, 2, 1])
+        );
+        assert_eq!(station_ids(&[]).expect("valid"), None);
     }
 
     #[test]

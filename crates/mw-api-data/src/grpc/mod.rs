@@ -38,6 +38,10 @@ pub const GET_FORECAST: &str = "/modernweather.data.v2.WeatherData/GetForecast";
 pub const GET_ALERTS: &str = "/modernweather.data.v2.WeatherData/GetAlerts";
 pub const GET_ALMANAC: &str = "/modernweather.data.v2.WeatherData/GetAlmanac";
 pub const GET_CATALOG: &str = "/modernweather.data.v2.WeatherData/GetCatalog";
+/// The largest request body decoded. No request in this service needs more than a few KB;
+/// a station list long enough to cost real work is refused before it is read.
+pub const MAX_REQUEST: usize = 64 * 1024;
+
 pub const WATCH_READINGS: &str = "/modernweather.data.v2.WeatherData/WatchReadings";
 
 pub const PATHS: [&str; 10] = [
@@ -93,7 +97,8 @@ where
                     Ok(r) => r,
                     Err(status) => return status.into_http::<Body>(),
                 };
-                let mut grpc = Grpc::new(tonic_prost::ProstCodec::<Resp, Req>::default());
+                let mut grpc = Grpc::new(tonic_prost::ProstCodec::<Resp, Req>::default())
+                    .max_decoding_message_size(MAX_REQUEST);
                 grpc.unary(Unary { f, h, website }, request)
                     .await
                     .map(Body::new)
@@ -173,7 +178,7 @@ async fn get_readings(
 ) -> Result<pb::GetReadingsResponse, ApiError> {
     let choice = convert::units(&website, req.units.as_ref())?;
     let only = convert::metrics(&req.metrics)?;
-    let ids = convert::station_ids(&req.stations);
+    let ids = convert::station_ids(&req.stations)?;
     let mut readings = Vec::new();
     for s in reading::named(&h, &website, ids.as_deref())? {
         let body = reading::reading(&h, &website, s, &choice, only.as_deref()).await;
@@ -547,5 +552,69 @@ mod tests {
         .await;
         assert_eq!(c.code().await, Code::NotFound);
         assert_eq!(c.summary(), "No station 7 on this website.");
+    }
+
+    #[tokio::test]
+    async fn more_than_a_hundred_stations_is_invalid_argument() {
+        let mut portal = site(9, "portal.test");
+        portal.is_portal = true;
+        let h = World {
+            websites: vec![portal],
+            ..world()
+        }
+        .handlers();
+        let stations: Vec<i64> = (1..=101).collect();
+        let mut c = call(
+            &h,
+            "portal.test",
+            GET_READINGS,
+            &pb::GetReadingsRequest {
+                stations: stations.clone(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(c.code().await, Code::InvalidArgument);
+        assert_eq!(c.summary(), "Ask for at most 100 stations at once.");
+        let mut c = call(
+            &h,
+            "portal.test",
+            WATCH_READINGS,
+            &pb::WatchReadingsRequest {
+                stations,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(c.code().await, Code::InvalidArgument);
+    }
+
+    /// tonic answers a body over the decode limit with OUT_OF_RANGE.
+    #[tokio::test]
+    async fn a_request_over_the_size_limit_is_refused_before_it_is_read() {
+        let h = world().handlers();
+        let stations: Vec<i64> = (0..20_000).map(|i| i64::MAX - i).collect();
+        let mut c = call(
+            &h,
+            "backyard.test",
+            GET_READINGS,
+            &pb::GetReadingsRequest {
+                stations: stations.clone(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(c.code().await, Code::OutOfRange);
+        let mut c = call(
+            &h,
+            "backyard.test",
+            WATCH_READINGS,
+            &pb::WatchReadingsRequest {
+                stations,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(c.code().await, Code::OutOfRange);
     }
 }
