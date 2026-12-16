@@ -2784,9 +2784,14 @@
           "timezone",
           "utc_offset_minutes",
           "stations",
-          "radar"
+          "radar",
+          "about_html"
         ],
         "properties": {
+          "about_html": {
+            "type": "string",
+            "description": "The \"about this station\" text as written in the admin UI. HTML, not plain text;\nempty when none is set."
+          },
           "location": {
             "oneOf": [
               {
@@ -2884,6 +2889,7 @@
         "required": [
           "id",
           "name",
+          "device_type",
           "location",
           "timezone",
           "enabled",
@@ -2892,6 +2898,10 @@
           "metrics"
         ],
         "properties": {
+          "device_type": {
+            "type": "string",
+            "description": "The device type chosen in the admin UI, such as `davis`, `campbellscientific` or\n`snowgauge`."
+          },
           "enabled": {
             "type": "boolean",
             "description": "`false` when the station is switched off in the admin UI."

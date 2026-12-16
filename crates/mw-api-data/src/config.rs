@@ -27,6 +27,8 @@ pub struct WebsiteView {
     pub radar_enabled: bool,
     /// Public, as `/stationinfo` has always sent it.
     pub radar_token: String,
+    /// The "about this station" text, HTML as written in the admin UI.
+    pub about_html: String,
 }
 
 /// One `config.stations` row.
@@ -35,6 +37,8 @@ pub struct StationView {
     pub id: i64,
     pub key: StationKey,
     pub name: String,
+    /// The configured device type, such as `davis` or `snowgauge`.
+    pub device_type: String,
     pub enabled: bool,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
@@ -199,6 +203,7 @@ pub(crate) mod tests {
             air_quality_enabled: false,
             radar_enabled: false,
             radar_token: String::new(),
+            about_html: String::new(),
         }
     }
 
@@ -207,6 +212,7 @@ pub(crate) mod tests {
             id,
             key: StationKey::new(key),
             name: key.into(),
+            device_type: "davis".into(),
             enabled: true,
             latitude: at.map(|p| p.0),
             longitude: at.map(|p| p.1),

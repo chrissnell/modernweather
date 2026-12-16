@@ -628,7 +628,7 @@ fn digest_input(
     for w in websites {
         let _ = write!(
             out,
-            "|website={} {} {} {} {} {:?} {:?} {:?} {} {} {} {} {}",
+            "|website={} {} {} {} {} {:?} {:?} {:?} {} {} {} {} {} {:?}",
             w.id,
             w.name,
             w.hostname,
@@ -642,15 +642,17 @@ fn digest_input(
             w.air_quality_enabled,
             w.radar_enabled,
             w.radar_token,
+            w.about_html,
         );
     }
     for s in stations {
         let _ = write!(
             out,
-            "|station={} {} {} {} {:?} {:?} {:?} {:?}",
+            "|station={} {} {} {} {} {:?} {:?} {:?} {:?}",
             s.id,
             s.key,
             s.name,
+            s.device_type,
             s.enabled,
             s.latitude.map(f64::to_bits),
             s.longitude.map(f64::to_bits),
@@ -799,17 +801,25 @@ mod tests {
             base,
             "the station's altitude"
         );
+        let mut retyped = cfg();
+        retyped.stations[0].device_type = "snowgauge".into();
+        assert_ne!(
+            plan(&retyped)[0].config_digest,
+            base,
+            "the station's device type"
+        );
     }
 
     #[test]
     fn the_digest_follows_the_websites_snow_air_quality_and_radar_settings() {
         let base = plan(&cfg())[0].config_digest;
         type Change = fn(&mut WebsiteView);
-        let changes: [(&str, Change); 4] = [
+        let changes: [(&str, Change); 5] = [
             ("snow_enabled", |w| w.snow_enabled = true),
             ("air_quality_enabled", |w| w.air_quality_enabled = true),
             ("radar_enabled", |w| w.radar_enabled = true),
             ("radar_token", |w| w.radar_token = "abc".into()),
+            ("about_html", |w| w.about_html = "<p>Hi</p>".into()),
         ];
         for (field, change) in changes {
             let mut changed = cfg();

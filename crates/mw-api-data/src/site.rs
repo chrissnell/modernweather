@@ -54,6 +54,9 @@ pub struct SiteBody {
     pub utc_offset_minutes: Option<i32>,
     pub stations: Roles,
     pub radar: Radar,
+    /// The "about this station" text as written in the admin UI. HTML, not plain text;
+    /// empty when none is set.
+    pub about_html: String,
     /// `altitude`'s unit code. Left out when there is no location.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     #[schema(value_type = BTreeMap<String, String>)]
@@ -96,6 +99,7 @@ pub fn site(
             enabled: website.radar_enabled,
             token: website.radar_token.clone(),
         },
+        about_html: website.about_html.clone(),
         units,
     }
 }
@@ -130,6 +134,7 @@ mod tests {
             air_quality_enabled: true,
             radar_enabled: true,
             radar_token: "abc".into(),
+            about_html: "<p>On the shed roof.</p>".into(),
             ..site(1, "backyard.test")
         }
     }
@@ -199,6 +204,7 @@ mod tests {
                 "utc_offset_minutes": denver_offset_now(),
                 "stations": {"weather": 2, "snow": 5, "air_quality": 7},
                 "radar": {"enabled": true, "token": "abc"},
+                "about_html": "<p>On the shed roof.</p>",
                 "units": {"altitude": "ft"},
             })
         );
@@ -224,6 +230,7 @@ mod tests {
                 "utc_offset_minutes": null,
                 "stations": {"weather": null, "snow": null, "air_quality": null},
                 "radar": {"enabled": false, "token": ""},
+                "about_html": "",
             })
         );
     }

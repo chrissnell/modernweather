@@ -426,6 +426,7 @@ pub fn site(id: i64, hostname: &str) -> WebsiteView {
         air_quality_enabled: false,
         radar_enabled: false,
         radar_token: String::new(),
+        about_html: String::new(),
     }
 }
 
@@ -434,6 +435,7 @@ pub fn station(id: i64, key: &str, at: Option<(f64, f64)>) -> StationView {
         id,
         key: StationKey::new(key),
         name: key.into(),
+        device_type: "davis".into(),
         enabled: true,
         latitude: at.map(|p| p.0),
         longitude: at.map(|p| p.1),

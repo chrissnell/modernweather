@@ -1534,6 +1534,7 @@ fn declare_data_website(row: &WebsiteRow) -> mw_api_data::WebsiteView {
         air_quality_enabled: row.air_quality_enabled,
         radar_enabled: row.radar_enabled,
         radar_token: row.radar_token.clone(),
+        about_html: row.about_station_html.clone(),
     }
 }
 
@@ -1543,6 +1544,7 @@ fn declare_data_station(row: &config_db::StationRow) -> mw_api_data::StationView
         id: row.id,
         key: StationKey::new(row.station_key.clone()),
         name: row.name.clone(),
+        device_type: row.kind.clone(),
         enabled: row.enabled,
         latitude: row.latitude,
         longitude: row.longitude,

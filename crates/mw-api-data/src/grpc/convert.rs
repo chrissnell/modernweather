@@ -215,6 +215,7 @@ pub fn site(body: SiteBody) -> pb::Site {
             token: body.radar.token,
         }),
         units: unit_map(&body.units),
+        about_html: body.about_html,
     }
 }
 
@@ -222,6 +223,7 @@ pub fn station(body: StationBody) -> pb::Station {
     pb::Station {
         id: body.id,
         name: body.name,
+        device_type: body.device_type,
         location: body.location.map(location),
         timezone: body.timezone,
         enabled: body.enabled,

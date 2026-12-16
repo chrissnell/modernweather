@@ -61,6 +61,9 @@ pub struct StationBody {
     pub id: i64,
     /// The station's name, as set in the admin UI.
     pub name: String,
+    /// The device type chosen in the admin UI, such as `davis`, `campbellscientific` or
+    /// `snowgauge`.
+    pub device_type: String,
     /// `null` when the station has no location set.
     #[schema(required)]
     pub location: Option<Location>,
@@ -132,6 +135,7 @@ pub async fn describe(
     StationBody {
         id: station.id,
         name: station.name.clone(),
+        device_type: station.device_type.clone(),
         location,
         timezone: station.timezone.clone(),
         enabled: station.enabled,
@@ -225,6 +229,8 @@ mod tests {
         portal.is_portal = true;
         let mut disabled = station(5, "retired", Some((40.0, -105.0)));
         disabled.enabled = false;
+        let mut gauge = station(3, "gauge", None);
+        gauge.device_type = "snowgauge".into();
         World {
             websites: vec![
                 WebsiteView {
@@ -234,12 +240,7 @@ mod tests {
                 },
                 portal,
             ],
-            stations: vec![
-                primary,
-                station(3, "gauge", None),
-                disabled,
-                station(7, "nowhere", None),
-            ],
+            stations: vec![primary, gauge, disabled, station(7, "nowhere", None)],
             snapshots: vec![(StationKey::new("backyard"), {
                 let mut r = reading("backyard", 1);
                 r.out_temp = Some(28.4);
@@ -264,6 +265,7 @@ mod tests {
         assert_eq!(ids, vec![2, 3]);
         let s = &body["stations"][0];
         assert_eq!(s["status"], json!("online"));
+        assert_eq!(s["device_type"], json!("davis"));
         assert_eq!(
             s["location"],
             json!({"latitude": 39.74, "longitude": -104.99, "altitude": 5279})
@@ -283,6 +285,7 @@ mod tests {
             .expect("a list")
             .contains(&json!("feels_like")));
         let gauge = &body["stations"][1];
+        assert_eq!(gauge["device_type"], json!("snowgauge"));
         assert_eq!(gauge["location"], json!(null));
         assert_eq!(gauge["status"], json!("offline"));
         assert_eq!(gauge["last_reading"], json!(null));

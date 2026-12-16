@@ -417,6 +417,7 @@ mod tests {
         let ids: Vec<i64> = list.stations.iter().map(|s| s.id).collect();
         assert_eq!(ids, vec![2, 3]);
         assert_eq!(list.stations[0].status, pb::StationStatus::Online as i32);
+        assert_eq!(list.stations[0].device_type, "davis");
         assert_eq!(list.stations[1].status, pb::StationStatus::Offline as i32);
 
         let many: pb::GetReadingsResponse = call(
@@ -683,6 +684,7 @@ mod tests {
             air_quality_station: Some(StationKey::new("air")),
             radar_enabled: true,
             radar_token: "abc".into(),
+            about_html: "<p>Hi</p>".into(),
             ..w.websites[1].clone()
         };
         let h = w.handlers();
@@ -699,6 +701,7 @@ mod tests {
         let radar = s.radar.expect("radar");
         assert!(radar.enabled);
         assert_eq!(radar.token, "abc");
+        assert_eq!(s.about_html, "<p>Hi</p>");
         assert_eq!(s.timezone.as_deref(), Some("America/Denver"));
         assert_eq!(
             s.utc_offset_minutes.map(i64::from),

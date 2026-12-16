@@ -55,6 +55,7 @@ curl https://backyard.example.com/data/v2/site
   "utc_offset_minutes": -420,
   "stations": { "weather": 2, "snow": 5, "air_quality": 7 },
   "radar": { "enabled": true, "token": "..." },
+  "about_html": "<p>A Davis Vantage Pro2 on the shed roof.</p>",
   "units": { "altitude": "ft" }
 }
 ```
@@ -73,6 +74,8 @@ curl https://backyard.example.com/data/v2/site
   plenty). It is `null` when there is no time zone.
 - `radar` is the website's radar setting. The token is not a secret: the website's own
   pages send it to every visitor.
+- `about_html` is the "about this station" text from the admin UI. It is HTML, so show it
+  as HTML or strip the tags. It is an empty string when none is set.
 - On a portal, every part in `stations` is `null`. Use `GET /data/v2/stations` there instead.
 
 ## Units
@@ -166,6 +169,7 @@ curl https://backyard.example.com/data/v2/stations
     {
       "id": 2,
       "name": "Backyard",
+      "device_type": "davis",
       "location": { "latitude": 39.74, "longitude": -104.99, "altitude": 5279 },
       "timezone": "America/Denver",
       "enabled": true,
@@ -179,6 +183,8 @@ curl https://backyard.example.com/data/v2/stations
 }
 ```
 
+- `device_type` is the type chosen for the station in the admin UI, such as `davis`,
+  `campbellscientific` or `snowgauge`.
 - `status` is `online` (a reading in the last 10 minutes), `stale` (in the last 24 hours)
   or `offline` (older, or never).
 - `metrics` is what the station reports, plus the values the server works out from them.

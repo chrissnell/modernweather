@@ -380,6 +380,7 @@ What this website is and which station plays each role.
 
 | Field | Type | Description |
 |---|---|---|
+| `about_html` | string | The "about this station" text as written in the admin UI. HTML, not plain text; empty when none is set. |
 | `location` | [Location](#location) or null | The primary station's; `null` when it has none, and on a portal. |
 | `radar` | [Radar](#radar) |  |
 | `stations` | [Roles](#roles) |  |
@@ -438,6 +439,7 @@ One station as a website sees it.
 
 | Field | Type | Description |
 |---|---|---|
+| `device_type` | string | The device type chosen in the admin UI, such as `davis`, `campbellscientific` or `snowgauge`. |
 | `enabled` | boolean | `false` when the station is switched off in the admin UI. |
 | `id` | integer | Never changes and is never reused. |
 | `last_reading` | time (RFC 3339) or null | The latest reading's time; `null` when there is none. |
