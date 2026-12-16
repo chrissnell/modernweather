@@ -18,11 +18,14 @@ pub mod forecast;
 pub mod grpc;
 pub mod history;
 pub mod history_cache;
+pub mod live;
 pub mod openapi;
 pub mod params;
 pub mod reading;
 pub mod reply;
+pub mod site;
 pub mod station;
+pub mod stream;
 #[cfg(test)]
 mod testing;
 

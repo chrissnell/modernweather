@@ -13,6 +13,9 @@ pub enum ApiError {
     NotFound(String),
     #[error("{0}")]
     Unavailable(String),
+    /// Too many open live streams: `503` with `Retry-After`.
+    #[error("{0}")]
+    Busy(String),
 }
 
 /// An error: a status and a short message meant for a person. The management API's shape.
@@ -29,6 +32,9 @@ pub struct ErrorBody<'a> {
 
 pub const NO_WEBSITE: &str = "This server has no website set up yet.";
 
+/// Seconds a [`ApiError::Busy`] client waits before trying again.
+const BUSY_RETRY_AFTER: &str = "30";
+
 impl ApiError {
     pub fn no_station(id: impl std::fmt::Display) -> Self {
         Self::NotFound(format!("No station {id} on this website."))
@@ -36,7 +42,7 @@ impl ApiError {
 
     pub fn summary(&self) -> &str {
         match self {
-            Self::BadRequest(s) | Self::NotFound(s) | Self::Unavailable(s) => s,
+            Self::BadRequest(s) | Self::NotFound(s) | Self::Unavailable(s) | Self::Busy(s) => s,
         }
     }
 
@@ -44,7 +50,7 @@ impl ApiError {
         match self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
-            Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unavailable(_) | Self::Busy(_) => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -52,7 +58,7 @@ impl ApiError {
         let code = match self {
             Self::BadRequest(_) => tonic::Code::InvalidArgument,
             Self::NotFound(_) => tonic::Code::NotFound,
-            Self::Unavailable(_) => tonic::Code::Unavailable,
+            Self::Unavailable(_) | Self::Busy(_) => tonic::Code::Unavailable,
         };
         tonic::Status::new(code, self.summary())
     }
@@ -71,6 +77,12 @@ impl ApiError {
             HeaderValue::from_static("application/json"),
         );
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if matches!(self, Self::Busy(_)) {
+            headers.insert(
+                header::RETRY_AFTER,
+                HeaderValue::from_static(BUSY_RETRY_AFTER),
+            );
+        }
         response
     }
 }

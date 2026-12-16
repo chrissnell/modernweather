@@ -11,15 +11,44 @@ Every endpoint is `GET`, answers JSON, and sends an `ETag`: send it back as `If-
 
 | Endpoint | What it returns |
 |---|---|
+| [`GET /data/v2/site`](#get-datav2site) | What this website is and which station plays each role. |
 | [`GET /data/v2/stations`](#get-datav2stations) | The stations this website can see. |
 | [`GET /data/v2/stations/{station}`](#get-datav2stationsstation) | One station. |
 | [`GET /data/v2/stations/{station}/reading`](#get-datav2stationsstationreading) | A station's latest reading. |
 | [`GET /data/v2/readings`](#get-datav2readings) | The latest reading of several stations at once. |
+| [`GET /data/v2/readings/stream`](#get-datav2readingsstream) | Every reading of several stations as it arrives, as Server-Sent Events. |
 | [`GET /data/v2/stations/{station}/history`](#get-datav2stationsstationhistory) | A station's readings over a time range, for charts. |
 | [`GET /data/v2/stations/{station}/forecast`](#get-datav2stationsstationforecast) | A station's forecast. |
 | [`GET /data/v2/stations/{station}/alerts`](#get-datav2stationsstationalerts) | Active weather alerts for a station's location. |
 | [`GET /data/v2/stations/{station}/almanac`](#get-datav2stationsstationalmanac) | Sunrise, sunset, the moon, and the station's records. |
 | [`GET /data/v2/metrics`](#get-datav2metrics) | Every unit's label and every metric's label, kind and history. |
+
+## GET /data/v2/site
+
+What this website is and which station plays each role.
+
+The bootstrap call for a display: the title, the primary station's location and time zone with the UTC offset in effect now, the station id of the weather, snow and air-quality roles, and the radar setting. The radar token is public, as on the website's own pages. A portal has no roles: every one is `null`, and the client lists `GET /data/v2/stations` instead.
+
+**Parameters**
+
+| Name | In | Type | Description |
+|---|---|---|---|
+| `units` | query | [UnitPreset](#unitpreset) | A preset. Without one, the website's own choice; the overrides below go on top. |
+| `temperature` | query | `degF` \| `degC` | The unit for every temperature value, on top of the preset. |
+| `speed` | query | `mph` \| `km/h` \| `m/s` \| `kn` | The unit for every speed value, on top of the preset. |
+| `pressure` | query | `inHg` \| `hPa` \| `kPa` \| `mmHg` | The unit for every pressure value, on top of the preset. |
+| `rain` | query | `in` \| `mm` | Rain amounts and evapotranspiration; rain rate follows as in/h or mm/h. |
+| `snow` | query | `in` \| `cm` \| `mm` | The unit for every snow value, on top of the preset. |
+| `distance` | query | `mi` \| `km` | The unit for every distance value, on top of the preset. |
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| `200` | [Site](#site) | `Cache-Control`: public, max-age=15. |
+| `304` | none | The request's `If-None-Match` names the current `ETag`. |
+| `400` | [Error](#error) | A parameter is wrong. The message says what to use instead. |
+| `503` | [Error](#error) | The database cannot be reached, or the website is not set up yet. |
 
 ## GET /data/v2/stations
 
@@ -96,6 +125,7 @@ What it measured and the values the server works out from it (`dew_point`, `rain
 | `snow` | query | `in` \| `cm` \| `mm` | The unit for every snow value, on top of the preset. |
 | `distance` | query | `mi` \| `km` | The unit for every distance value, on top of the preset. |
 | `metrics` | query | array of [MetricName](#metricname), comma-separated | Only these metrics, comma-separated. Without it, every metric the station has. |
+| `units_map` | query | boolean | `false` leaves each reading's `units` object out. The unit codes follow from the unit parameters, so a client that sent them may not need them back. Default `true`. |
 
 **Responses**
 
@@ -126,6 +156,7 @@ Each entry is the same as `GET /data/v2/stations/{station}/reading`.
 | `snow` | query | `in` \| `cm` \| `mm` | The unit for every snow value, on top of the preset. |
 | `distance` | query | `mi` \| `km` | The unit for every distance value, on top of the preset. |
 | `metrics` | query | array of [MetricName](#metricname), comma-separated | Only these metrics, comma-separated. Without it, every metric the station has. |
+| `units_map` | query | boolean | `false` leaves each reading's `units` object out. The unit codes follow from the unit parameters, so a client that sent them may not need them back. Default `true`. |
 
 **Responses**
 
@@ -136,6 +167,36 @@ Each entry is the same as `GET /data/v2/stations/{station}/reading`.
 | `400` | [Error](#error) | A parameter is wrong. The message says what to use instead. |
 | `404` | [Error](#error) | No such station on this website, or a station id that is not a number. |
 | `503` | [Error](#error) | The database cannot be reached, or the website is not set up yet. |
+
+## GET /data/v2/readings/stream
+
+Every reading of several stations as it arrives, as Server-Sent Events.
+
+The stream opens with each station's current reading, then sends one more each time a station reports. Each reading is one `data:` line holding the same object as an entry of `GET /data/v2/readings` (the `Reading` schema), and a `: keepalive` comment comes whenever 15 seconds pass without an event. The stream ends when the website's settings change; reconnect, then read `GET /data/v2/site` again. A station with nothing new sends nothing, and a slow client skips to the newest reading rather than falling behind.
+
+**Parameters**
+
+| Name | In | Type | Description |
+|---|---|---|---|
+| `stations` | query | array of integer, comma-separated | Station ids, comma-separated, at most 100. Without it, every station the website can see. |
+| `units` | query | [UnitPreset](#unitpreset) | A preset. Without one, the website's own choice; the overrides below go on top. |
+| `temperature` | query | `degF` \| `degC` | The unit for every temperature value, on top of the preset. |
+| `speed` | query | `mph` \| `km/h` \| `m/s` \| `kn` | The unit for every speed value, on top of the preset. |
+| `pressure` | query | `inHg` \| `hPa` \| `kPa` \| `mmHg` | The unit for every pressure value, on top of the preset. |
+| `rain` | query | `in` \| `mm` | Rain amounts and evapotranspiration; rain rate follows as in/h or mm/h. |
+| `snow` | query | `in` \| `cm` \| `mm` | The unit for every snow value, on top of the preset. |
+| `distance` | query | `mi` \| `km` | The unit for every distance value, on top of the preset. |
+| `metrics` | query | array of [MetricName](#metricname), comma-separated | Only these metrics, comma-separated. Without it, every metric the station has. |
+| `units_map` | query | boolean | `false` leaves each reading's `units` object out. The unit codes follow from the unit parameters, so a client that sent them may not need them back. Default `true`. |
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| `200` | none | One `data: {…}` event per reading, each a `Reading`, and a `: keepalive` comment at most 15 seconds after the last chunk. Ends on a settings change. `Cache-Control`: no-cache. |
+| `400` | [Error](#error) | A parameter is wrong. The message says what to use instead. |
+| `404` | [Error](#error) | No such station on this website, or a station id that is not a number. |
+| `503` | [Error](#error) | Too many live streams are open on this website (retry after `Retry-After` seconds, polling `GET /data/v2/readings` meanwhile), or the website is not set up yet. |
 
 ## GET /data/v2/stations/{station}/history
 
@@ -184,6 +245,9 @@ Daily for ten days, or hourly for the next 24 hours.
 |---|---|---|---|
 | `station` (required) | path | integer | The station's id, from `GET /data/v2/stations`. It never changes and is never reused. Anything else, or a station this website cannot see, is `404`. |
 | `span` | query | `daily` \| `hourly` | `daily` (the default), ten days; or `hourly`, the next 24 hours. |
+| `days` | query | integer | Only the first this many days, 1 to 10. For the daily forecast only. |
+| `hours` | query | integer | Only the first this many hours, 1 to 24. For `span=hourly` only. |
+| `fields` | query | array of [ForecastField](#forecastfield), comma-separated | Only these period keys, and their units, are sent. Without it, every key is. |
 | `units` | query | [UnitPreset](#unitpreset) | A preset. Without one, the website's own choice; the overrides below go on top. |
 | `temperature` | query | `degF` \| `degC` | The unit for every temperature value, on top of the preset. |
 | `speed` | query | `mph` \| `km/h` \| `m/s` \| `kn` | The unit for every speed value, on top of the preset. |
@@ -196,7 +260,7 @@ Daily for ten days, or hourly for the next 24 hours.
 
 | Status | Body | Description |
 |---|---|---|
-| `200` | [Forecast](#forecast) | `Cache-Control`: public, max-age=60. |
+| `200` | [ForecastAnswer](#forecastanswer) | `Cache-Control`: public, max-age=60. |
 | `304` | none | The request's `If-None-Match` names the current `ETag`. |
 | `400` | [Error](#error) | A parameter is wrong. The message says what to use instead. |
 | `404` | [Error](#error) | No such station on this website, or a station id that is not a number. |
@@ -310,6 +374,56 @@ The unit for every distance value, on top of the preset.
 
 One of: `mi`, `km`.
 
+### Site
+
+What this website is and which station plays each role.
+
+| Field | Type | Description |
+|---|---|---|
+| `location` | [Location](#location) or null | The primary station's; `null` when it has none, and on a portal. |
+| `radar` | [Radar](#radar) |  |
+| `stations` | [Roles](#roles) |  |
+| `timezone` | string or null | The primary station's IANA zone, such as `America/Denver`; `null` when not set. |
+| `title` | string | The website's page title, or its name. |
+| `units` (optional) | object of string by key | `altitude`'s unit code. Left out when there is no location. |
+| `utc_offset_minutes` | integer or null | `timezone`'s offset from UTC in effect now; `null` without a zone this server knows. |
+
+### Location
+
+| Field | Type | Description |
+|---|---|---|
+| `altitude` | number or null | In the unit `units.altitude` names: feet for `us`, otherwise metres. |
+| `latitude` | number | Degrees north. |
+| `longitude` | number | Degrees east. |
+
+### Radar
+
+The website's radar setting.
+
+| Field | Type | Description |
+|---|---|---|
+| `enabled` | boolean |  |
+| `token` | string | The radar tile provider's token. Public: the website's own pages send it. |
+
+### Roles
+
+The station id playing each role; `null` when the website has none for it.
+
+| Field | Type | Description |
+|---|---|---|
+| `air_quality` | integer or null | The air-quality station, when the website shows air quality. |
+| `snow` | integer or null | The snow station, when the website shows snow. |
+| `weather` | integer or null | The website's primary station. |
+
+### Error
+
+An error: a status and a short message meant for a person. The management API's shape.
+
+| Field | Type | Description |
+|---|---|---|
+| `detail` | string or null | Always `null` here; the management API fills it. |
+| `summary` | string | What went wrong, and what to use instead where there is a fix. |
+
 ### Stations
 
 `GET /data/v2/stations`.
@@ -334,14 +448,6 @@ One station as a website sees it.
 | `timezone` | string or null | An IANA zone such as `America/Denver`; `null` when not set. |
 | `units` (optional) | object of string by key | `altitude`'s unit code. Left out when there is no location. |
 | `website` (optional) | [SiteLink](#sitelink) | Left out when the station has no website of its own. |
-
-### Location
-
-| Field | Type | Description |
-|---|---|---|
-| `altitude` | number or null | In the unit `units.altitude` names: feet for `us`, otherwise metres. |
-| `latitude` | number | Degrees north. |
-| `longitude` | number | Degrees east. |
 
 ### MetricName
 
@@ -368,15 +474,6 @@ The station's own website.
 | `title` | string | The website's page title, or its name. |
 | `url` | string |  |
 
-### Error
-
-An error: a status and a short message meant for a person. The management API's shape.
-
-| Field | Type | Description |
-|---|---|---|
-| `detail` | string or null | Always `null` here; the management API fills it. |
-| `summary` | string | What went wrong, and what to use instead where there is a fix. |
-
 ### Reading
 
 One station's reading as served.
@@ -385,16 +482,7 @@ One station's reading as served.
 |---|---|---|
 | `station` | integer | The station's id. |
 | `time` | time (RFC 3339) or null | `null` when the station has not reported for 24 hours. |
-| `units` | object of string by key | Each value's unit code, keyed as `values` is. `GET /data/v2/metrics` gives each code's label. |
-| `values` | object of [ServedValue](#servedvalue) by key | By metric name; `null` when the station reports the metric but has no current value. |
-
-### Values
-
-Values by metric name, and each one's unit code.
-
-| Field | Type | Description |
-|---|---|---|
-| `units` | object of string by key | Each value's unit code, keyed as `values` is. `GET /data/v2/metrics` gives each code's label. |
+| `units` (optional) | object of string by key | Each value's unit code, keyed as `values` is. `GET /data/v2/metrics` gives each code's label. Left out with `units_map=false`. |
 | `values` | object of [ServedValue](#servedvalue) by key | By metric name; `null` when the station reports the metric but has no current value. |
 
 ### ServedValue
@@ -447,6 +535,22 @@ One metric's columns, one per summary it keeps, each as long as `time`; null for
 
 One of: `daily`, `hourly`.
 
+### ForecastField
+
+A key of each forecast period.
+
+<details><summary>17 values</summary>
+
+`date`, `time`, `high_temp`, `low_temp`, `temp`, `feels_like_high`, `feels_like_low`, `pop`, `precipitation`, `ice`, `snow`, `wind_speed`, `wind_gust`, `wind_dir`, `weather`, `weather_code`, `icon`
+
+</details>
+
+### ForecastAnswer
+
+`Forecast` without `fields=`, or `ForecastFields` with it.
+
+[Forecast](#forecast) or [ForecastFields](#forecastfields)
+
 ### Forecast
 
 | Field | Type | Description |
@@ -462,6 +566,7 @@ One day or hour. Anything the forecast provider did not give is `null`.
 
 | Field | Type | Description |
 |---|---|---|
+| `date` | string or null | The period's calendar date where the forecast is, as the provider wrote it. |
 | `feels_like_high` | number or null |  |
 | `feels_like_low` | number or null |  |
 | `high_temp` | number or null |  |
@@ -478,6 +583,41 @@ One day or hour. Anything the forecast provider did not give is `null`.
 | `wind_dir` | number or null |  |
 | `wind_gust` | number or null |  |
 | `wind_speed` | number or null |  |
+
+### ForecastFields
+
+A forecast asked for with `fields=`: each period has only the keys named, and `units` only their units.
+
+| Field | Type | Description |
+|---|---|---|
+| `periods` | array of [PeriodFields](#periodfields) |  |
+| `station` | integer | The station's id. |
+| `units` | object of string by key | Each period field's unit code. |
+| `updated` | time (RFC 3339) or null | When the forecast was fetched. |
+
+### PeriodFields
+
+A period cut down by `fields=`: only the keys named are present, in the order `Period` lists them.
+
+| Field | Type | Description |
+|---|---|---|
+| `date` (optional) | string or null | The period's calendar date where the forecast is, as the provider wrote it. |
+| `feels_like_high` (optional) | number or null |  |
+| `feels_like_low` (optional) | number or null |  |
+| `high_temp` (optional) | number or null |  |
+| `ice` (optional) | number or null |  |
+| `icon` (optional) | string or null | The Weather Icons glyph for the weather. |
+| `low_temp` (optional) | number or null |  |
+| `pop` (optional) | number or null | Chance of precipitation, %. |
+| `precipitation` (optional) | number or null |  |
+| `snow` (optional) | number or null |  |
+| `temp` (optional) | number or null |  |
+| `time` (optional) | time (RFC 3339) or null |  |
+| `weather` (optional) | string or null | In words, such as `Snow Showers`. |
+| `weather_code` (optional) | string or null | The provider's coded weather, such as `S:R:S`. |
+| `wind_dir` (optional) | number or null |  |
+| `wind_gust` (optional) | number or null |  |
+| `wind_speed` (optional) | number or null |  |
 
 ### Alerts
 

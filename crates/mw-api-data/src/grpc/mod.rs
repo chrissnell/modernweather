@@ -25,10 +25,11 @@ use tonic::Status;
 use crate::component::{Handlers, RouteState};
 use crate::config::WebsiteView;
 use crate::error::ApiError;
-use crate::{alerts, almanac, catalogue, forecast, history, reading, station};
+use crate::{alerts, almanac, catalogue, forecast, history, reading, site, station};
 
 pub const SERVICE: &str = "modernweather.data.v2.WeatherData";
 
+pub const GET_SITE: &str = "/modernweather.data.v2.WeatherData/GetSite";
 pub const LIST_STATIONS: &str = "/modernweather.data.v2.WeatherData/ListStations";
 pub const GET_STATION: &str = "/modernweather.data.v2.WeatherData/GetStation";
 pub const GET_READING: &str = "/modernweather.data.v2.WeatherData/GetReading";
@@ -44,7 +45,8 @@ pub const MAX_REQUEST: usize = 64 * 1024;
 
 pub const WATCH_READINGS: &str = "/modernweather.data.v2.WeatherData/WatchReadings";
 
-pub const PATHS: [&str; 10] = [
+pub const PATHS: [&str; 11] = [
+    GET_SITE,
     LIST_STATIONS,
     GET_STATION,
     GET_READING,
@@ -59,6 +61,7 @@ pub const PATHS: [&str; 10] = [
 
 pub fn routes() -> Router<Arc<RouteState>> {
     Router::new()
+        .route(GET_SITE, rpc(get_site))
         .route(LIST_STATIONS, rpc(list_stations))
         .route(GET_STATION, rpc(get_station))
         .route(GET_READING, rpc(get_reading))
@@ -136,6 +139,15 @@ where
     }
 }
 
+async fn get_site(
+    h: Arc<Handlers>,
+    website: WebsiteView,
+    req: pb::GetSiteRequest,
+) -> Result<pb::Site, ApiError> {
+    let choice = convert::units(&website, req.units.as_ref())?;
+    Ok(convert::site(site::site(&h, &website, &choice, Utc::now())))
+}
+
 async fn list_stations(
     h: Arc<Handlers>,
     website: WebsiteView,
@@ -167,7 +179,7 @@ async fn get_reading(
     let s = h.station_by_id(&website, req.station)?;
     let choice = convert::units(&website, req.units.as_ref())?;
     let only = convert::metrics(&req.metrics)?;
-    let body = reading::reading(&h, &website, s, &choice, only.as_deref()).await;
+    let body = reading::reading(&h, &website, s, &choice, only.as_deref(), true).await;
     Ok(convert::reading(body))
 }
 
@@ -181,7 +193,7 @@ async fn get_readings(
     let ids = convert::station_ids(&req.stations)?;
     let mut readings = Vec::new();
     for s in reading::named(&h, &website, ids.as_deref())? {
-        let body = reading::reading(&h, &website, s, &choice, only.as_deref()).await;
+        let body = reading::reading(&h, &website, s, &choice, only.as_deref(), true).await;
         readings.push(convert::reading(body));
     }
     Ok(pb::GetReadingsResponse { readings })
@@ -252,6 +264,7 @@ mod tests {
     fn each_method_path_is_the_schemas_package_service_and_method() {
         assert_eq!(SERVICE, "modernweather.data.v2.WeatherData");
         let names = [
+            "GetSite",
             "ListStations",
             "GetStation",
             "GetReading",
@@ -470,6 +483,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_forecast_period_carries_its_local_date() {
+        let mut db = Db::default();
+        db.forecasts.insert(
+            (StationKey::new("backyard"), 240),
+            mw_component::Forecast {
+                updated_at: "2026-10-28T15:45:12Z".parse().expect("an instant"),
+                data: r#"[{"dateTimeISO": "2026-10-30T00:00:00+10:00", "maxTempF": 46},
+                          {"maxTempF": 40}]"#
+                    .into(),
+            },
+        );
+        let h = World {
+            db: Some(db),
+            ..world()
+        }
+        .handlers();
+        let f: pb::Forecast = call(
+            &h,
+            "backyard.test",
+            GET_FORECAST,
+            &pb::GetForecastRequest {
+                station: 2,
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()
+        .await;
+        assert_eq!(f.periods[0].date.as_deref(), Some("2026-10-30"));
+        assert_eq!(f.periods[0].high_temp, Some(46.0));
+        assert_eq!(f.periods[1].date, None);
+    }
+
+    #[tokio::test]
     async fn the_catalog_lists_units_and_metrics() {
         let h = world().handlers();
         let c: pb::Catalog = call(&h, "backyard.test", GET_CATALOG, &pb::GetCatalogRequest {})
@@ -616,5 +663,49 @@ mod tests {
         )
         .await;
         assert_eq!(c.code().await, Code::OutOfRange);
+    }
+
+    #[tokio::test]
+    async fn a_site_is_the_json_sites_roles_location_and_radar() {
+        let mut backyard = station(2, "backyard", Some((39.7, -105.0)));
+        backyard.altitude_m = Some(1609.0);
+        let mut w = World {
+            stations: vec![
+                backyard,
+                station(3, "gauge", Some((39.6, -105.9))),
+                station(4, "air", None),
+            ],
+            ..world()
+        };
+        w.websites[1] = WebsiteView {
+            snow_station: Some(StationKey::new("gauge")),
+            snow_enabled: true,
+            air_quality_station: Some(StationKey::new("air")),
+            radar_enabled: true,
+            radar_token: "abc".into(),
+            ..w.websites[1].clone()
+        };
+        let h = w.handlers();
+        let (_, _, json) = get(&h, "metric.test", "/data/v2/site", &[]).await;
+        let s: pb::Site = call(&h, "metric.test", GET_SITE, &pb::GetSiteRequest::default())
+            .await
+            .ok()
+            .await;
+        assert_eq!(s.title, json["title"].as_str().expect("a title"));
+        let roles = s.stations.expect("roles");
+        assert_eq!(roles.weather, Some(2));
+        assert_eq!(roles.snow, Some(3));
+        assert_eq!(roles.air_quality, None);
+        let radar = s.radar.expect("radar");
+        assert!(radar.enabled);
+        assert_eq!(radar.token, "abc");
+        assert_eq!(s.timezone.as_deref(), Some("America/Denver"));
+        assert_eq!(
+            s.utc_offset_minutes.map(i64::from),
+            json["utc_offset_minutes"].as_i64()
+        );
+        let location = s.location.expect("a location");
+        assert_eq!(location.altitude, json["location"]["altitude"].as_f64());
+        assert_eq!(s.units["altitude"], pb::Unit::M as i32);
     }
 }

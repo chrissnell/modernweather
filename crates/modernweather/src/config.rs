@@ -1530,6 +1530,10 @@ fn declare_data_website(row: &WebsiteRow) -> mw_api_data::WebsiteView {
                 ("distance", u.distance.as_deref()),
             ],
         ),
+        snow_enabled: row.snow_enabled,
+        air_quality_enabled: row.air_quality_enabled,
+        radar_enabled: row.radar_enabled,
+        radar_token: row.radar_token.clone(),
     }
 }
 

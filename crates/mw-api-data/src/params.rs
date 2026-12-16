@@ -2,12 +2,14 @@
 //! can act on.
 
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 
 use chrono::{DateTime, Duration, Utc};
 use mw_types::units::{Preset, UnitChoice};
 use mw_types::{Strategy, DERIVED, METRICS, QUANTITIES};
 
 use crate::error::ApiError;
+use crate::forecast::Period;
 
 /// A decoded query string. An empty value reads as absent.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -269,6 +271,60 @@ pub fn aggregate_list<'a>(
         }
     }
     Ok(out)
+}
+
+/// `units_map`: whether readings carry their unit codes. Without it, they do.
+pub fn units_map(q: &Query) -> Result<bool, ApiError> {
+    match q.get("units_map") {
+        None | Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(other) => Err(bad(format!(
+            "'{other}' is not a units_map choice. Use true or false."
+        ))),
+    }
+}
+
+/// A count named `name`, such as `days=7`, within `range`.
+pub fn count(
+    q: &Query,
+    name: &str,
+    range: RangeInclusive<usize>,
+) -> Result<Option<usize>, ApiError> {
+    let Some(raw) = q.get(name) else {
+        return Ok(None);
+    };
+    raw.parse::<usize>()
+        .ok()
+        .filter(|n| range.contains(n))
+        .map(Some)
+        .ok_or_else(|| {
+            bad(format!(
+                "'{raw}' is not a number of {name} the forecast has. Use {name} between {} and {}.",
+                range.start(),
+                range.end()
+            ))
+        })
+}
+
+/// `fields`, a comma list of forecast period keys, without repeats.
+pub fn fields(q: &Query) -> Result<Option<Vec<&'static str>>, ApiError> {
+    let Some(raw) = q.get("fields") else {
+        return Ok(None);
+    };
+    let valid = &Period::FIELDS;
+    let mut out = Vec::new();
+    for name in comma(raw) {
+        let key = valid.iter().find(|k| **k == name).ok_or_else(|| {
+            bad(format!(
+                "There is no forecast field called '{name}'. Use one of: {}.",
+                valid.join(", ")
+            ))
+        })?;
+        if !out.contains(key) {
+            out.push(*key);
+        }
+    }
+    Ok(Some(out))
 }
 
 fn bad(summary: String) -> ApiError {

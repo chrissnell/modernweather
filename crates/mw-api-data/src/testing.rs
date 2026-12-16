@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use axum::body::Body;
+use axum::body::{Body, BodyDataStream};
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use chrono::{DateTime, Utc};
 use mw_component::{
@@ -358,6 +358,11 @@ impl World {
 
     /// The handlers, and the means to publish new snapshots to live feeds.
     pub fn live(self) -> (Arc<Handlers>, Live) {
+        self.live_with_limit(crate::stream::MAX_STREAMS)
+    }
+
+    /// [`World::live`], with at most `limit` open streams per website.
+    pub fn live_with_limit(self, limit: usize) -> (Arc<Handlers>, Live) {
         let mut table = SnapshotTable::new();
         for (station, reading) in &self.snapshots {
             for w in &self.websites {
@@ -383,6 +388,7 @@ impl World {
             watches,
         });
         let db = self.db.map(Arc::new);
+        let streams = crate::stream::Streams::new(self.websites.iter().map(|w| w.id), limit);
         let handlers = Arc::new(Handlers {
             directory: Arc::new(Directory::new(
                 self.websites,
@@ -399,6 +405,7 @@ impl World {
             snow: Source::Fixed(db.map(|d| d as Arc<dyn SnowCache>)),
             history_cache: crate::history_cache::HistoryCache::new(),
             stop: tokio_util::sync::CancellationToken::new(),
+            streams,
         });
         (handlers, Live(snapshots))
     }
@@ -415,6 +422,10 @@ pub fn site(id: i64, hostname: &str) -> WebsiteView {
         snow_station: None,
         air_quality_station: None,
         units: UnitChoice::from_preset(Preset::Us),
+        snow_enabled: false,
+        air_quality_enabled: false,
+        radar_enabled: false,
+        radar_token: String::new(),
     }
 }
 
@@ -446,6 +457,22 @@ pub async fn get(
     path: &str,
     request: &[(header::HeaderName, &str)],
 ) -> (StatusCode, HeaderMap, serde_json::Value) {
+    let (status, headers, bytes) = get_bytes(h, host, path, request).await;
+    let json = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("json")
+    };
+    (status, headers, json)
+}
+
+/// [`get`], with the body as sent.
+pub async fn get_bytes(
+    h: &Arc<Handlers>,
+    host: &str,
+    path: &str,
+    request: &[(header::HeaderName, &str)],
+) -> (StatusCode, HeaderMap, axum::body::Bytes) {
     let state = Arc::new(RouteState::new());
     state.install(Arc::clone(h));
     let mut builder = Request::builder().uri(path).header(header::HOST, host);
@@ -461,12 +488,31 @@ pub async fn get(
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
         .await
         .expect("a body");
-    let json = if bytes.is_empty() {
-        serde_json::Value::Null
-    } else {
-        serde_json::from_slice(&bytes).expect("json")
-    };
-    (status, headers, json)
+    (status, headers, bytes)
+}
+
+/// `GET path` through the real router, with the body left open as a stream of chunks.
+pub async fn open(
+    h: &Arc<Handlers>,
+    host: &str,
+    path: &str,
+    request: &[(header::HeaderName, &str)],
+) -> (StatusCode, HeaderMap, BodyDataStream) {
+    let state = Arc::new(RouteState::new());
+    state.install(Arc::clone(h));
+    let mut builder = Request::builder().uri(path).header(header::HOST, host);
+    for (name, value) in request {
+        builder = builder.header(name, *value);
+    }
+    let response = crate::routes(state)
+        .oneshot(builder.body(Body::empty()).expect("a request"))
+        .await
+        .expect("infallible");
+    (
+        response.status(),
+        response.headers().clone(),
+        response.into_body().into_data_stream(),
+    )
 }
 
 /// One gRPC call through the real router, with `host` as the request's authority.

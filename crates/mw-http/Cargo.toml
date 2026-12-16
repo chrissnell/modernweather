@@ -35,6 +35,8 @@ secrecy.workspace = true
 # without a lock (**D-28**, **D-32**).
 arc-swap.workspace = true
 tokio.workspace = true
+# Keepalive and the unacknowledged-data limit on listening sockets; see `socket::listen_on`.
+socket2.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 

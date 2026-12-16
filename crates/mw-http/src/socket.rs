@@ -425,10 +425,43 @@ async fn tls_or_plain(
     })
 }
 
+/// A client that vanishes without closing (power cut, Wi-Fi gone) sends no FIN or RST, and a
+/// write to it only fails once TCP gives up retransmitting: about 15 minutes on Linux. Until
+/// then it holds its connection, and for `/data/v2/readings/stream` one of the website's
+/// stream places. These bound that.
+///
+/// Keepalive probes an idle connection after a minute of silence, every 15 s, four times. The
+/// user timeout (Linux only; other systems have no equivalent) drops a connection whose sent
+/// data has gone unacknowledged for a minute, which is the stream's case: its 15 s keepalive
+/// comment is never idle. Neither touches a slow but live client, which still acknowledges what
+/// it receives and answers probes, however long its request takes.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const KEEPALIVE_PROBES: u32 = 4;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const UNACKED_LIMIT: Duration = Duration::from_secs(60);
+
+/// Set on the listening socket. Linux copies all of it to each accepted connection; macOS
+/// copies only the keepalive switch, so there a connection keeps the system's two-hour idle.
+/// The server runs on Linux; macOS is for development.
+fn find_vanished_peers(listener: &TcpListener) -> io::Result<()> {
+    let sock = socket2::SockRef::from(listener);
+    sock.set_tcp_keepalive(
+        &socket2::TcpKeepalive::new()
+            .with_time(KEEPALIVE_IDLE)
+            .with_interval(KEEPALIVE_INTERVAL)
+            .with_retries(KEEPALIVE_PROBES),
+    )?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    sock.set_tcp_user_timeout(Some(UNACKED_LIMIT))?;
+    Ok(())
+}
+
 async fn listen_on(addr: SocketAddr) -> Result<(TcpListener, SocketAddr), HttpError> {
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|source| HttpError::Bind { addr, source })?;
+    find_vanished_peers(&listener).map_err(|source| HttpError::Bind { addr, source })?;
     // `0.0.0.0:0` is a legitimate request and the kernel chooses the port, so the bound
     // address is read back rather than echoed.
     let bound = listener
@@ -1084,6 +1117,35 @@ mod tests {
         assert_ne!(bound.local_addr().port(), 0, "port 0 is read back");
         assert_ne!(bound.grpc_addr().port(), 0);
         assert_eq!(bound.redirect_addr(), None);
+    }
+
+    /// A peer that vanishes without closing is noticed in bounded time: every accepted
+    /// connection carries keepalive and, on Linux, a user timeout.
+    #[tokio::test]
+    async fn accepted_connections_find_a_vanished_peer() {
+        let (listener, addr) = listen_on((Ipv4Addr::LOCALHOST, 0).into())
+            .await
+            .expect("binds");
+        let _client = TcpStream::connect(addr).await.expect("connects");
+        let (accepted, _) = listener.accept().await.expect("accepts");
+        let sock = socket2::SockRef::from(&accepted);
+        assert!(sock.keepalive().expect("readable"), "keepalive is on");
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            assert_eq!(sock.tcp_keepalive_time().expect("readable"), KEEPALIVE_IDLE);
+            assert_eq!(
+                sock.tcp_keepalive_interval().expect("readable"),
+                KEEPALIVE_INTERVAL
+            );
+            assert_eq!(
+                sock.tcp_keepalive_retries().expect("readable"),
+                KEEPALIVE_PROBES
+            );
+            assert_eq!(
+                sock.tcp_user_timeout().expect("readable"),
+                Some(UNACKED_LIMIT)
+            );
+        }
     }
 
     #[tokio::test]

@@ -87,15 +87,21 @@ pub struct StationBody {
     pub units: BTreeMap<&'static str, &'static str>,
 }
 
-/// One station as a website sees it.
-pub async fn describe(
-    h: &Handlers,
-    website: &WebsiteView,
+/// The website's page title, or its name.
+pub(crate) fn title(website: &WebsiteView) -> String {
+    if website.page_title.is_empty() {
+        website.name.clone()
+    } else {
+        website.page_title.clone()
+    }
+}
+
+/// The station's location in `choice`'s altitude unit, and the `units` object naming it:
+/// empty when there is no location or no altitude.
+pub(crate) fn location(
     station: &StationView,
     choice: &UnitChoice,
-    now: DateTime<Utc>,
-) -> StationBody {
-    let cur = current(h, website, station).await;
+) -> (Option<Location>, BTreeMap<&'static str, &'static str>) {
     let mut units = BTreeMap::new();
     let location = station.position().map(|(latitude, longitude)| Location {
         latitude,
@@ -106,12 +112,21 @@ pub async fn describe(
             v
         }),
     });
+    (location, units)
+}
+
+/// One station as a website sees it.
+pub async fn describe(
+    h: &Handlers,
+    website: &WebsiteView,
+    station: &StationView,
+    choice: &UnitChoice,
+    now: DateTime<Utc>,
+) -> StationBody {
+    let cur = current(h, website, station).await;
+    let (location, units) = location(station, choice);
     let website_link = h.directory.website_of_station(station).map(|w| SiteLink {
-        title: if w.page_title.is_empty() {
-            w.name.clone()
-        } else {
-            w.page_title.clone()
-        },
+        title: title(w),
         url: h.directory.url_of(w),
     });
     StationBody {
@@ -138,7 +153,7 @@ pub async fn list(h: &Handlers, website: &WebsiteView, choice: &UnitChoice) -> V
     out
 }
 
-fn tag(website: &WebsiteView, choice: &UnitChoice) -> Tag {
+pub(crate) fn tag(website: &WebsiteView, choice: &UnitChoice) -> Tag {
     let mut t = Tag::new();
     t.add(website.id.get()).add(choice.key());
     t

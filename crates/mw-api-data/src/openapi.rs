@@ -11,8 +11,10 @@ use std::borrow::Cow;
 
 use mw_types::units::Preset;
 use mw_types::{DERIVED, METRICS, QUANTITIES};
-use utoipa::openapi::schema::{ObjectBuilder, Schema, SchemaType, Type};
-use utoipa::openapi::RefOr;
+use utoipa::openapi::schema::{
+    AnyOfBuilder, ArrayBuilder, ObjectBuilder, Schema, SchemaType, Type,
+};
+use utoipa::openapi::{Ref, RefOr};
 use utoipa::{PartialSchema, ToSchema};
 
 use crate::params::{aggregate_name, AGGREGATES};
@@ -83,6 +85,16 @@ registry_schema!(
 );
 
 registry_schema!(
+    /// A forecast period's key, for `fields=`.
+    ForecastField,
+    "ForecastField",
+    string_enum(
+        "A key of each forecast period.",
+        crate::forecast::Period::FIELDS,
+    )
+);
+
+registry_schema!(
     /// A served value: a number, text, an RFC 3339 time, or `null` for no value.
     ServedValue,
     "ServedValue",
@@ -95,6 +107,65 @@ registry_schema!(
         .description(Some(
             "A number in the unit `units` names for it, text, an RFC 3339 time, or null \
              for no value.",
+        ))
+        .into()
+);
+
+/// `schema` as an object, which every derived body schema is.
+fn object(schema: RefOr<Schema>) -> utoipa::openapi::schema::Object {
+    match schema {
+        RefOr::T(Schema::Object(o)) => o,
+        _ => unreachable!("a derived struct's schema is an object"),
+    }
+}
+
+registry_schema!(
+    /// A forecast period cut down by `fields=`: [`crate::forecast::Period`] with every key
+    /// optional.
+    PeriodFields,
+    "PeriodFields",
+    {
+        let mut o = object(<crate::forecast::Period as PartialSchema>::schema());
+        o.required.clear();
+        o.description = Some(
+            "A period cut down by `fields=`: only the keys named are present, in the \
+             order `Period` lists them."
+                .into(),
+        );
+        RefOr::T(Schema::Object(o))
+    }
+);
+
+registry_schema!(
+    /// A forecast cut down by `fields=`.
+    ForecastFields,
+    "ForecastFields",
+    {
+        let mut o = object(<crate::forecast::ForecastBody as PartialSchema>::schema());
+        o.properties.insert(
+            "periods".into(),
+            ArrayBuilder::new()
+                .items(Ref::from_schema_name(PeriodFields::name()))
+                .into(),
+        );
+        o.description = Some(
+            "A forecast asked for with `fields=`: each period has only the keys named, and \
+             `units` only their units."
+                .into(),
+        );
+        RefOr::T(Schema::Object(o))
+    }
+);
+
+registry_schema!(
+    /// The forecast's answer: whole, or narrowed by `fields=`.
+    ForecastAnswer,
+    "ForecastAnswer",
+    AnyOfBuilder::new()
+        .item(Ref::from_schema_name(crate::forecast::ForecastBody::name()))
+        .item(Ref::from_schema_name(ForecastFields::name()))
+        .description(Some(
+            "`Forecast` without `fields=`, or `ForecastFields` with it.",
         ))
         .into()
 );
@@ -158,6 +229,19 @@ pub struct MetricsParam {
     metrics: Option<String>,
 }
 
+/// `units_map=`. Parsed by [`crate::params::units_map`].
+#[derive(Debug, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[expect(
+    dead_code,
+    reason = "a schema declaration; the handlers parse the raw query"
+)]
+pub struct UnitsMapParam {
+    /// `false` leaves each reading's `units` object out. The unit codes follow from the
+    /// unit parameters, so a client that sent them may not need them back. Default `true`.
+    units_map: Option<bool>,
+}
+
 /// `stations=`, a comma list. Parsed by [`crate::params::stations`].
 #[derive(Debug, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -183,6 +267,25 @@ pub struct SpanParam {
     /// `daily` (the default), ten days; or `hourly`, the next 24 hours.
     #[param(value_type = Option<crate::forecast::Span>)]
     span: Option<String>,
+}
+
+/// The forecast's narrowing options. Parsed by [`crate::forecast::handle`].
+#[derive(Debug, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[expect(
+    dead_code,
+    reason = "a schema declaration; the handlers parse the raw query"
+)]
+pub struct ForecastParams {
+    /// Only the first this many days, 1 to 10. For the daily forecast only.
+    #[param(minimum = 1, maximum = 10)]
+    days: Option<u32>,
+    /// Only the first this many hours, 1 to 24. For `span=hourly` only.
+    #[param(minimum = 1, maximum = 24)]
+    hours: Option<u32>,
+    /// Only these period keys, and their units, are sent. Without it, every key is.
+    #[param(value_type = Option<Vec<ForecastField>>, style = Form, explode = false)]
+    fields: Option<String>,
 }
 
 /// History's range, step and summaries. Parsed by [`crate::history::plan`].
@@ -253,10 +356,12 @@ pub enum NotModified {
                        `cargo xtask data-schema`. DO NOT EDIT."
     ),
     paths(
+        crate::component::site,
         crate::component::stations,
         crate::component::station,
         crate::component::reading,
         crate::component::readings,
+        crate::component::readings_stream,
         crate::component::history,
         crate::component::forecast,
         crate::component::alerts,
@@ -267,6 +372,10 @@ pub enum NotModified {
         MetricName,
         UnitPreset,
         Aggregate,
+        ForecastField,
+        PeriodFields,
+        ForecastFields,
+        ForecastAnswer,
         ServedValue,
         TemperatureUnit,
         SpeedUnit,
@@ -275,6 +384,9 @@ pub enum NotModified {
         SnowUnit,
         DistanceUnit,
         crate::error::ErrorBody,
+        crate::site::SiteBody,
+        crate::site::Roles,
+        crate::site::Radar,
         crate::station::Stations,
         crate::station::StationBody,
         crate::station::Status,
@@ -357,7 +469,7 @@ mod tests {
     #[test]
     fn every_path_is_under_data_v2() {
         let doc = ApiDoc::openapi();
-        assert_eq!(doc.paths.paths.len(), 9);
+        assert_eq!(doc.paths.paths.len(), 11);
         for path in doc.paths.paths.keys() {
             assert!(path.starts_with("/data/v2/"), "{path}");
         }
@@ -445,6 +557,7 @@ mod tests {
 
     /// Requests that between them reach every path, the `null`s and each error status.
     const REQUESTS: &[(&str, u16)] = &[
+        ("/data/v2/site", 200),
         ("/data/v2/stations", 200),
         ("/data/v2/stations?units=metric", 200),
         ("/data/v2/stations/2", 200),
@@ -459,7 +572,10 @@ mod tests {
         ("/data/v2/stations/2/reading?speed=degC", 400),
         ("/data/v2/stations/3/reading", 200),
         ("/data/v2/readings", 200),
+        ("/data/v2/stations/2/reading?units_map=false", 200),
         ("/data/v2/readings?stations=3,2", 200),
+        ("/data/v2/readings?units_map=false", 200),
+        ("/data/v2/readings/stream?stations=99", 404),
         ("/data/v2/stations/2/history?range=3h&metrics=out_temp", 200),
         (
             "/data/v2/stations/2/history?range=3h&metrics=out_temp&aggregates=max",
@@ -472,6 +588,13 @@ mod tests {
         ("/data/v2/stations/2/forecast", 200),
         ("/data/v2/stations/2/forecast?span=hourly&units=uk", 200),
         ("/data/v2/stations/2/forecast?span=weekly", 400),
+        ("/data/v2/stations/2/forecast?days=3", 200),
+        ("/data/v2/stations/2/forecast?days=7&fields=date,pop", 200),
+        (
+            "/data/v2/stations/2/forecast?span=hourly&hours=5&fields=time,temp",
+            200,
+        ),
+        ("/data/v2/stations/2/forecast?days=11", 400),
         ("/data/v2/stations/2/alerts", 200),
         ("/data/v2/stations/2/almanac?units=metric", 200),
         ("/data/v2/stations/3/almanac", 200),
@@ -507,6 +630,31 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(reached, documented, "a documented path no request reached");
+    }
+
+    /// The forecast's 200 is `anyOf`, which a whole forecast missing a key would still pass
+    /// through `ForecastFields`: hold whole answers to `Forecast` itself.
+    #[tokio::test]
+    async fn a_whole_forecast_matches_forecast_and_a_narrowed_one_does_not() {
+        let doc = doc();
+        let h = world().handlers();
+        let forecast = json!({"$ref": "#/components/schemas/Forecast"});
+        for path in [
+            "/data/v2/stations/2/forecast",
+            "/data/v2/stations/2/forecast?days=3",
+            "/data/v2/stations/2/forecast?span=hourly&hours=5",
+        ] {
+            let (status, _, body) = get(&h, "backyard.test", path, &[]).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            let mut errors = Vec::new();
+            check(&doc, &forecast, &body, "$", &mut errors);
+            assert!(errors.is_empty(), "{path}:\n  {}", errors.join("\n  "));
+        }
+        let path = "/data/v2/stations/2/forecast?fields=date,pop";
+        let (_, _, body) = get(&h, "backyard.test", path, &[]).await;
+        let mut errors = Vec::new();
+        check(&doc, &forecast, &body, "$", &mut errors);
+        assert!(!errors.is_empty(), "{path} passed as a whole forecast");
     }
 
     #[tokio::test]
@@ -554,7 +702,7 @@ mod tests {
         }
     }
 
-    /// The JSON Schema subset utoipa writes: `$ref`, `allOf`, `oneOf`, `type` (one or a
+    /// The JSON Schema subset utoipa writes: `$ref`, `allOf`, `oneOf`, `anyOf`, `type` (one or a
     /// list), `enum`, `properties`/`required`/`additionalProperties` and `items`. An
     /// object's keys must each be documented, so an undocumented field fails too.
     fn check(doc: &Value, schema: &Value, v: &Value, at: &str, errors: &mut Vec<String>) {
@@ -570,6 +718,17 @@ mod tests {
                 .count();
             if passing != 1 {
                 errors.push(format!("{at}: {passing} of oneOf match {v}"));
+            }
+            return;
+        }
+        if let Some(variants) = schema.get("anyOf").and_then(Value::as_array) {
+            let passing = variants.iter().any(|s| {
+                let mut e = Vec::new();
+                check(doc, s, v, at, &mut e);
+                e.is_empty()
+            });
+            if !passing {
+                errors.push(format!("{at}: none of anyOf match {v}"));
             }
             return;
         }

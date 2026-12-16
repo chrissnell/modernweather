@@ -26,6 +26,7 @@ use crate::config::{DataConfig, Directory, StationView, WebsiteView};
 use crate::error::{ApiError, NO_WEBSITE};
 use crate::history_cache::HistoryCache;
 use crate::params::Query;
+use crate::stream::{Streams, MAX_STREAMS};
 
 pub const ID: &str = "api:data";
 
@@ -56,6 +57,8 @@ pub struct Handlers {
     pub history_cache: HistoryCache,
     /// Cancelled when the component stops, which ends every live feed it started.
     pub stop: CancellationToken,
+    /// Each website's open live streams, counted against [`crate::stream::MAX_STREAMS`].
+    pub streams: Streams,
 }
 
 impl std::fmt::Debug for Handlers {
@@ -114,7 +117,8 @@ impl RouteState {
     }
 }
 
-const PATHS: [&str; 9] = [
+const PATHS: [&str; 11] = [
+    "/data/v2/site",
     "/data/v2/stations",
     "/data/v2/stations/{station}",
     "/data/v2/stations/{station}/reading",
@@ -123,6 +127,7 @@ const PATHS: [&str; 9] = [
     "/data/v2/stations/{station}/almanac",
     "/data/v2/stations/{station}/history",
     "/data/v2/readings",
+    "/data/v2/readings/stream",
     "/data/v2/metrics",
 ];
 
@@ -143,6 +148,7 @@ pub fn manifest() -> RouteManifest {
 
 pub fn routes(state: Arc<RouteState>) -> Router {
     Router::new()
+        .route("/data/v2/site", get(site))
         .route("/data/v2/stations", get(stations))
         .route("/data/v2/stations/{station}", get(station))
         .route("/data/v2/stations/{station}/reading", get(reading))
@@ -151,6 +157,7 @@ pub fn routes(state: Arc<RouteState>) -> Router {
         .route("/data/v2/stations/{station}/almanac", get(almanac))
         .route("/data/v2/stations/{station}/history", get(history))
         .route("/data/v2/readings", get(readings))
+        .route("/data/v2/readings/stream", get(readings_stream))
         .route("/data/v2/metrics", get(metrics))
         .merge(crate::grpc::routes())
         .with_state(state)
@@ -239,6 +246,32 @@ pub(crate) async fn metrics(
     ))
 }
 
+/// What this website is and which station plays each role.
+///
+/// The bootstrap call for a display: the title, the primary station's location and time zone with the UTC offset in effect now, the station id of the weather, snow and air-quality roles, and the radar setting. The radar token is public, as on the website's own pages. A portal has no roles: every one is `null`, and the client lists `GET /data/v2/stations` instead.
+#[utoipa::path(
+    get,
+    path = "/data/v2/site",
+    tag = "stations",
+    params(crate::openapi::UnitParams),
+    responses(
+        (status = 200, body = crate::site::SiteBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=15"))),
+        crate::openapi::NotModified,
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn site(
+    State(state): State<Arc<RouteState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::site::handle(&ask)
+    })
+}
+
 /// The stations this website can see.
 ///
 /// A station's own website sees its weather, snow and air-quality stations; a portal sees every station with a location.
@@ -300,7 +333,12 @@ pub(crate) async fn station(
     get,
     path = "/data/v2/stations/{station}/reading",
     tag = "readings",
-    params(crate::openapi::StationPath, crate::openapi::UnitParams, crate::openapi::MetricsParam),
+    params(
+        crate::openapi::StationPath,
+        crate::openapi::UnitParams,
+        crate::openapi::MetricsParam,
+        crate::openapi::UnitsMapParam
+    ),
     responses(
         (status = 200, body = crate::reading::ReadingBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "no-cache"))),
         crate::openapi::NotModified,
@@ -328,7 +366,12 @@ pub(crate) async fn reading(
     get,
     path = "/data/v2/readings",
     tag = "readings",
-    params(crate::openapi::StationsParam, crate::openapi::UnitParams, crate::openapi::MetricsParam),
+    params(
+        crate::openapi::StationsParam,
+        crate::openapi::UnitParams,
+        crate::openapi::MetricsParam,
+        crate::openapi::UnitsMapParam
+    ),
     responses(
         (status = 200, body = crate::reading::Readings, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "no-cache"))),
         crate::openapi::NotModified,
@@ -348,6 +391,40 @@ pub(crate) async fn readings(
     })
 }
 
+/// Every reading of several stations as it arrives, as Server-Sent Events.
+///
+/// The stream opens with each station's current reading, then sends one more each time a station reports. Each reading is one `data:` line holding the same object as an entry of `GET /data/v2/readings` (the `Reading` schema), and a `: keepalive` comment comes whenever 15 seconds pass without an event. The stream ends when the website's settings change; reconnect, then read `GET /data/v2/site` again. A station with nothing new sends nothing, and a slow client skips to the newest reading rather than falling behind.
+#[utoipa::path(
+    get,
+    path = "/data/v2/readings/stream",
+    tag = "readings",
+    params(
+        crate::openapi::StationsParam,
+        crate::openapi::UnitParams,
+        crate::openapi::MetricsParam,
+        crate::openapi::UnitsMapParam
+    ),
+    responses(
+        (status = 200, content_type = "text/event-stream", body = String, description = "One `data: {…}` event per reading, each a `Reading`, and a `: keepalive` comment at most 15 seconds after the last chunk. Ends on a settings change.", headers(("Cache-Control" = String, description = "no-cache"), ("X-Accel-Buffering" = String, description = "no"))),
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),
+        (status = 503, description = "Too many live streams are open on this website (retry after `Retry-After` seconds, polling `GET /data/v2/readings` meanwhile), or the website is not set up yet.", body = crate::error::ErrorBody, headers(("Retry-After" = String, description = "30, when too many streams are open"))),
+    )
+)]
+pub(crate) async fn readings_stream(
+    State(state): State<Arc<RouteState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    let Some(h) = state.handlers() else {
+        return unmounted();
+    };
+    Ask::new(&h, &uri, &headers, query.as_deref())
+        .and_then(|ask| crate::stream::handle(&h, &ask))
+        .unwrap_or_else(ApiError::into_response)
+}
+
 /// A station's forecast.
 ///
 /// Daily for ten days, or hourly for the next 24 hours.
@@ -355,9 +432,14 @@ pub(crate) async fn readings(
     get,
     path = "/data/v2/stations/{station}/forecast",
     tag = "forecast",
-    params(crate::openapi::StationPath, crate::openapi::SpanParam, crate::openapi::UnitParams),
+    params(
+        crate::openapi::StationPath,
+        crate::openapi::SpanParam,
+        crate::openapi::ForecastParams,
+        crate::openapi::UnitParams
+    ),
     responses(
-        (status = 200, body = crate::forecast::ForecastBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=60"))),
+        (status = 200, body = crate::openapi::ForecastAnswer, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=60"))),
         crate::openapi::NotModified,
         (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
         (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),
@@ -496,6 +578,8 @@ pub fn register<C: DataConfig>(cfg: &C, out: &mut Vec<ComponentSpec>) -> Result<
                 let directory = Arc::clone(&directory);
                 async move {
                     let routes = cx.publisher::<Arc<dyn RouteProvider>>()?;
+                    let streams =
+                        Streams::new(directory.websites().iter().map(|w| w.id), MAX_STREAMS);
                     let handlers = Handlers {
                         directory,
                         snapshot: cx.hard::<Arc<dyn LatestSnapshot>>()?,
@@ -505,6 +589,7 @@ pub fn register<C: DataConfig>(cfg: &C, out: &mut Vec<ComponentSpec>) -> Result<
                         snow: Source::Deferred(cx.deferred::<Arc<dyn SnowCache>>()?),
                         history_cache: HistoryCache::new(),
                         stop: CancellationToken::new(),
+                        streams,
                     };
                     info!(
                         websites = handlers.directory.websites().len(),
@@ -543,7 +628,7 @@ fn digest_input(
     for w in websites {
         let _ = write!(
             out,
-            "|website={} {} {} {} {} {:?} {:?} {:?} {}",
+            "|website={} {} {} {} {} {:?} {:?} {:?} {} {} {} {} {}",
             w.id,
             w.name,
             w.hostname,
@@ -553,6 +638,10 @@ fn digest_input(
             w.snow_station,
             w.air_quality_station,
             w.units.key(),
+            w.snow_enabled,
+            w.air_quality_enabled,
+            w.radar_enabled,
+            w.radar_token,
         );
     }
     for s in stations {
@@ -710,6 +799,23 @@ mod tests {
             base,
             "the station's altitude"
         );
+    }
+
+    #[test]
+    fn the_digest_follows_the_websites_snow_air_quality_and_radar_settings() {
+        let base = plan(&cfg())[0].config_digest;
+        type Change = fn(&mut WebsiteView);
+        let changes: [(&str, Change); 4] = [
+            ("snow_enabled", |w| w.snow_enabled = true),
+            ("air_quality_enabled", |w| w.air_quality_enabled = true),
+            ("radar_enabled", |w| w.radar_enabled = true),
+            ("radar_token", |w| w.radar_token = "abc".into()),
+        ];
+        for (field, change) in changes {
+            let mut changed = cfg();
+            change(&mut changed.websites[0]);
+            assert_ne!(plan(&changed)[0].config_digest, base, "{field}");
+        }
     }
 
     #[test]

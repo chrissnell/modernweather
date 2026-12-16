@@ -22,6 +22,11 @@ pub struct WebsiteView {
     pub snow_station: Option<StationKey>,
     pub air_quality_station: Option<StationKey>,
     pub units: UnitChoice,
+    pub snow_enabled: bool,
+    pub air_quality_enabled: bool,
+    pub radar_enabled: bool,
+    /// Public, as `/stationinfo` has always sent it.
+    pub radar_token: String,
 }
 
 /// One `config.stations` row.
@@ -146,6 +151,10 @@ impl Directory {
         self.in_scope(website).into_iter().find(|s| s.id == id)
     }
 
+    pub fn station_by_key(&self, key: &StationKey) -> Option<&StationView> {
+        self.stations.iter().find(|s| &s.key == key)
+    }
+
     pub fn is_snow_station(&self, station: &StationView) -> bool {
         self.websites
             .iter()
@@ -186,6 +195,10 @@ pub(crate) mod tests {
             snow_station: None,
             air_quality_station: None,
             units: UnitChoice::from_preset(Preset::Us),
+            snow_enabled: false,
+            air_quality_enabled: false,
+            radar_enabled: false,
+            radar_token: String::new(),
         }
     }
 

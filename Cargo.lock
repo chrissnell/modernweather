@@ -1753,6 +1753,7 @@ dependencies = [
  "rustls",
  "rustls-pemfile",
  "secrecy",
+ "socket2",
  "thiserror",
  "tokio",
  "tokio-rustls",
