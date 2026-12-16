@@ -5,9 +5,13 @@ This file renders nothing. `fail` aborts the whole render, so the message is the
 */ -}}
 
 {{- $p := .Values.containerPorts -}}
-{{- $ports := list $p.http $p.management -}}
+{{- /* As strings: `--set` gives int64 and values.yaml float64, which `uniq` tells apart. */ -}}
+{{- $ports := list (toString $p.http) (toString $p.management) -}}
 {{- if .Values.service.grpc.enabled -}}
-{{- $ports = append $ports $p.grpc -}}
+{{- $ports = append $ports (toString $p.grpc) -}}
+{{- end -}}
+{{- if .Values.service.https.enabled -}}
+{{- $ports = append $ports (toString $p.https) -}}
 {{- end -}}
 {{- if ne (len $ports) (len (uniq $ports)) -}}
 {{- /*
@@ -15,7 +19,7 @@ The `listener` table CHECKs the same thing, so a collision here would be rejecte
 configuration database too -- but only after the image has been pulled and the pod has
 started, and the message would name a column rather than a value.
 */ -}}
-{{- fail (printf "containerPorts collide: http=%v management=%v grpc=%v. The daemon's `listener` row CHECKs that these three differ." $p.http $p.management $p.grpc) -}}
+{{- fail (printf "containerPorts collide: http=%v management=%v grpc=%v https=%v. The daemon's `listener` row CHECKs that these differ." $p.http $p.management $p.grpc $p.https) -}}
 {{- end -}}
 
 {{- if and .Values.setupListen (not (regexMatch "^[0-9a-fA-F:.]+$" (toString .Values.setupListen))) -}}
@@ -49,4 +53,12 @@ cannot see this chart's values to find it.
 {{- if and .Values.persistence.existingClaim (ne .Values.persistence.existingClaim $db.backup.configDb.claimName) -}}
 {{- fail (printf "persistence.existingClaim is %q: set timescaledb.backup.configDb.claimName to the same name so the weekly backup can copy config.db from it." .Values.persistence.existingClaim) -}}
 {{- end -}}
+{{- end -}}
+
+{{- $sp := .Values.ingress.servicePort -}}
+{{- if and .Values.ingress.enabled (not (has $sp (list "http" "https"))) -}}
+{{- fail (printf "ingress.servicePort is %q: it names a port of this chart's Service, `http` or `https`." $sp) -}}
+{{- end -}}
+{{- if and .Values.ingress.enabled (eq $sp "https") (not .Values.service.https.enabled) -}}
+{{- fail "ingress.servicePort is https but service.https.enabled is false: the Service has no https port for the Ingress to send to." -}}
 {{- end -}}

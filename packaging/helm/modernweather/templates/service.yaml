@@ -40,6 +40,12 @@ spec:
       port: {{ .Values.service.ports.management }}
       targetPort: management
       protocol: TCP
+    {{- if .Values.service.https.enabled }}
+    - name: https
+      port: {{ .Values.service.ports.https }}
+      targetPort: https
+      protocol: TCP
+    {{- end }}
     {{- if .Values.service.grpc.enabled }}
     - name: grpc
       port: {{ .Values.service.ports.grpc }}
