@@ -300,6 +300,7 @@ pub enum NotModified {
         crate::component::station,
         crate::component::reading,
         crate::component::readings,
+        crate::component::readings_stream,
         crate::component::history,
         crate::component::forecast,
         crate::component::alerts,
@@ -404,7 +405,7 @@ mod tests {
     #[test]
     fn every_path_is_under_data_v2() {
         let doc = ApiDoc::openapi();
-        assert_eq!(doc.paths.paths.len(), 10);
+        assert_eq!(doc.paths.paths.len(), 11);
         for path in doc.paths.paths.keys() {
             assert!(path.starts_with("/data/v2/"), "{path}");
         }
@@ -508,6 +509,7 @@ mod tests {
         ("/data/v2/stations/3/reading", 200),
         ("/data/v2/readings", 200),
         ("/data/v2/readings?stations=3,2", 200),
+        ("/data/v2/readings/stream?stations=99", 404),
         ("/data/v2/stations/2/history?range=3h&metrics=out_temp", 200),
         (
             "/data/v2/stations/2/history?range=3h&metrics=out_temp&aggregates=max",

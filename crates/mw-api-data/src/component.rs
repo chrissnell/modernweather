@@ -26,6 +26,7 @@ use crate::config::{DataConfig, Directory, StationView, WebsiteView};
 use crate::error::{ApiError, NO_WEBSITE};
 use crate::history_cache::HistoryCache;
 use crate::params::Query;
+use crate::stream::{Streams, MAX_STREAMS};
 
 pub const ID: &str = "api:data";
 
@@ -56,6 +57,8 @@ pub struct Handlers {
     pub history_cache: HistoryCache,
     /// Cancelled when the component stops, which ends every live feed it started.
     pub stop: CancellationToken,
+    /// Each website's open live streams, counted against [`crate::stream::MAX_STREAMS`].
+    pub streams: Streams,
 }
 
 impl std::fmt::Debug for Handlers {
@@ -114,7 +117,7 @@ impl RouteState {
     }
 }
 
-const PATHS: [&str; 10] = [
+const PATHS: [&str; 11] = [
     "/data/v2/site",
     "/data/v2/stations",
     "/data/v2/stations/{station}",
@@ -124,6 +127,7 @@ const PATHS: [&str; 10] = [
     "/data/v2/stations/{station}/almanac",
     "/data/v2/stations/{station}/history",
     "/data/v2/readings",
+    "/data/v2/readings/stream",
     "/data/v2/metrics",
 ];
 
@@ -153,6 +157,7 @@ pub fn routes(state: Arc<RouteState>) -> Router {
         .route("/data/v2/stations/{station}/almanac", get(almanac))
         .route("/data/v2/stations/{station}/history", get(history))
         .route("/data/v2/readings", get(readings))
+        .route("/data/v2/readings/stream", get(readings_stream))
         .route("/data/v2/metrics", get(metrics))
         .merge(crate::grpc::routes())
         .with_state(state)
@@ -386,6 +391,40 @@ pub(crate) async fn readings(
     })
 }
 
+/// Every reading of several stations as it arrives, as Server-Sent Events.
+///
+/// The stream opens with each station's current reading, then sends one more each time a station reports. Each reading is one `data:` line holding the same object as an entry of `GET /data/v2/readings` (the `Reading` schema), and a `: keepalive` comment comes whenever 15 seconds pass without an event. The stream ends when the website's settings change; reconnect, then read `GET /data/v2/site` again. A station with nothing new sends nothing, and a slow client skips to the newest reading rather than falling behind.
+#[utoipa::path(
+    get,
+    path = "/data/v2/readings/stream",
+    tag = "readings",
+    params(
+        crate::openapi::StationsParam,
+        crate::openapi::UnitParams,
+        crate::openapi::MetricsParam,
+        crate::openapi::UnitsMapParam
+    ),
+    responses(
+        (status = 200, content_type = "text/event-stream", body = String, description = "One `data: {…}` event per reading, each a `Reading`, and a `: keepalive` comment at most 15 seconds after the last chunk. Ends on a settings change.", headers(("Cache-Control" = String, description = "no-cache"), ("X-Accel-Buffering" = String, description = "no"))),
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),
+        (status = 503, description = "Too many live streams are open on this website (retry after `Retry-After` seconds, polling `GET /data/v2/readings` meanwhile), or the website is not set up yet.", body = crate::error::ErrorBody, headers(("Retry-After" = String, description = "30, when too many streams are open"))),
+    )
+)]
+pub(crate) async fn readings_stream(
+    State(state): State<Arc<RouteState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    let Some(h) = state.handlers() else {
+        return unmounted();
+    };
+    Ask::new(&h, &uri, &headers, query.as_deref())
+        .and_then(|ask| crate::stream::handle(&h, &ask))
+        .unwrap_or_else(ApiError::into_response)
+}
+
 /// A station's forecast.
 ///
 /// Daily for ten days, or hourly for the next 24 hours.
@@ -539,6 +578,8 @@ pub fn register<C: DataConfig>(cfg: &C, out: &mut Vec<ComponentSpec>) -> Result<
                 let directory = Arc::clone(&directory);
                 async move {
                     let routes = cx.publisher::<Arc<dyn RouteProvider>>()?;
+                    let streams =
+                        Streams::new(directory.websites().iter().map(|w| w.id), MAX_STREAMS);
                     let handlers = Handlers {
                         directory,
                         snapshot: cx.hard::<Arc<dyn LatestSnapshot>>()?,
@@ -548,6 +589,7 @@ pub fn register<C: DataConfig>(cfg: &C, out: &mut Vec<ComponentSpec>) -> Result<
                         snow: Source::Deferred(cx.deferred::<Arc<dyn SnowCache>>()?),
                         history_cache: HistoryCache::new(),
                         stop: CancellationToken::new(),
+                        streams,
                     };
                     info!(
                         websites = handlers.directory.websites().len(),

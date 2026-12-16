@@ -42,3 +42,5 @@ utoipa.workspace = true
 
 [dev-dependencies]
 tower.workspace = true
+# `test-util` for `start_paused`, which makes the stream's keepalive timing exact.
+tokio = { workspace = true, features = ["test-util"] }

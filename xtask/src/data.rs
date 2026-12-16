@@ -83,6 +83,7 @@ const ORDER: &[&str] = &[
     "/data/v2/stations/{station}",
     "/data/v2/stations/{station}/reading",
     "/data/v2/readings",
+    "/data/v2/readings/stream",
     "/data/v2/stations/{station}/history",
     "/data/v2/stations/{station}/forecast",
     "/data/v2/stations/{station}/alerts",

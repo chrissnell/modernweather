@@ -25,6 +25,7 @@ pub mod reading;
 pub mod reply;
 pub mod site;
 pub mod station;
+pub mod stream;
 #[cfg(test)]
 mod testing;
 
