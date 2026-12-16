@@ -46,10 +46,19 @@ const PortalUtils = {
         return !!station && Array.isArray(station.metrics) && station.metrics.includes('pm25');
     },
 
+    // A station whose current reading says nothing of its kind: one that is offline
+    // with no reading, has never reported, or whose thermometer dropped out.
+    isUnclassified(station) {
+        return !this.isWeatherStation(station) && !this.isSnowGauge(station) &&
+            !this.isAirQualityStation(station);
+    },
+
+    // An unclassified station stays on the weather tabs, so its marker still shows its
+    // status rather than vanishing.
     stationsForTab(stations, tab) {
         if (tab === 'snow') return stations.filter(s => this.isSnowGauge(s));
         if (tab === 'airquality') return stations.filter(s => this.isAirQualityStation(s));
-        return stations.filter(s => this.isWeatherStation(s));
+        return stations.filter(s => this.isWeatherStation(s) || this.isUnclassified(s));
     },
 
     // The metric each tab shows.

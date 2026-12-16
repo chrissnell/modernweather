@@ -104,3 +104,15 @@ test('the Air Quality tab shows the higher of the computed PM2.5 and PM10 indexe
   assert.strictEqual(utils.getDataValue(reading({ aqi_pm25: 42 }), 'airquality'), 42);
   assert.strictEqual(utils.getDataValue(reading({ pm25: 10, aqi_pm25_aqin: 7 }), 'airquality'), null);
 });
+
+test('a station with nothing to classify it by stays on the weather tabs, marked by its status', () => {
+  const dead = station([], { id: 9, status: 'offline' });
+  const dropout = station(['out_humidity', 'wind_speed'], { id: 10 });
+  for (const tab of ['temperature', 'wind', 'barometer', 'humidity', 'rainfall']) {
+    assert.deepStrictEqual(utils.stationsForTab([davis, dead, dropout], tab), [davis, dead, dropout], tab);
+  }
+  assert.deepStrictEqual(utils.stationsForTab([gauge, dead], 'snow'), [gauge]);
+  assert.deepStrictEqual(utils.stationsForTab([aq, dead], 'airquality'), [aq]);
+  assert.strictEqual(utils.getMarkerClass(dead, 'temperature'), 'error', 'the offline marker');
+  assert.strictEqual(utils.getMarkerClass(dropout, 'temperature'), 'no-data');
+});
