@@ -15,6 +15,8 @@ import "google/protobuf/timestamp.proto";
 import "data_v2_values.proto";
 
 service WeatherData {
+  // What this website is and which station plays each role.
+  rpc GetSite(GetSiteRequest) returns (Site);
   rpc ListStations(ListStationsRequest) returns (ListStationsResponse);
   rpc GetStation(GetStationRequest) returns (Station);
   rpc GetReading(GetReadingRequest) returns (Reading);
@@ -83,6 +85,36 @@ message Station {
   repeated string metrics = 8;
   optional StationWebsite website = 9;
   map<string, Unit> units = 10;
+}
+
+message GetSiteRequest {
+  UnitChoice units = 1;
+}
+
+// The station id playing each role; unset when the website has none, and on a portal.
+message Roles {
+  optional int64 weather = 1;
+  optional int64 snow = 2;
+  optional int64 air_quality = 3;
+}
+
+// The token is public: the website's own pages send it.
+message Radar {
+  bool enabled = 1;
+  string token = 2;
+}
+
+message Site {
+  // The website's page title, or its name.
+  string title = 1;
+  // The primary station's.
+  optional Location location = 2;
+  optional string timezone = 3;
+  // `timezone`'s offset from UTC in effect now; unset without a known zone.
+  optional int32 utc_offset_minutes = 4;
+  Roles stations = 5;
+  Radar radar = 6;
+  map<string, Unit> units = 7;
 }
 
 message ListStationsRequest {

@@ -20,7 +20,8 @@ use crate::forecast::{ForecastBody, Period, Span};
 use crate::history::{self, History, Series, StepUnit};
 use crate::params;
 use crate::reading::{ReadingBody, Value};
-use crate::station::{StationBody, Status};
+use crate::site::SiteBody;
+use crate::station::{Location, StationBody, Status};
 
 fn bad(summary: String) -> ApiError {
     ApiError::BadRequest(summary)
@@ -190,15 +191,38 @@ pub fn reading(body: ReadingBody) -> pb::Reading {
     }
 }
 
+fn location(l: Location) -> pb::Location {
+    pb::Location {
+        latitude: l.latitude,
+        longitude: l.longitude,
+        altitude: l.altitude,
+    }
+}
+
+pub fn site(body: SiteBody) -> pb::Site {
+    pb::Site {
+        title: body.title,
+        location: body.location.map(location),
+        timezone: body.timezone,
+        utc_offset_minutes: body.utc_offset_minutes,
+        stations: Some(pb::Roles {
+            weather: body.stations.weather,
+            snow: body.stations.snow,
+            air_quality: body.stations.air_quality,
+        }),
+        radar: Some(pb::Radar {
+            enabled: body.radar.enabled,
+            token: body.radar.token,
+        }),
+        units: unit_map(&body.units),
+    }
+}
+
 pub fn station(body: StationBody) -> pb::Station {
     pb::Station {
         id: body.id,
         name: body.name,
-        location: body.location.map(|l| pb::Location {
-            latitude: l.latitude,
-            longitude: l.longitude,
-            altitude: l.altitude,
-        }),
+        location: body.location.map(location),
         timezone: body.timezone,
         enabled: body.enabled,
         status: match body.status {

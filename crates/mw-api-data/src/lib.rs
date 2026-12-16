@@ -22,6 +22,7 @@ pub mod openapi;
 pub mod params;
 pub mod reading;
 pub mod reply;
+pub mod site;
 pub mod station;
 #[cfg(test)]
 mod testing;

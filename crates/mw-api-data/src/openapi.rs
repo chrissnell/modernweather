@@ -295,6 +295,7 @@ pub enum NotModified {
                        `cargo xtask data-schema`. DO NOT EDIT."
     ),
     paths(
+        crate::component::site,
         crate::component::stations,
         crate::component::station,
         crate::component::reading,
@@ -318,6 +319,9 @@ pub enum NotModified {
         SnowUnit,
         DistanceUnit,
         crate::error::ErrorBody,
+        crate::site::SiteBody,
+        crate::site::Roles,
+        crate::site::Radar,
         crate::station::Stations,
         crate::station::StationBody,
         crate::station::Status,
@@ -400,7 +404,7 @@ mod tests {
     #[test]
     fn every_path_is_under_data_v2() {
         let doc = ApiDoc::openapi();
-        assert_eq!(doc.paths.paths.len(), 9);
+        assert_eq!(doc.paths.paths.len(), 10);
         for path in doc.paths.paths.keys() {
             assert!(path.starts_with("/data/v2/"), "{path}");
         }
@@ -488,6 +492,7 @@ mod tests {
 
     /// Requests that between them reach every path, the `null`s and each error status.
     const REQUESTS: &[(&str, u16)] = &[
+        ("/data/v2/site", 200),
         ("/data/v2/stations", 200),
         ("/data/v2/stations?units=metric", 200),
         ("/data/v2/stations/2", 200),

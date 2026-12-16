@@ -151,6 +151,10 @@ impl Directory {
         self.in_scope(website).into_iter().find(|s| s.id == id)
     }
 
+    pub fn station_by_key(&self, key: &StationKey) -> Option<&StationView> {
+        self.stations.iter().find(|s| &s.key == key)
+    }
+
     pub fn is_snow_station(&self, station: &StationView) -> bool {
         self.websites
             .iter()

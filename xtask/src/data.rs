@@ -78,6 +78,7 @@ pub fn main(root: &Path, check: bool) -> Result<ExitCode, String> {
 /// The order the guide introduces the endpoints in. A path not listed here still appears,
 /// after these, so a new endpoint is never left out of the reference.
 const ORDER: &[&str] = &[
+    "/data/v2/site",
     "/data/v2/stations",
     "/data/v2/stations/{station}",
     "/data/v2/stations/{station}/reading",

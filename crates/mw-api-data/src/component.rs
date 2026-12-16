@@ -114,7 +114,8 @@ impl RouteState {
     }
 }
 
-const PATHS: [&str; 9] = [
+const PATHS: [&str; 10] = [
+    "/data/v2/site",
     "/data/v2/stations",
     "/data/v2/stations/{station}",
     "/data/v2/stations/{station}/reading",
@@ -143,6 +144,7 @@ pub fn manifest() -> RouteManifest {
 
 pub fn routes(state: Arc<RouteState>) -> Router {
     Router::new()
+        .route("/data/v2/site", get(site))
         .route("/data/v2/stations", get(stations))
         .route("/data/v2/stations/{station}", get(station))
         .route("/data/v2/stations/{station}/reading", get(reading))
@@ -237,6 +239,32 @@ pub(crate) async fn metrics(
     answer!(state, uri, headers, None, |ask| Ok::<_, ApiError>(
         crate::catalogue::respond(ask.headers)
     ))
+}
+
+/// What this website is and which station plays each role.
+///
+/// The bootstrap call for a display: the title, the primary station's location and time zone with the UTC offset in effect now, the station id of the weather, snow and air-quality roles, and the radar setting. The radar token is public, as on the website's own pages. A portal has no roles: every one is `null`, and the client lists `GET /data/v2/stations` instead.
+#[utoipa::path(
+    get,
+    path = "/data/v2/site",
+    tag = "stations",
+    params(crate::openapi::UnitParams),
+    responses(
+        (status = 200, body = crate::site::SiteBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=15"))),
+        crate::openapi::NotModified,
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn site(
+    State(state): State<Arc<RouteState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::site::handle(&ask)
+    })
 }
 
 /// The stations this website can see.
