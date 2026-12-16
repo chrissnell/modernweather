@@ -19,7 +19,7 @@ use crate::error::ApiError;
 use crate::forecast::{ForecastBody, Period, Span};
 use crate::history::{self, History, Series, StepUnit};
 use crate::params;
-use crate::reading::{ReadingBody, Value, Values};
+use crate::reading::{ReadingBody, Value};
 use crate::station::{StationBody, Status};
 
 fn bad(summary: String) -> ApiError {
@@ -130,10 +130,10 @@ fn rfc3339(s: Option<&str>) -> Option<Timestamp> {
 /// `Values` is generated from the registry with every metric, stored and derived, under
 /// its registry field number, so each value is written as that one field and merged in. A
 /// value the schema would not accept is left unset rather than failing the reading.
-pub fn values(v: &Values) -> pb::Values {
+pub fn values(v: &BTreeMap<&'static str, Value>) -> pb::Values {
     let mut out = pb::Values::default();
     let mut field = Vec::new();
-    for (key, value) in &v.values {
+    for (key, value) in v {
         let Some(number) = field_number(key) else {
             continue;
         };
@@ -185,7 +185,7 @@ pub fn reading(body: ReadingBody) -> pb::Reading {
     pb::Reading {
         station: body.station,
         time: body.time.map(timestamp),
-        units: unit_map(&body.values.units),
+        units: unit_map(&body.units.unwrap_or_default()),
         values: Some(values(&body.values)),
     }
 }
@@ -519,11 +519,7 @@ mod tests {
                     .map(|d| (d.name, d.unit.code(), d.field_number)),
             );
         for (key, unit, number) in served {
-            let v = Values {
-                units: BTreeMap::new(),
-                values: [(key, sample(unit))].into(),
-            };
-            let bytes = values(&v).encode_to_vec();
+            let bytes = values(&[(key, sample(unit))].into()).encode_to_vec();
             assert!(!bytes.is_empty(), "{key} has no field in Values");
             let (tag, _) = read_varint(&bytes);
             assert_eq!(tag >> 3, u64::from(number), "{key}");
@@ -532,15 +528,13 @@ mod tests {
 
     #[test]
     fn a_null_is_an_unset_field() {
-        let v = Values {
-            units: BTreeMap::new(),
-            values: [
+        let out = values(
+            &[
                 ("out_temp", Value::Null),
                 ("wind_speed", Value::Number(3.25)),
             ]
             .into(),
-        };
-        let out = values(&v);
+        );
         assert_eq!(out.out_temp, None);
         assert_eq!(out.wind_speed, Some(3.25));
     }

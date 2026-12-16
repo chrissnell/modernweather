@@ -273,6 +273,17 @@ pub fn aggregate_list<'a>(
     Ok(out)
 }
 
+/// `units_map`: whether readings carry their unit codes. Without it, they do.
+pub fn units_map(q: &Query) -> Result<bool, ApiError> {
+    match q.get("units_map") {
+        None | Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(other) => Err(bad(format!(
+            "'{other}' is not a units_map choice. Use true or false."
+        ))),
+    }
+}
+
 /// A count named `name`, such as `days=7`, within `range`.
 pub fn count(
     q: &Query,

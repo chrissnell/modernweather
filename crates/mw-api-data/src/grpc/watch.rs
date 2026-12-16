@@ -123,7 +123,7 @@ impl Watching {
         };
         let station = &self.stations[i];
         let cur = reading::from_snapshot(&self.h, station, snapshot).await;
-        let body = reading::body(station, &cur, &self.choice, self.only.as_deref());
+        let body = reading::body(station, &cur, &self.choice, self.only.as_deref(), true);
         (Ok(convert::reading(body)), Some(self))
     }
 }

@@ -168,6 +168,19 @@ pub struct MetricsParam {
     metrics: Option<String>,
 }
 
+/// `units_map=`. Parsed by [`crate::params::units_map`].
+#[derive(Debug, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[expect(
+    dead_code,
+    reason = "a schema declaration; the handlers parse the raw query"
+)]
+pub struct UnitsMapParam {
+    /// `false` leaves each reading's `units` object out. The unit codes follow from the
+    /// unit parameters, so a client that sent them may not need them back. Default `true`.
+    units_map: Option<bool>,
+}
+
 /// `stations=`, a comma list. Parsed by [`crate::params::stations`].
 #[derive(Debug, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]

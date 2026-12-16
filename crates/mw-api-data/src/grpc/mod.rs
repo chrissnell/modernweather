@@ -167,7 +167,7 @@ async fn get_reading(
     let s = h.station_by_id(&website, req.station)?;
     let choice = convert::units(&website, req.units.as_ref())?;
     let only = convert::metrics(&req.metrics)?;
-    let body = reading::reading(&h, &website, s, &choice, only.as_deref()).await;
+    let body = reading::reading(&h, &website, s, &choice, only.as_deref(), true).await;
     Ok(convert::reading(body))
 }
 
@@ -181,7 +181,7 @@ async fn get_readings(
     let ids = convert::station_ids(&req.stations)?;
     let mut readings = Vec::new();
     for s in reading::named(&h, &website, ids.as_deref())? {
-        let body = reading::reading(&h, &website, s, &choice, only.as_deref()).await;
+        let body = reading::reading(&h, &website, s, &choice, only.as_deref(), true).await;
         readings.push(convert::reading(body));
     }
     Ok(pb::GetReadingsResponse { readings })

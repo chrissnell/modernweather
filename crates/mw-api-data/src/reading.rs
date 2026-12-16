@@ -153,15 +153,9 @@ pub fn rfc3339(t: DateTime<Utc>) -> String {
 }
 
 /// Values keyed by registry key, and each one's unit code.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, utoipa::ToSchema)]
-#[schema(description = "Values by metric name, and each one's unit code.")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Values {
-    /// Each value's unit code, keyed as `values` is. `GET /data/v2/metrics` gives each
-    /// code's label.
-    #[schema(value_type = BTreeMap<String, String>)]
     pub units: BTreeMap<&'static str, &'static str>,
-    /// By metric name; `null` when the station reports the metric but has no current value.
-    #[schema(value_type = BTreeMap<String, crate::openapi::ServedValue>)]
     pub values: BTreeMap<&'static str, Value>,
 }
 
@@ -298,8 +292,14 @@ pub struct ReadingBody {
     #[serde(serialize_with = "optional_time")]
     #[schema(required)]
     pub time: Option<DateTime<Utc>>,
-    #[serde(flatten)]
-    pub values: Values,
+    /// Each value's unit code, keyed as `values` is. `GET /data/v2/metrics` gives each
+    /// code's label. Left out with `units_map=false`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = BTreeMap<String, String>, required = false)]
+    pub units: Option<BTreeMap<&'static str, &'static str>>,
+    /// By metric name; `null` when the station reports the metric but has no current value.
+    #[schema(value_type = BTreeMap<String, crate::openapi::ServedValue>)]
+    pub values: BTreeMap<&'static str, Value>,
 }
 
 pub fn optional_time<S: Serializer>(v: &Option<DateTime<Utc>>, s: S) -> Result<S::Ok, S::Error> {
@@ -316,21 +316,31 @@ pub async fn reading(
     station: &StationView,
     choice: &UnitChoice,
     only: Option<&[&'static str]>,
+    units_map: bool,
 ) -> ReadingBody {
-    body(station, &current(h, website, station).await, choice, only)
+    body(
+        station,
+        &current(h, website, station).await,
+        choice,
+        only,
+        units_map,
+    )
 }
 
-/// `cur` as `station`'s served reading.
+/// `cur` as `station`'s served reading, with its unit codes unless `units_map` is false.
 pub fn body(
     station: &StationView,
     cur: &Current,
     choice: &UnitChoice,
     only: Option<&[&'static str]>,
+    units_map: bool,
 ) -> ReadingBody {
+    let Values { units, values } = values(cur, choice, only);
     ReadingBody {
         station: station.id,
         time: cur.time,
-        values: values(cur, choice, only),
+        units: units_map.then_some(units),
+        values,
     }
 }
 
@@ -364,7 +374,16 @@ pub async fn handle_one(ask: &Ask<'_>, raw: &str) -> Result<Response<Body>, ApiE
     let station = ask.h.station(ask.website, raw)?;
     let choice = params::units(&ask.query, ask.website.units)?;
     let only = params::metrics(&ask.query)?;
-    let body = reading(ask.h, ask.website, station, &choice, only.as_deref()).await;
+    let units_map = params::units_map(&ask.query)?;
+    let body = reading(
+        ask.h,
+        ask.website,
+        station,
+        &choice,
+        only.as_deref(),
+        units_map,
+    )
+    .await;
     Ok(reply::json(
         &body,
         reply::LIVE,
@@ -383,10 +402,21 @@ pub struct Readings {
 pub async fn handle_many(ask: &Ask<'_>) -> Result<Response<Body>, ApiError> {
     let choice = params::units(&ask.query, ask.website.units)?;
     let only = params::metrics(&ask.query)?;
+    let units_map = params::units_map(&ask.query)?;
     let ids = params::stations(&ask.query)?;
     let mut readings = Vec::new();
     for station in named(ask.h, ask.website, ids.as_deref())? {
-        readings.push(reading(ask.h, ask.website, station, &choice, only.as_deref()).await);
+        readings.push(
+            reading(
+                ask.h,
+                ask.website,
+                station,
+                &choice,
+                only.as_deref(),
+                units_map,
+            )
+            .await,
+        );
     }
     Ok(reply::json(
         &Readings { readings },
@@ -595,7 +625,35 @@ mod tests {
         assert!(present(&Current::default()).is_empty());
     }
 
-    use crate::testing::{get, reading as at, site, station, Db, World};
+    use crate::testing::{get, get_bytes, reading as at, site, station, Db, World};
+    use serde_json::Value as Json;
+
+    /// Requests whose default answers are pinned in `testdata/readings-served.txt`.
+    const GOLDEN: [(&str, &str); 4] = [
+        ("backyard.test", "/data/v2/stations/2/reading"),
+        ("metric.test", "/data/v2/stations/2/reading"),
+        ("backyard.test", "/data/v2/readings?stations=2,3"),
+        (
+            "portal.test",
+            "/data/v2/readings?metrics=out_temp,snow_depth",
+        ),
+    ];
+
+    /// `body` with each reading's time, which moves with the clock, written as `<time>`.
+    fn masked(body: &[u8]) -> String {
+        let text = std::str::from_utf8(body).expect("utf-8");
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(i) = rest.find(r#""time":""#) {
+            let start = i + r#""time":""#.len();
+            out.push_str(&rest[..start]);
+            let end = start + rest[start..].find('"').expect("a closing quote");
+            out.push_str("<time>");
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
+    }
     use axum::http::StatusCode;
     use mw_types::StationKey;
 
@@ -643,6 +701,117 @@ mod tests {
                 }),
             ],
             db: Some(snow),
+        }
+    }
+
+    /// What the website gets: each default answer, byte for byte as it was served before
+    /// `units_map` existed.
+    #[tokio::test]
+    async fn the_default_readings_are_unchanged() {
+        let h = world().handlers();
+        let served = include_str!("testdata/readings-served.txt");
+        for ((host, path), want) in GOLDEN.iter().zip(served.lines()) {
+            let (status, _, bytes) = get_bytes(&h, host, path, &[]).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(masked(&bytes), want, "{host}{path}");
+        }
+        assert_eq!(served.lines().count(), GOLDEN.len());
+    }
+
+    #[tokio::test]
+    async fn each_station_has_only_the_metrics_its_reading_carries() {
+        let mut w = world();
+        w.stations.push(station(5, "air", Some((39.8, -105.1))));
+        w.snapshots.push((StationKey::new("air"), {
+            let mut r = at("air", 1);
+            r.pm25 = Some(8.0);
+            r
+        }));
+        let h = w.handlers();
+        let (status, _, body) = get(
+            &h,
+            "portal.test",
+            "/data/v2/readings?stations=2,3,5&metrics=out_temp,snow_depth,snow_24h,pm25",
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let keys = |i: usize, part: &str| -> Vec<String> {
+            body["readings"][i][part]
+                .as_object()
+                .expect(part)
+                .keys()
+                .cloned()
+                .collect()
+        };
+        for part in ["values", "units"] {
+            assert_eq!(keys(0, part), ["out_temp"], "{part}");
+            assert_eq!(keys(1, part), ["snow_24h", "snow_depth"], "{part}");
+            assert_eq!(keys(2, part), ["pm25"], "{part}");
+        }
+    }
+
+    #[tokio::test]
+    async fn units_map_false_leaves_the_units_out() {
+        let h = world().handlers();
+        for path in [
+            "/data/v2/stations/2/reading",
+            "/data/v2/readings?stations=2,3",
+        ] {
+            let (_, with_headers, with) = get(&h, "backyard.test", path, &[]).await;
+            let sep = if path.contains('?') { '&' } else { '?' };
+            let (status, without_headers, without) = get(
+                &h,
+                "backyard.test",
+                &format!("{path}{sep}units_map=false"),
+                &[],
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let pairs: Vec<(&Json, &Json)> = match with.get("readings") {
+                Some(list) => list
+                    .as_array()
+                    .expect("a list")
+                    .iter()
+                    .zip(without["readings"].as_array().expect("a list"))
+                    .collect(),
+                None => vec![(&with, &without)],
+            };
+            for (w, wo) in pairs {
+                assert!(w.get("units").is_some());
+                assert!(wo.get("units").is_none(), "{path}: {wo}");
+                assert_eq!(w["values"], wo["values"]);
+            }
+            assert_ne!(
+                with_headers[axum::http::header::ETAG],
+                without_headers[axum::http::header::ETAG]
+            );
+
+            let (_, _, explicit) = get_bytes(
+                &h,
+                "backyard.test",
+                &format!("{path}{sep}units_map=true"),
+                &[],
+            )
+            .await;
+            let (_, _, absent) = get_bytes(&h, "backyard.test", path, &[]).await;
+            assert_eq!(masked(&explicit), masked(&absent));
+        }
+    }
+
+    #[tokio::test]
+    async fn units_map_is_true_or_false() {
+        let h = world().handlers();
+        for path in [
+            "/data/v2/stations/2/reading?units_map=no",
+            "/data/v2/readings?units_map=no",
+        ] {
+            let (status, _, body) = get(&h, "backyard.test", path, &[]).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                body["summary"],
+                json!("'no' is not a units_map choice. Use true or false.")
+            );
         }
     }
 

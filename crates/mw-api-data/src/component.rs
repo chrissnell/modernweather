@@ -300,7 +300,12 @@ pub(crate) async fn station(
     get,
     path = "/data/v2/stations/{station}/reading",
     tag = "readings",
-    params(crate::openapi::StationPath, crate::openapi::UnitParams, crate::openapi::MetricsParam),
+    params(
+        crate::openapi::StationPath,
+        crate::openapi::UnitParams,
+        crate::openapi::MetricsParam,
+        crate::openapi::UnitsMapParam
+    ),
     responses(
         (status = 200, body = crate::reading::ReadingBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "no-cache"))),
         crate::openapi::NotModified,
@@ -328,7 +333,12 @@ pub(crate) async fn reading(
     get,
     path = "/data/v2/readings",
     tag = "readings",
-    params(crate::openapi::StationsParam, crate::openapi::UnitParams, crate::openapi::MetricsParam),
+    params(
+        crate::openapi::StationsParam,
+        crate::openapi::UnitParams,
+        crate::openapi::MetricsParam,
+        crate::openapi::UnitsMapParam
+    ),
     responses(
         (status = 200, body = crate::reading::Readings, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "no-cache"))),
         crate::openapi::NotModified,
