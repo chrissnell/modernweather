@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 
 use axum::body::Body;
 use axum::http::Response;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use mw_component::ForecastQuery;
 use mw_types::units::UnitChoice;
 use mw_types::{weather_code, Quantity, Unit};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value as Json;
 
 use crate::component::{Ask, Handlers};
@@ -51,6 +51,10 @@ impl Span {
 /// One day or hour. Anything the forecast provider did not give is `null`.
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Period {
+    /// The period's calendar date where the forecast is, as the provider wrote it.
+    #[serde(serialize_with = "optional_date")]
+    #[schema(value_type = Option<String>, format = Date, required)]
+    pub date: Option<NaiveDate>,
     #[serde(serialize_with = "optional_time")]
     #[schema(required)]
     pub time: Option<DateTime<Utc>>,
@@ -103,6 +107,13 @@ pub struct ForecastBody {
     #[schema(value_type = BTreeMap<String, String>)]
     pub units: BTreeMap<&'static str, &'static str>,
     pub periods: Vec<Period>,
+}
+
+fn optional_date<S: Serializer>(v: &Option<NaiveDate>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(d) => s.collect_str(&d.format("%Y-%m-%d")),
+        None => s.serialize_none(),
+    }
 }
 
 /// How each numeric field is stored by the Aeris fetcher, and what it is served as.
@@ -199,10 +210,12 @@ fn period(p: &Json, choice: &UnitChoice) -> Period {
         Some(s) if !s.is_empty() => Value::Text(s.to_owned()),
         _ => Value::Null,
     };
+    let iso = p.get("dateTimeISO").and_then(Json::as_str);
     Period {
-        time: p
-            .get("dateTimeISO")
-            .and_then(Json::as_str)
+        date: iso
+            .and_then(|s| s.get(..10))
+            .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+        time: iso
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|t| t.with_timezone(&Utc)),
         high_temp: num("high_temp"),
@@ -298,6 +311,7 @@ mod tests {
     use crate::testing::{get, site, station, Db, World};
     use axum::http::StatusCode;
     use mw_component::Forecast;
+    use mw_types::units::Preset;
     use mw_types::StationKey;
     use serde_json::json;
 
@@ -327,6 +341,43 @@ mod tests {
         db
     }
 
+    fn dated(iso: &str) -> Period {
+        period(
+            &json!({ "dateTimeISO": iso }),
+            &UnitChoice::from_preset(Preset::Us),
+        )
+    }
+
+    #[test]
+    fn a_period_keeps_the_providers_local_date() {
+        let west = dated("2026-10-30T00:00:00-06:00");
+        assert_eq!(west.date, NaiveDate::from_ymd_opt(2026, 10, 30));
+        assert_eq!(west.time, "2026-10-30T06:00:00Z".parse().ok());
+        // East of UTC, the instant falls on the previous UTC day.
+        let east = dated("2026-10-30T00:00:00+10:00");
+        assert_eq!(east.date, NaiveDate::from_ymd_opt(2026, 10, 30));
+        assert_eq!(east.time, "2026-10-29T14:00:00Z".parse().ok());
+    }
+
+    #[test]
+    fn a_missing_or_malformed_date_is_none() {
+        assert_eq!(dated("garbage").date, None);
+        assert_eq!(dated("2026-13-01T00:00:00-06:00").date, None);
+        let p = period(&json!({}), &UnitChoice::from_preset(Preset::Us));
+        assert_eq!(p.date, None);
+    }
+
+    #[tokio::test]
+    async fn each_served_period_starts_with_its_date() {
+        let h = world(Some(with_forecast(240, RECORDED))).handlers();
+        let (_, _, body) = get(&h, "backyard.test", "/data/v2/stations/2/forecast", &[]).await;
+        for p in body["periods"].as_array().expect("a list") {
+            let first = p.as_object().expect("a period").keys().next();
+            assert_eq!(first.map(String::as_str), Some("date"));
+            assert!(p["date"].as_str().expect("a date").starts_with("2026-"));
+        }
+    }
+
     #[tokio::test]
     async fn a_recorded_forecast_is_reshaped_and_converted() {
         let h = world(Some(with_forecast(240, RECORDED))).handlers();
@@ -336,7 +387,7 @@ mod tests {
         assert_eq!(body["periods"].as_array().expect("a list").len(), 10);
         assert_eq!(
             body["periods"][2],
-            json!({"time": "2026-10-30T06:00:00Z", "high_temp": 46, "low_temp": 22, "temp": 34,
+            json!({"date": "2026-10-30", "time": "2026-10-30T06:00:00Z", "high_temp": 46, "low_temp": 22, "temp": 34,
                    "feels_like_high": 43, "feels_like_low": 17, "pop": 70,
                    "precipitation": 0.31, "ice": 0, "snow": 3.5, "wind_speed": 9,
                    "wind_gust": 16, "wind_dir": 45, "weather": "Snow Showers",
@@ -376,6 +427,7 @@ mod tests {
         let p = &body["periods"][0];
         assert_eq!(p["pop"], json!(5));
         assert_eq!(p["time"], json!(null));
+        assert_eq!(p["date"], json!(null));
         assert_eq!(p["high_temp"], json!(null));
         assert_eq!(p["weather"], json!(null));
     }

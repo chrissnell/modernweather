@@ -204,6 +204,8 @@ message ForecastPeriod {
   optional string weather = 14;
   optional string weather_code = 15;
   optional string icon = 16;
+  // The period's calendar date where the forecast is, as the provider wrote it: `YYYY-MM-DD`.
+  optional string date = 17;
 }
 
 // `updated` is unset when there is no forecast for the station yet.

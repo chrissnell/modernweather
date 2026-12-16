@@ -470,6 +470,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_forecast_period_carries_its_local_date() {
+        let mut db = Db::default();
+        db.forecasts.insert(
+            (StationKey::new("backyard"), 240),
+            mw_component::Forecast {
+                updated_at: "2026-10-28T15:45:12Z".parse().expect("an instant"),
+                data: r#"[{"dateTimeISO": "2026-10-30T00:00:00+10:00", "maxTempF": 46},
+                          {"maxTempF": 40}]"#
+                    .into(),
+            },
+        );
+        let h = World {
+            db: Some(db),
+            ..world()
+        }
+        .handlers();
+        let f: pb::Forecast = call(
+            &h,
+            "backyard.test",
+            GET_FORECAST,
+            &pb::GetForecastRequest {
+                station: 2,
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()
+        .await;
+        assert_eq!(f.periods[0].date.as_deref(), Some("2026-10-30"));
+        assert_eq!(f.periods[0].high_temp, Some(46.0));
+        assert_eq!(f.periods[1].date, None);
+    }
+
+    #[tokio::test]
     async fn the_catalog_lists_units_and_metrics() {
         let h = world().handlers();
         let c: pb::Catalog = call(&h, "backyard.test", GET_CATALOG, &pb::GetCatalogRequest {})

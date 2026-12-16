@@ -351,6 +351,7 @@ fn period(p: Period) -> pb::ForecastPeriod {
         weather: text(p.weather),
         weather_code: text(p.weather_code),
         icon: text(p.icon),
+        date: p.date.map(|d| d.format("%Y-%m-%d").to_string()),
     }
 }
 
