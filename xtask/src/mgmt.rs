@@ -423,7 +423,7 @@ pub fn main(root: &Path, check: bool) -> Result<std::process::ExitCode, String> 
 }
 
 /// The first line that differs, so the gate's message is actionable without a diff tool.
-fn first_difference(have: &str, want: &str) -> String {
+pub(crate) fn first_difference(have: &str, want: &str) -> String {
     for (i, (a, b)) in have.lines().zip(want.lines()).enumerate() {
         if a != b {
             return format!(

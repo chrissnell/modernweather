@@ -54,6 +54,7 @@ jobs:
           cargo xtask gate codegen-drift
           cargo xtask gate legacy-import-drift
           cargo xtask gate mgmt-schema-drift
+          cargo xtask gate data-schema-drift
       # DESIGN.md R-2: a drift check that writes its own fix into the tree always passes.
       - name: Assert the drift checks left the tree clean
         run: |

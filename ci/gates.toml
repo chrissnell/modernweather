@@ -467,6 +467,18 @@ and legacy-import-drift both have (DESIGN.md R-2): a check that writes its own f
 the tree always passes."""
 
 [[gate]]
+id = "data-schema-drift"
+description = "The v2 data API's OpenAPI document and Markdown reference match the body types and handlers in crates/mw-api-data"
+owner = "docs/data-api-v2.md"
+arms_when = "generated/openapi/data.json"
+cmd = ["cargo", "xtask", "data-schema", "--check"]
+note = """
+Separate from codegen-drift and mgmt-schema-drift for D-57's reason: its input is
+crates/mw-api-data's types, via utoipa, not the registry or the management handlers.
+The crate's own tests check every documented answer against real responses; this gate
+checks that the committed copy is the one those tests describe."""
+
+[[gate]]
 id = "ui-bundle"
 description = "The management UI's bundle is inside its budget"
 owner = "W5 §6.5 (implementation-plan.md M7-3)"

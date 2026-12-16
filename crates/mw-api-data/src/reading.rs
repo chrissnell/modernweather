@@ -153,9 +153,15 @@ pub fn rfc3339(t: DateTime<Utc>) -> String {
 }
 
 /// Values keyed by registry key, and each one's unit code.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, utoipa::ToSchema)]
+#[schema(description = "Values by metric name, and each one's unit code.")]
 pub struct Values {
+    /// Each value's unit code, keyed as `values` is. `GET /data/v2/metrics` gives each
+    /// code's label.
+    #[schema(value_type = BTreeMap<String, String>)]
     pub units: BTreeMap<&'static str, &'static str>,
+    /// By metric name; `null` when the station reports the metric but has no current value.
+    #[schema(value_type = BTreeMap<String, crate::openapi::ServedValue>)]
     pub values: BTreeMap<&'static str, Value>,
 }
 
@@ -283,10 +289,14 @@ fn numeric(
 }
 
 /// One station's reading as served.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+#[schema(as = Reading)]
 pub struct ReadingBody {
+    /// The station's id.
     pub station: i64,
+    /// `null` when the station has not reported for 24 hours.
     #[serde(serialize_with = "optional_time")]
+    #[schema(required)]
     pub time: Option<DateTime<Utc>>,
     #[serde(flatten)]
     pub values: Values,
@@ -363,11 +373,14 @@ pub async fn handle_one(ask: &Ask<'_>, raw: &str) -> Result<Response<Body>, ApiE
     ))
 }
 
+/// `GET /data/v2/readings`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Readings {
+    /// In the order `stations=` names them, or id order.
+    pub readings: Vec<ReadingBody>,
+}
+
 pub async fn handle_many(ask: &Ask<'_>) -> Result<Response<Body>, ApiError> {
-    #[derive(Serialize)]
-    struct Readings {
-        readings: Vec<ReadingBody>,
-    }
     let choice = params::units(&ask.query, ask.website.units)?;
     let only = params::metrics(&ask.query)?;
     let ids = params::stations(&ask.query)?;

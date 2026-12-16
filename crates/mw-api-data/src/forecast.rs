@@ -21,7 +21,8 @@ use crate::reply::{self, Tag};
 const UNAVAILABLE: &str = "The forecast is unavailable right now.";
 const MM_PER_INCH: f64 = 25.4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, utoipa::ToSchema)]
+#[schema(rename_all = "lowercase")]
 pub enum Span {
     Daily,
     Hourly,
@@ -47,32 +48,59 @@ impl Span {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// One day or hour. Anything the forecast provider did not give is `null`.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Period {
     #[serde(serialize_with = "optional_time")]
+    #[schema(required)]
     pub time: Option<DateTime<Utc>>,
+    #[schema(value_type = Option<f64>, required)]
     pub high_temp: Value,
+    #[schema(value_type = Option<f64>, required)]
     pub low_temp: Value,
+    #[schema(value_type = Option<f64>, required)]
     pub temp: Value,
+    #[schema(value_type = Option<f64>, required)]
     pub feels_like_high: Value,
+    #[schema(value_type = Option<f64>, required)]
     pub feels_like_low: Value,
+    /// Chance of precipitation, %.
+    #[schema(value_type = Option<f64>, required)]
     pub pop: Value,
+    #[schema(value_type = Option<f64>, required)]
     pub precipitation: Value,
+    #[schema(value_type = Option<f64>, required)]
     pub ice: Value,
+    #[schema(value_type = Option<f64>, required)]
     pub snow: Value,
+    #[schema(value_type = Option<f64>, required)]
     pub wind_speed: Value,
+    #[schema(value_type = Option<f64>, required)]
     pub wind_gust: Value,
+    #[schema(value_type = Option<f64>, required)]
     pub wind_dir: Value,
+    /// In words, such as `Snow Showers`.
+    #[schema(value_type = Option<String>, required)]
     pub weather: Value,
+    /// The provider's coded weather, such as `S:R:S`.
+    #[schema(value_type = Option<String>, required)]
     pub weather_code: Value,
+    /// The Weather Icons glyph for the weather.
+    #[schema(value_type = Option<String>, required)]
     pub icon: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+#[schema(as = Forecast)]
 pub struct ForecastBody {
+    /// The station's id.
     pub station: i64,
+    /// When the forecast was fetched.
     #[serde(serialize_with = "optional_time")]
+    #[schema(required)]
     pub updated: Option<DateTime<Utc>>,
+    /// Each period field's unit code.
+    #[schema(value_type = BTreeMap<String, String>)]
     pub units: BTreeMap<&'static str, &'static str>,
     pub periods: Vec<Period>,
 }

@@ -534,17 +534,31 @@ fn every_series(level: BucketLevel, only: Option<&[Strategy]>, snow: bool) -> Ve
 
 /// One metric's columns, `None` for an empty bucket. Only the aggregates the metric keeps
 /// are present.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, utoipa::ToSchema)]
+#[schema(
+    description = "One metric's columns, one per summary it keeps, each as long as `time`; null \
+                        for a step with no readings."
+)]
 pub struct Series {
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "column")]
+    /// The mean of each step.
+    #[schema(value_type = Vec<Option<f64>>)]
     pub mean: Option<Vec<Option<f64>>>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "column")]
+    /// The lowest value in each step.
+    #[schema(value_type = Vec<Option<f64>>)]
     pub min: Option<Vec<Option<f64>>>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "column")]
+    /// The highest value in each step.
+    #[schema(value_type = Vec<Option<f64>>)]
     pub max: Option<Vec<Option<f64>>>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "column")]
+    /// The sum over each step, such as rain fallen.
+    #[schema(value_type = Vec<Option<f64>>)]
     pub total: Option<Vec<Option<f64>>>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "column")]
+    /// The mean direction over each step, for wind direction.
+    #[schema(value_type = Vec<Option<f64>>)]
     pub circular_mean: Option<Vec<Option<f64>>>,
 }
 
@@ -605,17 +619,27 @@ fn instant<S: Serializer>(t: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error> {
 }
 
 /// A history as served.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct History {
+    /// The station's id.
     pub station: i64,
+    /// The first point's start, on the step's grid.
     #[serde(serialize_with = "instant")]
     pub from: DateTime<Utc>,
+    /// The end, not included.
     #[serde(serialize_with = "instant")]
     pub to: DateTime<Utc>,
+    /// The time between points, such as `5m`, `1h` or `1d`.
+    #[schema(value_type = String, pattern = "^[0-9]+[mhd]$")]
     pub step: Step,
+    /// Each metric's unit code, keyed as `series` is.
+    #[schema(value_type = BTreeMap<String, String>)]
     pub units: BTreeMap<&'static str, &'static str>,
+    /// Each point's start, oldest first. Every column in `series` has this length.
     #[serde(serialize_with = "times")]
     pub time: Vec<DateTime<Utc>>,
+    /// By metric name.
+    #[schema(value_type = BTreeMap<String, Series>)]
     pub series: BTreeMap<&'static str, Series>,
 }
 

@@ -18,6 +18,8 @@ workspace = true
 # they describe one compilation. `xtask` is `exempt_members` in ci/layers.toml, so this
 # dependency is outside the layer order by declaration rather than by accident.
 mw-api-mgmt = { path = "../crates/mw-api-mgmt" }
+# `data-schema` likewise, for the v2 data API's document.
+mw-api-data = { path = "../crates/mw-api-data" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

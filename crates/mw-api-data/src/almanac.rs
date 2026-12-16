@@ -39,17 +39,24 @@ const RECORDS: [(&str, &str); 14] = [
     ("high_aqi_pm10", "aqi_pm10_aqin"),
 ];
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+/// Today's sunrise and sunset at the station; `null` without a location, or where the sun
+/// does not rise or set that day.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Sun {
     #[serde(serialize_with = "optional_time")]
+    #[schema(required)]
     pub sunrise: Option<DateTime<Utc>>,
     #[serde(serialize_with = "optional_time")]
+    #[schema(required)]
     pub sunset: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Moon {
+    /// Such as `Waxing Crescent`.
+    #[schema(value_type = String)]
     pub phase: &'static str,
+    /// The lit fraction, 0 to 1.
     #[serde(serialize_with = "number_of")]
     pub illumination: f64,
     #[serde(serialize_with = "number_of")]
@@ -59,12 +66,17 @@ pub struct Moon {
     pub crescent_angle: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// A record and when it was set.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Record {
+    /// In the unit `units` names for the record.
     #[serde(serialize_with = "number_of")]
     pub value: f64,
     #[serde(serialize_with = "optional_time")]
+    #[schema(required)]
     pub time: Option<DateTime<Utc>>,
+    /// The wind's direction at the time, degrees; on wind records only.
+    #[schema(value_type = f64)]
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "optional_number"
@@ -72,12 +84,18 @@ pub struct Record {
     pub wind_dir: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+#[schema(as = Almanac)]
 pub struct AlmanacBody {
+    /// The station's id.
     pub station: i64,
+    /// Each record's unit code, keyed as `records` is.
+    #[schema(value_type = BTreeMap<String, String>)]
     pub units: BTreeMap<&'static str, &'static str>,
     pub sun: Sun,
     pub moon: Moon,
+    /// By record name, such as `high_temp` or `max_rain_day`.
+    #[schema(value_type = BTreeMap<String, Record>)]
     pub records: BTreeMap<&'static str, Record>,
 }
 

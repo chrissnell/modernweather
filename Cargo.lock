@@ -1606,6 +1606,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "utoipa",
 ]
 
 [[package]]
@@ -1820,6 +1821,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "utoipa",
 ]
 
 [[package]]
@@ -4099,6 +4101,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "mw-api-data",
  "mw-api-mgmt",
  "serde",
  "serde_json",
