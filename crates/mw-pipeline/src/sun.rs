@@ -119,8 +119,21 @@ pub fn format_sun_time<Tz: TimeZone>(utc_minutes: i32, on: DateTime<Utc>, zone: 
 where
     Tz::Offset: std::fmt::Display,
 {
+    sun_instant(utc_minutes, on, zone).map_or_else(String::new, |utc| {
+        let local = utc.with_timezone(zone);
+        twelve_hour(local.hour(), local.minute())
+    })
+}
+
+/// The instant a `sunrise_sunset` minute names on `on`'s local date in `zone`: the UTC date
+/// it falls on is found as [`format_sun_time`] describes. `None` for a negative minute.
+pub fn sun_instant<Tz: TimeZone>(
+    utc_minutes: i32,
+    on: DateTime<Utc>,
+    zone: &Tz,
+) -> Option<DateTime<Utc>> {
     if utc_minutes < 0 {
-        return String::new();
+        return None;
     }
     // **The hour may be 24, and that is a real value rather than a guard to add.**
     // `sunrise_sunset` returns `wrap(...).round()` over `[0, 1440)`, so a true event in the
@@ -146,11 +159,10 @@ where
             continue;
         };
         let utc = naive.and_utc();
-        let local = utc.with_timezone(zone);
         // Compared against the date the event belongs to, which the carry does not move:
         // Go's loop tests `local.Date() == (y, m, d)` with `d` the un-normalised local day.
-        if local.date_naive() == local_date {
-            return twelve_hour(local.hour(), local.minute());
+        if utc.with_timezone(zone).date_naive() == local_date {
+            return Some(utc);
         }
     }
     // Unreachable for a valid input: one of the three offsets always maps back, because a
@@ -158,10 +170,7 @@ where
     local_date
         .checked_add_signed(chrono::Duration::days(carry))
         .and_then(|day| day.and_hms_opt(hours, minutes, 0))
-        .map_or_else(String::new, |n| {
-            let local = n.and_utc().with_timezone(zone);
-            twelve_hour(local.hour(), local.minute())
-        })
+        .map(|n| n.and_utc())
 }
 
 /// Go's `3:04 PM`.

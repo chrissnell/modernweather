@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 
 use axum::body::Body;
 use axum::http::Response;
-use chrono::{DateTime, Datelike, Duration, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, TimeZone, Utc};
+use chrono_tz::Tz;
 use mw_component::AlmanacQuery;
 use mw_pipeline::enrich::{aqi_pm10, aqi_pm25};
-use mw_pipeline::sun::{moon, sunrise_sunset};
+use mw_pipeline::sun::{moon, sun_instant, sunrise_sunset};
 use mw_types::units::{round, UnitChoice};
 use serde::Serialize;
 
@@ -38,7 +39,7 @@ const RECORDS: [(&str, &str); 14] = [
     ("high_aqi_pm10", "aqi_pm10_aqin"),
 ];
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Sun {
     #[serde(serialize_with = "optional_time")]
     pub sunrise: Option<DateTime<Utc>>,
@@ -84,16 +85,33 @@ fn number_of<S: serde::Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
     number(*v, s)
 }
 
-/// Sunrise and sunset on `now`'s UTC date; `None` without a location or on a polar day.
+/// Sunrise and sunset on the station's local date, each the instant it happens; `None`
+/// without a location or on a polar day. Without a zone, the local day is the longitude's.
 pub fn sun(station: &StationView, now: DateTime<Utc>) -> Sun {
-    let times = station
-        .position()
-        .and_then(|(lat, lon)| sunrise_sunset(now.ordinal(), lat, lon));
-    let midnight = now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc();
-    let at = |minutes: i32| midnight + Duration::minutes(i64::from(minutes));
+    let Some((lat, lon)) = station.position() else {
+        return Sun::default();
+    };
+    match station
+        .timezone
+        .as_deref()
+        .and_then(|z| z.parse::<Tz>().ok())
+    {
+        Some(zone) => sun_on(&zone, lat, lon, now),
+        None => match FixedOffset::east_opt((lon / 15.0).round() as i32 * 3600) {
+            Some(zone) => sun_on(&zone, lat, lon, now),
+            None => Sun::default(),
+        },
+    }
+}
+
+fn sun_on<Z: TimeZone>(zone: &Z, lat: f64, lon: f64, now: DateTime<Utc>) -> Sun {
+    let day = now.with_timezone(zone).date_naive().ordinal();
+    let Some((rise, set)) = sunrise_sunset(day, lat, lon) else {
+        return Sun::default();
+    };
     Sun {
-        sunrise: times.map(|(rise, _)| at(rise)),
-        sunset: times.map(|(_, set)| at(set)),
+        sunrise: sun_instant(rise, now, zone),
+        sunset: sun_instant(set, now, zone),
     }
 }
 
@@ -315,15 +333,70 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sunrise_is_an_instant_on_the_utc_date() {
-        let now: DateTime<Utc> = "2026-12-14T12:00:00Z".parse().expect("an instant");
-        let s = sun(&station(2, "backyard", Some((39.74, -104.99))), now);
+    fn at(s: &str) -> DateTime<Utc> {
+        s.parse().expect("an instant")
+    }
+
+    fn placed(pos: (f64, f64), zone: Option<&str>) -> StationView {
+        StationView {
+            timezone: zone.map(Into::into),
+            ..station(2, "backyard", Some(pos))
+        }
+    }
+
+    /// Both events as instants, checked to fall on `local` in `zone`.
+    fn both_on(s: &Sun, zone: chrono_tz::Tz, local: &str) -> (DateTime<Utc>, DateTime<Utc>) {
         let rise = s.sunrise.expect("not polar");
         let set = s.sunset.expect("not polar");
-        assert!(rise < set);
-        assert_eq!(rise.date_naive(), now.date_naive());
+        assert!(rise < set, "{rise} is before {set}");
+        for t in [rise, set] {
+            assert_eq!(
+                t.with_timezone(&zone).date_naive().to_string(),
+                local,
+                "{t}"
+            );
+        }
+        (rise, set)
+    }
+
+    #[test]
+    fn sunrise_and_sunset_are_instants_on_the_stations_local_date() {
+        let denver = placed((39.74, -104.99), Some("America/Denver"));
+        let s = sun(&denver, at("2026-12-14T12:00:00Z"));
+        let (rise, _) = both_on(&s, chrono_tz::America::Denver, "2026-12-14");
         assert_eq!(rise.format("%H").to_string(), "14", "about 07:12 in Denver");
+    }
+
+    #[test]
+    fn a_summer_sunset_past_utc_midnight_is_on_the_next_utc_day() {
+        let denver = placed((39.74, -104.99), Some("America/Denver"));
+        let s = sun(&denver, at("2026-06-21T18:00:00Z"));
+        let (_, set) = both_on(&s, chrono_tz::America::Denver, "2026-06-21");
+        assert_eq!(set.format("%Y-%m-%dT%H").to_string(), "2026-06-22T02");
+    }
+
+    #[test]
+    fn a_far_east_sunrise_before_utc_midnight_is_on_the_previous_utc_day() {
+        let auckland = placed((-36.85, 174.76), Some("Pacific/Auckland"));
+        let s = sun(&auckland, at("2026-12-21T00:00:00Z"));
+        let (rise, _) = both_on(&s, chrono_tz::Pacific::Auckland, "2026-12-21");
+        assert_eq!(rise.date_naive().to_string(), "2026-12-20");
+    }
+
+    #[test]
+    fn an_evening_after_utc_midnight_is_still_the_local_day() {
+        let denver = placed((39.74, -104.99), Some("America/Denver"));
+        let s = sun(&denver, at("2026-06-22T01:00:00Z"));
+        let (rise, _) = both_on(&s, chrono_tz::America::Denver, "2026-06-21");
+        assert_eq!(rise.format("%Y-%m-%dT%H").to_string(), "2026-06-21T11");
+    }
+
+    #[test]
+    fn without_a_zone_the_day_is_the_longitudes() {
+        let denver = placed((39.74, -104.99), None);
+        let s = sun(&denver, at("2026-06-21T18:00:00Z"));
+        let (_, set) = both_on(&s, chrono_tz::America::Denver, "2026-06-21");
+        assert_eq!(set.format("%Y-%m-%dT%H").to_string(), "2026-06-22T02");
     }
 
     #[tokio::test]
