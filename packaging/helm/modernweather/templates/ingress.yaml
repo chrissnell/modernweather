@@ -34,6 +34,6 @@ spec:
               service:
                 name: {{ include "modernweather.fullname" $ }}
                 port:
-                  name: http
+                  name: {{ $.Values.ingress.servicePort }}
     {{- end }}
 {{- end }}

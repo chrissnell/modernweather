@@ -174,8 +174,14 @@ pub fn health_table() -> RouteTable {
             Scope::Any,
             vec![RouteEntry::exact("/healthz", Methods::READ)],
         ),
-        Router::new().route("/healthz", get(|| async { "ok\n" })),
+        Router::new().route("/healthz", get(healthz)),
     )
+}
+
+/// The `/healthz` answer, shared with the TLS redirector (`socket::redirector`), which
+/// has to give the same one or the pod's health checks fail the moment TLS is turned on.
+pub(crate) async fn healthz() -> &'static str {
+    "ok\n"
 }
 
 /// An inbound station upload as a route table, owned by the station component that

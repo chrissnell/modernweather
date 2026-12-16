@@ -737,46 +737,52 @@ where
 /// The port appears in the `Location` only when it is not 443, which is what a browser
 /// would elide anyway and what keeps the common case's `Location` identical to the request
 /// a user typed.
+///
+/// `/healthz` is answered here, not redirected. The pod's health checks ask this port with
+/// `Host: <pod-ip>`, which no website row names, so a redirect-only socket would 404 them
+/// and the kubelet would restart a healthy daemon the moment `https_port` was saved.
 fn redirector(https_port: u16, hosts: impl Into<Hosts>) -> Router {
     let hosts: Hosts = hosts.into();
-    Router::new().fallback(move |req: Request<Body>| {
-        let hosts = hosts.current();
-        async move {
-            // `of_request` rather than the `Host` header: `hyper-util`'s auto builder accepts
-            // HTTP/2 with prior knowledge on a plaintext socket (§6.6), so a peer can reach
-            // this port with no `Host` at all.
-            let host = crate::host::of_request(req.uri(), req.headers());
-            // **A configured hostname, not whatever the client sent.** M4-3's code review found
-            // this the one host-consuming path in the listener that did not consult the host
-            // table, so any `Host` became a `Location` -- not header injection
-            // (`HeaderValue::try_from` rejects CR and LF and the error arm 404s) and not an open
-            // proxy, but a caching intermediary in front of this port could be made to serve
-            // one client's `Location` to another. An unknown host gets the 404 instead.
-            if host.is_empty() || !hosts.resolves_exactly(&host) {
-                return crate::not_found();
+    Router::new()
+        .route("/healthz", axum::routing::get(crate::healthz))
+        .fallback(move |req: Request<Body>| {
+            let hosts = hosts.current();
+            async move {
+                // `of_request` rather than the `Host` header: `hyper-util`'s auto builder accepts
+                // HTTP/2 with prior knowledge on a plaintext socket (§6.6), so a peer can reach
+                // this port with no `Host` at all.
+                let host = crate::host::of_request(req.uri(), req.headers());
+                // **A configured hostname, not whatever the client sent.** M4-3's code review found
+                // this the one host-consuming path in the listener that did not consult the host
+                // table, so any `Host` became a `Location` -- not header injection
+                // (`HeaderValue::try_from` rejects CR and LF and the error arm 404s) and not an open
+                // proxy, but a caching intermediary in front of this port could be made to serve
+                // one client's `Location` to another. An unknown host gets the 404 instead.
+                if host.is_empty() || !hosts.resolves_exactly(&host) {
+                    return crate::not_found();
+                }
+                let tail = req
+                    .uri()
+                    .path_and_query()
+                    .map(|p| p.as_str().to_string())
+                    .unwrap_or_else(|| "/".to_string());
+                let location = if https_port == 443 {
+                    format!("https://{host}{tail}")
+                } else {
+                    format!("https://{host}:{https_port}{tail}")
+                };
+                match HeaderValue::try_from(location) {
+                    Ok(value) => Response::builder()
+                        .status(StatusCode::MOVED_PERMANENTLY)
+                        .header(header::LOCATION, value)
+                        .body(Body::empty())
+                        .unwrap_or_else(|_| crate::not_found()),
+                    // A `Host` with a byte no header value may carry. `Uri`'s own parse would
+                    // reject it too; a 404 is the honest answer rather than a 500.
+                    Err(_) => crate::not_found(),
+                }
             }
-            let tail = req
-                .uri()
-                .path_and_query()
-                .map(|p| p.as_str().to_string())
-                .unwrap_or_else(|| "/".to_string());
-            let location = if https_port == 443 {
-                format!("https://{host}{tail}")
-            } else {
-                format!("https://{host}:{https_port}{tail}")
-            };
-            match HeaderValue::try_from(location) {
-                Ok(value) => Response::builder()
-                    .status(StatusCode::MOVED_PERMANENTLY)
-                    .header(header::LOCATION, value)
-                    .body(Body::empty())
-                    .unwrap_or_else(|_| crate::not_found()),
-                // A `Host` with a byte no header value may carry. `Uri`'s own parse would
-                // reject it too; a 404 is the honest answer rather than a 500.
-                Err(_) => crate::not_found(),
-            }
-        }
-    })
+        })
 }
 
 /// A `TcpListener` whose accepted streams complete a TLS handshake on first use.
@@ -1292,6 +1298,28 @@ mod tests {
             )
             .expect("swaps");
         assert_eq!(status(router).await, StatusCode::MOVED_PERMANENTLY);
+    }
+
+    /// The kubelet's `Host: <pod-ip>` is no website, so this is the one path the
+    /// redirector answers rather than refusing: otherwise saving `https_port` fails every
+    /// health check on the plaintext port.
+    #[tokio::test]
+    async fn healthz_is_answered_not_redirected() {
+        use tower::ServiceExt;
+        for host in ["10.244.0.144:8080", "example.com"] {
+            let resp = redirector(8443, redirect_hosts())
+                .oneshot(
+                    Request::builder()
+                        .uri("/healthz")
+                        .header(header::HOST, host)
+                        .body(Body::empty())
+                        .expect("a legal request"),
+                )
+                .await
+                .expect("infallible");
+            assert_eq!(resp.status(), StatusCode::OK, "Host: {host}");
+            assert!(resp.headers().get(header::LOCATION).is_none());
+        }
     }
 
     #[tokio::test]

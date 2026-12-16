@@ -1316,6 +1316,9 @@ pub(crate) struct Mounted {
     collector: Option<Arc<mw_collector::ServiceState>>,
     /// This plan's `/metrics` renderer, published to the management socket with the tables.
     metrics: mw_http::Render,
+    /// The resolver [`Mounted::listener_resolver`] built from `certs` when there was no
+    /// live one: TLS being turned on by a save. `publish` adopts it as the live resolver.
+    fresh_sni: Option<Arc<mw_http::SniResolver>>,
 }
 
 /// Build the route tables, the host table and the certificate store.
@@ -1508,6 +1511,7 @@ fn build_route_tables(
         registry,
         collector: collector_state,
         metrics,
+        fresh_sni: None,
     })
 }
 
@@ -1529,6 +1533,30 @@ impl Mounted {
             self.registry,
             self.metrics,
         )
+    }
+
+    /// The resolver a re-plan hands `http:listener`, which closes over it at plan time.
+    ///
+    /// The live one when there is one: `publish` swaps this plan's certificates into it
+    /// after the commit. With none -- the daemon started without `https_port` and this save
+    /// sets it -- a new one built from this plan's certificates, because the listener is
+    /// planned before the commit and a `None` here is a TLS port it cannot bind: the save
+    /// would commit and then take the website and the management API down with it.
+    pub(crate) fn listener_resolver(
+        &mut self,
+        live: Option<&Arc<mw_http::SniResolver>>,
+    ) -> Option<Arc<mw_http::SniResolver>> {
+        if let Some(live) = live {
+            return Some(Arc::clone(live));
+        }
+        let fresh = Arc::new(mw_http::SniResolver::new(self.certs.take()?));
+        self.fresh_sni = Some(Arc::clone(&fresh));
+        Some(fresh)
+    }
+
+    /// The resolver [`Mounted::listener_resolver`] built, for `publish` to make live.
+    pub(crate) fn fresh_resolver(&self) -> Option<Arc<mw_http::SniResolver>> {
+        self.fresh_sni.clone()
     }
 
     /// Which components own a mounted table, for the pairing assertion.

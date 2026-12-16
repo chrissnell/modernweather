@@ -131,6 +131,11 @@ spec:
             - name: management
               containerPort: {{ .Values.containerPorts.management }}
               protocol: TCP
+            {{- if .Values.service.https.enabled }}
+            - name: https
+              containerPort: {{ .Values.containerPorts.https }}
+              protocol: TCP
+            {{- end }}
             {{- if .Values.service.grpc.enabled }}
             - name: grpc
               containerPort: {{ .Values.containerPorts.grpc }}
@@ -164,6 +169,11 @@ spec:
             */}}
             - name: tmp
               mountPath: /tmp
+            {{- with .Values.tls.existingSecret }}
+            - name: tls
+              mountPath: {{ $.Values.tls.mountPath }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: data
           {{- if .Values.persistence.enabled }}
@@ -178,6 +188,13 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- with .Values.tls.existingSecret }}
+        {{- /* 0440 and the pod's fsGroup: the daemon's group can read the key, no one else. */}}
+        - name: tls
+          secret:
+            secretName: {{ . }}
+            defaultMode: 0440
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

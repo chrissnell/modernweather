@@ -56,4 +56,32 @@ absent 'prometheus.io/' <<<"$out"
 grep -q 'foo: bar' <<<"$out"
 out="$(deployment --set-string 'podAnnotations.prometheus\.io/scrape=false')"
 grep -q 'prometheus.io/scrape: "false"' <<<"$out"
+# HTTPS port, TLS Secret and the Ingress backend port. Off by default: none of it renders.
+service() { render "$@" | awk '/^# Source: modernweather\/templates\/service.yaml/{p=1;next} /^# Source:/{p=0} p'; }
+ingress() { render --set ingress.enabled=true --set ingress.className=c --set ingress.host=example.com "$@" \
+  | awk '/^# Source: modernweather\/templates\/ingress.yaml/{p=1;next} /^# Source:/{p=0} p'; }
+out="$(deployment)"
+absent 'name: https' <<<"$out"
+absent 'name: tls' <<<"$out"
+absent 'name: https' <<<"$(service)"
+grep -q 'name: http$' <<<"$(ingress)"
+
+out="$(deployment --set service.https.enabled=true --set tls.existingSecret=mw-tls)"
+grep -q 'containerPort: 8443' <<<"$out"
+grep -q 'secretName: mw-tls' <<<"$out"
+grep -q 'defaultMode: 0440' <<<"$out"
+grep -q 'mountPath: /etc/modernweather/tls' <<<"$out"
+# Health checks stay on the plain port: its redirector answers /healthz in both states.
+test "$(grep -c 'port: http$' <<<"$out")" -eq 3
+out="$(service --set service.https.enabled=true)"
+grep -q 'port: 443' <<<"$out"
+grep -q 'targetPort: https' <<<"$out"
+grep -q 'name: https$' <<<"$(ingress --set service.https.enabled=true --set ingress.servicePort=https)"
+
+# Refusals: https backend with no https Service port, an unknown port name, a port clash.
+refused() { if "$@" >/dev/null 2>&1; then return 1; fi; }
+refused ingress --set ingress.servicePort=https
+refused ingress --set ingress.servicePort=grpc
+refused render --set service.https.enabled=true --set containerPorts.https=8080
+refused render --set service.grpc.enabled=true --set containerPorts.grpc=8081
 echo "helm render: OK"

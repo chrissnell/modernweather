@@ -65,6 +65,8 @@ containerPorts:
   http: 8080
   management: 8081
   grpc: 50051
+  # `listener.https_port`. Only bound when that is set; see `service.https`.
+  https: 8443
 
 # -- Metrics ---------------------------------------------------------------------------
 
@@ -96,11 +98,28 @@ service:
     http: 80
     management: 8081
     grpc: 50051
+    https: 443
   # The gRPC listener carries the collector uplink and peer enrolment. Off by default
   # because a single-node install has no peer to talk to, and a Service port in front of
   # an unbound socket is a connection that hangs rather than one that is refused.
   grpc:
     enabled: false
+  # The TLS socket, once `listener.https_port` is set in the management UI. Saving that
+  # turns the plain port into a redirect to it (health checks still answer there), so a
+  # tunnel or Ingress in front has to move to this port at the same time. A tunnel that
+  # needs HTTP/2 to the origin -- gRPC through cloudflared, for one -- needs this: it
+  # only negotiates HTTP/2 over TLS.
+  https:
+    enabled: false
+
+# A `kubernetes.io/tls` Secret (`tls.crt`, `tls.key`) mounted read-only at `mountPath`,
+# for `website.tls_cert_path` / `website.tls_key_path` to name -- a cert-manager
+# Certificate's Secret, for example. The daemon reads the files when the website is
+# saved and at start, not when they change, so a renewed certificate is picked up by the
+# next save or restart.
+tls:
+  existingSecret: ""
+  mountPath: /etc/modernweather/tls
 
 # A second Service for the management UI alone, so it can have a MetalLB address of its own
 # and a plain port while the public site keeps `service` (and an Ingress or tunnel in
@@ -124,6 +143,10 @@ ingress:
   extraHosts: []
   path: /
   pathType: Prefix
+  # The Service port the Ingress sends to: `http`, or `https` with `service.https.enabled`
+  # once the daemon has a TLS port. A TLS backend usually also needs an annotation telling
+  # the controller to speak TLS to it.
+  servicePort: http
   # The public site, not the management API. The management API behind an ingress is a
   # separate decision and a separate host; `ingress.managementHost` is not provided
   # because W5 §3.4's threat model is a LAN-reachable admin surface, not an internet one.

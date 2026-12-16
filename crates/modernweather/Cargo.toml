@@ -92,6 +92,9 @@ axum.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # `ServiceExt::oneshot`, to drive the management router in `src/scrape.rs`'s tests.
 tower.workspace = true
+# A TLS client for `tests/management.rs`' check that saving `https_port` serves TLS at once.
+tokio-rustls.workspace = true
+rustls-pemfile.workspace = true
 # A test-only dependency, for the one literal instant the station-ingest tests hand a
 # driver: `FrameMeta::received_at` is a `DateTime<Utc>` and the daemon itself never names
 # the type -- every clock it reads belongs to the supervisor or to the spool.
