@@ -15,7 +15,8 @@ const WeatherDataService = (function() {
         stations: V2 + '/stations',
         metrics: V2 + '/metrics',
         readings: (ids) => V2 + '/readings?stations=' + ids.join(','),
-        history: (id, hours) => V2 + '/stations/' + id + '/history?range=' + hours + 'h',
+        history: (id, hours, metrics) =>
+            V2 + '/stations/' + id + '/history?range=' + hours + 'h&metrics=' + metrics.join(','),
         forecast: (id, span) => V2 + '/stations/' + id + '/forecast?span=' + span,
         alerts: (id) => V2 + '/stations/' + id + '/alerts',
         almanac: (id) => V2 + '/stations/' + id + '/almanac'
@@ -26,8 +27,19 @@ const WeatherDataService = (function() {
     // Unit labels; changes only when the software does.
     const fetchCatalogue = async () => WeatherUtils.fetchWithTimeout(endpoints.metrics);
 
-    const fetchHistory = async (stationId, hours) =>
-        WeatherUtils.fetchWithTimeout(endpoints.history(stationId, hours));
+    // What each station's charts draw. Named rather than left to the server, which
+    // would otherwise go by the station's newest reading. Every key must have a
+    // history in the registry: the server refuses the whole request otherwise.
+    const HISTORY_METRICS = {
+        primary: ['out_temp', 'feels_like', 'dew_point', 'out_humidity', 'barometer', 'wind_speed',
+            'wind_dir', 'rain_incremental', 'solar_watts', 'potential_solar_watts',
+            'station_battery_voltage'],
+        snow: ['snow_depth', 'snow_depth_corrected'],
+        airQuality: ['pm25', 'extra_float2', 'extra_float3', 'extra_float4', 'co2']
+    };
+
+    const fetchHistory = async (stationId, hours, metrics) =>
+        WeatherUtils.fetchWithTimeout(endpoints.history(stationId, hours, metrics));
 
     // span is 'daily' or 'hourly'.
     const fetchForecast = async (stationId, span) =>
@@ -70,11 +82,17 @@ const WeatherDataService = (function() {
 
     // Chart history for the weather station and, when configured, the snow and
     // air-quality stations.
+    // Without a snow station the snow chart draws from the weather station.
     const fetchChartData = async (hours, ids) => {
+        const primary = ids.snow != null
+            ? HISTORY_METRICS.primary
+            : HISTORY_METRICS.primary.concat(HISTORY_METRICS.snow);
         const [mainData, snowData, airQualityData] = await Promise.all([
-            ids.primary != null ? fetchHistory(ids.primary, hours) : null,
-            ids.snow != null ? fetchHistory(ids.snow, hours) : null,
-            ids.airQuality != null ? fetchHistory(ids.airQuality, hours) : null
+            ids.primary != null ? fetchHistory(ids.primary, hours, primary) : null,
+            ids.snow != null ? fetchHistory(ids.snow, hours, HISTORY_METRICS.snow) : null,
+            ids.airQuality != null
+                ? fetchHistory(ids.airQuality, hours, HISTORY_METRICS.airQuality)
+                : null
         ]);
         return { mainData, snowData, airQualityData };
     };
@@ -262,6 +280,7 @@ const WeatherDataService = (function() {
         fetchStations,
         fetchCatalogue,
         fetchHistory,
+        HISTORY_METRICS,
         fetchForecast,
         fetchAlerts,
         fetchAlmanac,

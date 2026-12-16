@@ -190,7 +190,7 @@ async fn get_history(
     let s = h.station_by_id(&website, req.station)?;
     let choice = convert::units(&website, req.units.as_ref())?;
     let request = convert::history_request(&req)?;
-    let plan = history::plan(&h, &website, s, &request, Utc::now()).await?;
+    let plan = history::plan(&h, s, &request, Utc::now())?;
     let body = history::read(&h, &plan, &choice).await?;
     Ok(convert::history(body))
 }

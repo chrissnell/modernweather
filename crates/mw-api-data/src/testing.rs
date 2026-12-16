@@ -9,11 +9,11 @@ use chrono::{DateTime, Utc};
 use mw_component::{
     Alert, AlertReader, AlmanacQuery, AlmanacRecord, BoxFuture, Bucket, BucketQuery, Bucketed,
     DepthEstimate, ExtremeBucket, ExtremeQuery, Forecast, ForecastQuery, ForecastStore, Generation,
-    LatestQuery, LatestSnapshot, MeanBucket, MeanSeriesQuery, PayloadRev, Range, RangeBucket,
-    RangeQuery, RawExtreme, RawExtremeQuery, ReadingSink, ReadingStore, Resolved, SeriesQuery,
-    Snapshot, SnapshotKey, SnapshotRender, SnapshotSource, SnapshotTable, SnowCache, SnowEvent,
-    SnowIncrement, SnowPatch, SnowTotals, Span, SpanQuery, Staleness, StationMeta, Store,
-    StoreError, Stored, TotalsQuery, WalkCheckpoint,
+    LatestQuery, LatestSnapshot, MeanBucket, MeanSeriesQuery, Partial, PayloadRev, Range,
+    RangeBucket, RangeQuery, RawExtreme, RawExtremeQuery, ReadingSink, ReadingStore, Resolved,
+    SeriesQuery, Snapshot, SnapshotKey, SnapshotRender, SnapshotSource, SnapshotTable, SnowCache,
+    SnowEvent, SnowIncrement, SnowPatch, SnowTotals, Span, SpanColumn, SpanQuery, Staleness,
+    StationMeta, Store, StoreError, Stored, TotalsQuery, WalkCheckpoint,
 };
 use mw_types::units::{Preset, UnitChoice};
 use mw_types::{Envelope, Reading, StationKey, WebsiteId};
@@ -22,6 +22,9 @@ use tower::ServiceExt as _;
 
 use crate::component::{Handlers, RouteState, Source};
 use crate::config::{Directory, Listener, StationView, WebsiteView};
+
+/// One bucket's state by column, for [`Db::columns`].
+pub type KeyedBucket = (DateTime<Utc>, Vec<(SpanColumn, Partial)>);
 
 /// What the fake database holds. `down` makes every call fail as an unreachable pool does.
 #[derive(Debug, Default)]
@@ -36,6 +39,9 @@ pub struct Db {
     pub estimates: HashMap<StationKey, Vec<DepthEstimate>>,
     /// Level buckets `range` answers from, whatever the level asked.
     pub history: HashMap<StationKey, Vec<RangeBucket>>,
+    /// Buckets keyed by column, answered with whichever columns a `range` query names.
+    /// A station here answers from this, not from `history`.
+    pub columns: HashMap<StationKey, Vec<KeyedBucket>>,
     pub asked: Mutex<Vec<String>>,
     /// Every `range` query, shared so a test can read it after `World::handlers`.
     pub ranges: Arc<Mutex<Vec<RangeQuery>>>,
@@ -106,7 +112,20 @@ impl ReadingStore for Db {
         self.answer(|| {
             let mut out = Range::default();
             let prefix_end = q.until.min(q.tail_start);
-            for b in self.history.get(&q.station).into_iter().flatten() {
+            let keyed = self.columns.get(&q.station).map(|rows| {
+                rows.iter()
+                    .map(|(bucket, values)| RangeBucket {
+                        bucket: *bucket,
+                        values: q
+                            .columns
+                            .iter()
+                            .map(|c| values.iter().find(|(k, _)| k == c).map(|(_, p)| *p))
+                            .collect(),
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let buckets = keyed.or_else(|| self.history.get(&q.station).cloned());
+            for b in buckets.into_iter().flatten() {
                 if b.bucket >= q.from && b.bucket < prefix_end {
                     out.prefix.push(b.clone());
                 } else if b.bucket == q.tail_start && q.until > q.tail_start {

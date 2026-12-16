@@ -26,11 +26,11 @@ use mw_types::{
 use serde::{Serialize, Serializer};
 
 use crate::component::{Ask, Handlers};
-use crate::config::{StationView, WebsiteView};
+use crate::config::StationView;
 use crate::error::ApiError;
 use crate::history_cache::Key;
 use crate::params::{self, aggregate_name, Query, AGGREGATES};
-use crate::reading::{current, number, present, rfc3339};
+use crate::reading::{number, rfc3339};
 use crate::reply::{self, Tag};
 
 /// The most points one response carries.
@@ -364,6 +364,9 @@ pub struct Plan {
     pub window: Window,
     /// `now` floored at the window's level.
     pub tail_start: DateTime<Utc>,
+    /// Leave out a series with no value in the window: set when the metrics were not
+    /// asked for, so the answer is what the station recorded.
+    pub only_recorded: bool,
     pub series: Vec<SeriesPlan>,
 }
 
@@ -478,11 +481,11 @@ fn aggregates_of(source: Source, level: BucketLevel) -> Vec<Strategy> {
     }
 }
 
-/// The window and columns for `req`. Without `metrics`, every metric in the station's
-/// newest reading that has a history.
-pub async fn plan(
+/// The window and columns for `req`. Without `metrics`, every metric with a history at
+/// the window's level; [`read`] then leaves out those with no value in the window, so the
+/// answer does not depend on what the station's newest reading happens to hold.
+pub fn plan(
     h: &Handlers,
-    website: &WebsiteView,
     station: &StationView,
     req: &Request,
     now: DateTime<Utc>,
@@ -492,29 +495,39 @@ pub async fn plan(
     let only = req.aggregates.as_deref();
     let series = match &req.metrics {
         Some(keys) => series_for(keys, only, window.level)?,
-        None => {
-            let cur = current(h, website, station).await;
-            present(&cur)
-                .into_iter()
-                .filter_map(|key| {
-                    let source = source(key).ok().flatten()?;
-                    let aggregates = narrowed(aggregates_of(source, window.level), only);
-                    (!aggregates.is_empty()).then_some(SeriesPlan {
-                        key,
-                        source,
-                        aggregates,
-                    })
-                })
-                .collect()
-        }
+        None => every_series(window.level, only, h.directory.is_snow_station(station)),
     };
     Ok(Plan {
         station: station.id,
         key: station.key.clone(),
         window,
         tail_start: floor(now, width(window.level)).unwrap_or(now),
+        only_recorded: req.metrics.is_none(),
         series,
     })
+}
+
+/// Every metric with a history at `level`, stored then derived, in field order. The
+/// dip-erased depth only for a snow station, the one kind that stores it.
+fn every_series(level: BucketLevel, only: Option<&[Strategy]>, snow: bool) -> Vec<SeriesPlan> {
+    let stored = METRICS.iter().map(|m| (m.field_number, m.name));
+    let derived = DERIVED
+        .iter()
+        .filter(|d| snow || d.name != SNOW_ESTIMATES)
+        .map(|d| (d.field_number, d.name));
+    let mut keys: Vec<(u32, &'static str)> = stored.chain(derived).collect();
+    keys.sort_unstable();
+    keys.into_iter()
+        .filter_map(|(_, key)| {
+            let source = source(key).ok().flatten()?;
+            let aggregates = narrowed(aggregates_of(source, level), only);
+            (!aggregates.is_empty()).then_some(SeriesPlan {
+                key,
+                source,
+                aggregates,
+            })
+        })
+        .collect()
 }
 
 /// One metric's columns, `None` for an empty bucket. Only the aggregates the metric keeps
@@ -534,6 +547,21 @@ pub struct Series {
 }
 
 impl Series {
+    /// Whether no column holds a value.
+    fn is_empty(&self) -> bool {
+        [
+            &self.mean,
+            &self.min,
+            &self.max,
+            &self.total,
+            &self.circular_mean,
+        ]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .all(Option::is_none)
+    }
+
     fn slot(&mut self, s: Strategy) -> &mut Option<Vec<Option<f64>>> {
         match s {
             Strategy::Mean => &mut self.mean,
@@ -668,6 +696,10 @@ pub async fn read(h: &Handlers, plan: &Plan, choice: &UnitChoice) -> Result<Hist
                         .collect(),
                 );
             }
+        }
+        if plan.only_recorded && out.is_empty() {
+            units.remove(s.key);
+            continue;
         }
         series.insert(s.key, out);
     }
@@ -837,7 +869,7 @@ pub async fn handle(ask: &Ask<'_>, raw: &str) -> Result<Response<Body>, ApiError
     let station = ask.h.station(ask.website, raw)?;
     let choice = params::units(&ask.query, ask.website.units)?;
     let req = Request::parse(&ask.query)?;
-    let plan = plan(ask.h, ask.website, station, &req, Utc::now()).await?;
+    let plan = plan(ask.h, station, &req, Utc::now())?;
     let body = read(ask.h, &plan, &choice).await?;
     let cache = if plan.reaches_tail() {
         "no-cache"
@@ -1105,6 +1137,42 @@ mod tests {
         );
     }
 
+    /// `HISTORY_METRICS` in mw-web's `weather-data-service.js`: one key without a history
+    /// would fail the page's whole chart request.
+    #[test]
+    fn every_metric_the_station_page_charts_has_a_history_at_every_level() {
+        let page = [
+            "out_temp",
+            "feels_like",
+            "dew_point",
+            "out_humidity",
+            "barometer",
+            "wind_speed",
+            "wind_dir",
+            "rain_incremental",
+            "solar_watts",
+            "potential_solar_watts",
+            "station_battery_voltage",
+            "snow_depth",
+            "snow_depth_corrected",
+            "pm25",
+            "extra_float2",
+            "extra_float3",
+            "extra_float4",
+            "co2",
+        ];
+        for level in [
+            BucketLevel::Minute,
+            BucketLevel::FiveMinute,
+            BucketLevel::Hour,
+            BucketLevel::Day,
+        ] {
+            if let Err(e) = series_for(&page, None, level) {
+                panic!("{level:?}: {e:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_derived_metric_reads_its_inputs_means_each_once() {
         let s = series_for(
@@ -1124,6 +1192,7 @@ mod tests {
             )
             .expect("a window"),
             tail_start: now(),
+            only_recorded: false,
             series: s,
         };
         assert_eq!(
@@ -1209,6 +1278,7 @@ mod tests {
 
     mod router {
         use super::*;
+        use crate::config::WebsiteView;
         use crate::testing::{get, reading, site, station, Db, World};
         use axum::http::{header, StatusCode};
         use mw_types::MetricKey;
@@ -1350,8 +1420,18 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn without_metrics_every_metric_with_a_history_is_served() {
-            let h = world(Vec::new()).handlers();
+        async fn without_metrics_every_metric_with_a_recorded_history_is_served() {
+            let tail = minute(Utc::now());
+            let mut db = Db::default();
+            db.columns.insert(
+                StationKey::new("backyard"),
+                vec![keyed_temp(tail - Duration::hours(1), 50.0)],
+            );
+            let h = World {
+                db: Some(db),
+                ..world(Vec::new())
+            }
+            .handlers();
             let (status, _, body) =
                 get(&h, "backyard.test", "/data/v2/stations/2/history", &[]).await;
             assert_eq!(status, StatusCode::OK);
@@ -1363,6 +1443,96 @@ mod tests {
             assert!(series["feels_like"].get("min").is_none());
             assert_eq!(body["step"], json!("5m"));
             assert_eq!(body["time"].as_array().map(Vec::len), Some(289));
+        }
+
+        /// A bucket holding only `out_temp`'s mean, min and max, for the column-keyed fake.
+        fn keyed_temp(t: DateTime<Utc>, mean_f: f64) -> crate::testing::KeyedBucket {
+            (
+                t,
+                vec![
+                    (
+                        (MetricKey::OutTemp, Agg::Mean),
+                        Partial::Mean {
+                            sum: mean_f,
+                            count: 1.0,
+                        },
+                    ),
+                    ((MetricKey::OutTemp, Agg::Min), Partial::Min(mean_f - 1.0)),
+                    ((MetricKey::OutTemp, Agg::Max), Partial::Max(mean_f + 1.0)),
+                ],
+            )
+        }
+
+        #[tokio::test]
+        async fn an_offline_station_without_metrics_still_gets_its_stored_history() {
+            let tail = minute(Utc::now());
+            let mut db = Db::default();
+            db.columns.insert(
+                StationKey::new("backyard"),
+                vec![
+                    keyed_temp(tail - Duration::hours(3), 41.0),
+                    keyed_temp(tail - Duration::hours(2), 50.0),
+                ],
+            );
+            let w = World {
+                snapshots: vec![],
+                db: Some(db),
+                ..world(Vec::new())
+            };
+            let (status, _, body) = get(
+                &w.handlers(),
+                "backyard.test",
+                "/data/v2/stations/2/history?units=metric",
+                &[],
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let series = body["series"].as_object().expect("series");
+            let mean = series["out_temp"]["mean"].as_array().expect("means");
+            assert!(mean.contains(&json!(5)), "41 °F three hours ago: {mean:?}");
+            assert!(mean.contains(&json!(10)), "50 °F two hours ago: {mean:?}");
+            assert!(
+                series
+                    .keys()
+                    .all(|k| *k == "out_temp" || *k == "feels_like"),
+                "metrics with no values in the window are left out: {:?}",
+                series.keys().collect::<Vec<_>>()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_metric_missing_from_the_newest_reading_keeps_its_history() {
+            let tail = minute(Utc::now());
+            let mut db = Db::default();
+            db.columns.insert(
+                StationKey::new("backyard"),
+                vec![(
+                    tail - Duration::hours(2),
+                    vec![(
+                        (MetricKey::OutHumidity, Agg::Mean),
+                        Partial::Mean {
+                            sum: 40.0,
+                            count: 1.0,
+                        },
+                    )],
+                )],
+            );
+            let w = World {
+                db: Some(db),
+                ..world(Vec::new())
+            };
+            let (status, _, body) = get(
+                &w.handlers(),
+                "backyard.test",
+                "/data/v2/stations/2/history",
+                &[],
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let mean = body["series"]["out_humidity"]["mean"]
+                .as_array()
+                .expect("out_humidity is served though the newest reading lacks it");
+            assert!(mean.contains(&json!(40)), "{mean:?}");
         }
 
         #[tokio::test]

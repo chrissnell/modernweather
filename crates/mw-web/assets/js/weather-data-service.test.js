@@ -130,3 +130,55 @@ test('no forecast is null', () => {
   assert.strictEqual(service.processForecastData(null, 'week'), null);
   assert.strictEqual(service.processForecastData({ periods: [] }, 'nope'), null);
 });
+
+test('chart history names its metrics, so the series do not hang on the newest reading', async () => {
+  const urls = [];
+  const fetch = WeatherUtils.fetchWithTimeout;
+  WeatherUtils.fetchWithTimeout = async (url) => { urls.push(url); return {}; };
+  try {
+    await service.fetchChartData(168, { primary: 1, snow: 2, airQuality: 3 });
+  } finally {
+    WeatherUtils.fetchWithTimeout = fetch;
+  }
+  const metrics = (id) => {
+    const url = urls.find(u => u.startsWith('/data/v2/stations/' + id + '/history?'));
+    assert.ok(url, 'station ' + id + ' was asked');
+    assert.ok(url.includes('range=168h'), url);
+    return new URL(url, 'http://x').searchParams.get('metrics').split(',');
+  };
+  const primary = metrics(1);
+  assert.ok(primary.includes('out_temp') && primary.includes('wind_dir'), primary.join());
+  assert.ok(!primary.includes('snow_depth'), 'the snow station has its own request');
+  assert.ok(metrics(2).includes('snow_depth_corrected'));
+  assert.ok(metrics(3).includes('pm25'));
+});
+
+test('without a snow station, the weather station is asked for the snow depth', async () => {
+  const urls = [];
+  const fetch = WeatherUtils.fetchWithTimeout;
+  WeatherUtils.fetchWithTimeout = async (url) => { urls.push(url); return {}; };
+  try {
+    await service.fetchChartData(24, { primary: 1, snow: null, airQuality: null });
+  } finally {
+    WeatherUtils.fetchWithTimeout = fetch;
+  }
+  assert.strictEqual(urls.length, 1);
+  assert.ok(urls[0].includes('snow_depth_corrected'), urls[0]);
+});
+
+test('the history metrics cover every series a chart reads', () => {
+  global.window = global.window || { matchMedia: () => ({ matches: false }) };
+  const charts = require('./weather-charts.js');
+  const read = new Set();
+  const history = {
+    time: [], units: {},
+    series: new Proxy({}, { get: (_, key) => { read.add(key); return undefined; } })
+  };
+  for (const chart of Object.keys(charts.chartTypeConfigs)) {
+    charts.processChartData(history, chart);
+    charts.getAdditionalSeriesData(history, chart);
+  }
+  const asked = new Set(Object.values(service.HISTORY_METRICS).flat());
+  const missing = [...read].filter(k => typeof k === 'string' && !asked.has(k));
+  assert.deepStrictEqual(missing, []);
+});
