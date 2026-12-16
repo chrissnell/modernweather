@@ -14,9 +14,11 @@ use crate::reply::{self, Tag};
 
 const UNAVAILABLE: &str = "Weather alerts are unavailable right now.";
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = Alerts)]
 pub struct AlertsBody {
     pub station: i64,
+    /// Most serious first; empty when there are none.
     pub alerts: Vec<AlertDto>,
 }
 

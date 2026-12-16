@@ -15,28 +15,47 @@ use crate::history::derived_has_history;
 use crate::params::{aggregate_name, AGGREGATES};
 use crate::reply::{bytes_response, matches, Tag, DAY};
 
-#[derive(Debug, Serialize)]
+/// `GET /data/v2/metrics`. Changes only when the software does.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Catalogue {
+    /// By unit code, as `units` objects name them.
+    #[schema(value_type = BTreeMap<String, UnitEntry>)]
     pub units: BTreeMap<&'static str, UnitEntry>,
+    /// By metric name.
+    #[schema(value_type = BTreeMap<String, MetricEntry>)]
     pub metrics: BTreeMap<&'static str, MetricEntry>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct UnitEntry {
+    /// What to show a person, such as `°C` or `mm/h`.
+    #[schema(value_type = String)]
     pub label: &'static str,
+    /// The quantities (`temperature`, `speed`, …) a request can choose this unit for.
+    #[schema(value_type = Vec<String>)]
     pub quantities: Vec<&'static str>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct MetricEntry {
+    #[schema(value_type = String)]
     pub label: &'static str,
+    /// The unit override that converts it (`temperature`, `speed`, …); left out for a
+    /// metric whose unit never changes.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = String)]
     pub quantity: Option<&'static str>,
+    /// Its own rounding, where it overrides its unit's.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = u8)]
     pub decimals: Option<u8>,
+    /// The summaries its history keeps; left out when it has no history.
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(value_type = Vec<crate::openapi::Aggregate>)]
     pub aggregates: Vec<&'static str>,
+    /// `true` for a value the server works out; left out otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(value_type = bool)]
     pub derived: bool,
 }
 

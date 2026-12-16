@@ -15,6 +15,18 @@ pub enum ApiError {
     Unavailable(String),
 }
 
+/// An error: a status and a short message meant for a person. The management API's shape.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = Error)]
+pub struct ErrorBody<'a> {
+    /// What went wrong, and what to use instead where there is a fix.
+    #[schema(value_type = String)]
+    pub summary: &'a str,
+    /// Always `null` here; the management API fills it.
+    #[schema(value_type = Option<String>, required)]
+    pub detail: Option<&'a str>,
+}
+
 pub const NO_WEBSITE: &str = "This server has no website set up yet.";
 
 impl ApiError {
@@ -46,11 +58,6 @@ impl ApiError {
     }
 
     pub fn into_response(self) -> Response<Body> {
-        #[derive(Serialize)]
-        struct ErrorBody<'a> {
-            summary: &'a str,
-            detail: Option<&'a str>,
-        }
         let body = serde_json::to_vec(&ErrorBody {
             summary: self.summary(),
             detail: None,

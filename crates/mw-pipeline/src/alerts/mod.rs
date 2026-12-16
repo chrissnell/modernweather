@@ -17,13 +17,17 @@ pub struct AlertsBody {
 }
 
 /// One alert as the page reads it. Timestamps are RFC 3339 UTC or `null`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = Alert)]
 pub struct AlertDto {
     pub id: String,
     pub level: Level,
     pub name: String,
+    #[schema(value_type = Option<chrono::DateTime<chrono::Utc>>)]
     pub begins_at: Option<String>,
+    #[schema(value_type = Option<chrono::DateTime<chrono::Utc>>)]
     pub expires_at: Option<String>,
+    #[schema(value_type = Option<chrono::DateTime<chrono::Utc>>)]
     pub issued_at: Option<String>,
     pub office: Option<String>,
     pub sections: Sections,

@@ -22,6 +22,7 @@
 
 mod conformance;
 mod coverage;
+mod data;
 mod dbtests;
 mod dist;
 mod emulators;
@@ -66,6 +67,8 @@ fn main() -> ExitCode {
         // `cargo xtask gate mgmt-schema-drift` consults ci/gates.toml and then runs this.
         // Its exit codes are `codegen`'s -- 1 means drift -- for C-W2-20's reason.
         "mgmt-schema" => mgmt::main(&root, flags.contains(&"--check")),
+        // The `data-schema-drift` gate's command, split the same way.
+        "data-schema" => data::main(&root, flags.contains(&"--check")),
         "budget" => budget(&root),
         "validate" => validate_cmd(&root),
         "gates" => gates::list(&owned).map(|()| ExitCode::SUCCESS),
@@ -160,6 +163,10 @@ fn usage() {
          \x20                    crates/mw-api-mgmt\n\
          \x20     --check            regenerate into memory and diff; never writes into the\n\
          \x20                        working tree. Exit 1 on drift.\n\
+         \n\
+         the v2 data API schema\n\
+         \x20 data-schema        regenerate generated/openapi/data.json from crates/mw-api-data\n\
+         \x20     --check            regenerate into memory and diff; exit 1 on drift\n\
          \n\
          the Go-to-Rust data migration (W9)\n\
          \x20 legacy-import      emit the migration SQL into ci/db/migrate-from-go/generated/\n\
@@ -409,7 +416,7 @@ fn write_generated(root: &Path, dir: &str, files: &gen::Files) -> Result<Vec<Str
 /// and `generated/ts/` each hold files from both emitters, so anything coarser would make
 /// `codegen`'s prune blind to a real orphan beside them.
 fn foreign(path: &str) -> bool {
-    mgmt::OWNED.contains(&path)
+    mgmt::OWNED.contains(&path) || data::OWNED.contains(&path)
 }
 
 /// Every file under `dir`, repo-relative. Listed by path rather than by content, unlike

@@ -14,7 +14,9 @@ use crate::error::ApiError;
 use crate::reading::{current, optional_number, optional_time, present};
 use crate::reply::{self, Tag};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// `online`: a reading in the last 10 minutes; `stale`: in the last 24 hours; `offline`:
+/// older, or never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Online,
@@ -31,34 +33,52 @@ pub fn status(last: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Status {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Location {
     pub latitude: f64,
     pub longitude: f64,
+    /// In the unit `units.altitude` names: feet for `us`, otherwise metres.
     #[serde(serialize_with = "optional_number")]
+    #[schema(required)]
     pub altitude: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// The station's own website.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct SiteLink {
     pub title: String,
     pub url: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// One station as a website sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+#[schema(as = Station)]
 pub struct StationBody {
+    /// Never changes and is never reused.
     pub id: i64,
     pub name: String,
+    /// `null` when the station has no location set.
+    #[schema(required)]
     pub location: Option<Location>,
+    /// An IANA zone such as `America/Denver`; `null` when not set.
+    #[schema(required)]
     pub timezone: Option<String>,
     pub enabled: bool,
     pub status: Status,
+    /// The latest reading's time; `null` when there is none.
     #[serde(serialize_with = "optional_time")]
+    #[schema(required)]
     pub last_reading: Option<DateTime<Utc>>,
+    /// What the station reports, plus what the server works out from it.
+    #[schema(value_type = Vec<crate::openapi::MetricName>)]
     pub metrics: Vec<&'static str>,
+    /// Left out when the station has no website of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = SiteLink)]
     pub website: Option<SiteLink>,
+    /// `altitude`'s unit code. Left out when there is no location.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(value_type = BTreeMap<String, String>)]
     pub units: BTreeMap<&'static str, &'static str>,
 }
 
@@ -119,11 +139,14 @@ fn tag(website: &WebsiteView, choice: &UnitChoice) -> Tag {
     t
 }
 
+/// `GET /data/v2/stations`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Stations {
+    /// In id order.
+    pub stations: Vec<StationBody>,
+}
+
 pub async fn handle_list(ask: &Ask<'_>) -> Result<Response<Body>, ApiError> {
-    #[derive(Serialize)]
-    struct Stations {
-        stations: Vec<StationBody>,
-    }
     let choice = crate::params::units(&ask.query, ask.website.units)?;
     let body = Stations {
         stations: list(ask.h, ask.website, &choice).await,

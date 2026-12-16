@@ -215,7 +215,21 @@ macro_rules! answer {
     }};
 }
 
-async fn metrics(
+/// Every unit's label and every metric's label, kind and history.
+///
+/// Use it to label values: `units` objects give codes, and this gives what to show a person.
+#[utoipa::path(
+    get,
+    path = "/data/v2/metrics",
+    tag = "catalogue",
+    params(),
+    responses(
+        (status = 200, body = crate::catalogue::Catalogue, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=86400"))),
+        crate::openapi::NotModified,
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn metrics(
     State(state): State<Arc<RouteState>>,
     uri: Uri,
     headers: HeaderMap,
@@ -225,7 +239,22 @@ async fn metrics(
     ))
 }
 
-async fn stations(
+/// The stations this website can see.
+///
+/// A station's own website sees its weather, snow and air-quality stations; a portal sees every station with a location.
+#[utoipa::path(
+    get,
+    path = "/data/v2/stations",
+    tag = "stations",
+    params(crate::openapi::UnitParams),
+    responses(
+        (status = 200, body = crate::station::Stations, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=15"))),
+        crate::openapi::NotModified,
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn stations(
     State(state): State<Arc<RouteState>>,
     uri: Uri,
     headers: HeaderMap,
@@ -236,7 +265,23 @@ async fn stations(
     })
 }
 
-async fn station(
+/// One station.
+///
+/// The same as one entry of `GET /data/v2/stations`.
+#[utoipa::path(
+    get,
+    path = "/data/v2/stations/{station}",
+    tag = "stations",
+    params(crate::openapi::StationPath, crate::openapi::UnitParams),
+    responses(
+        (status = 200, body = crate::station::StationBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=15"))),
+        crate::openapi::NotModified,
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn station(
     State(state): State<Arc<RouteState>>,
     Path(id): Path<String>,
     uri: Uri,
@@ -248,7 +293,23 @@ async fn station(
     })
 }
 
-async fn reading(
+/// A station's latest reading.
+///
+/// What it measured and the values the server works out from it (`dew_point`, `rain_today`, `snow_24h`, …), in one `values` object.
+#[utoipa::path(
+    get,
+    path = "/data/v2/stations/{station}/reading",
+    tag = "readings",
+    params(crate::openapi::StationPath, crate::openapi::UnitParams, crate::openapi::MetricsParam),
+    responses(
+        (status = 200, body = crate::reading::ReadingBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "no-cache"))),
+        crate::openapi::NotModified,
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn reading(
     State(state): State<Arc<RouteState>>,
     Path(id): Path<String>,
     uri: Uri,
@@ -260,7 +321,23 @@ async fn reading(
     })
 }
 
-async fn readings(
+/// The latest reading of several stations at once.
+///
+/// Each entry is the same as `GET /data/v2/stations/{station}/reading`.
+#[utoipa::path(
+    get,
+    path = "/data/v2/readings",
+    tag = "readings",
+    params(crate::openapi::StationsParam, crate::openapi::UnitParams, crate::openapi::MetricsParam),
+    responses(
+        (status = 200, body = crate::reading::Readings, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "no-cache"))),
+        crate::openapi::NotModified,
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn readings(
     State(state): State<Arc<RouteState>>,
     uri: Uri,
     headers: HeaderMap,
@@ -271,7 +348,23 @@ async fn readings(
     })
 }
 
-async fn forecast(
+/// A station's forecast.
+///
+/// Daily for ten days, or hourly for the next 24 hours.
+#[utoipa::path(
+    get,
+    path = "/data/v2/stations/{station}/forecast",
+    tag = "forecast",
+    params(crate::openapi::StationPath, crate::openapi::SpanParam, crate::openapi::UnitParams),
+    responses(
+        (status = 200, body = crate::forecast::ForecastBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=60"))),
+        crate::openapi::NotModified,
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn forecast(
     State(state): State<Arc<RouteState>>,
     Path(id): Path<String>,
     uri: Uri,
@@ -283,7 +376,22 @@ async fn forecast(
     })
 }
 
-async fn alerts(
+/// Active weather alerts for a station's location.
+///
+/// Most serious first.
+#[utoipa::path(
+    get,
+    path = "/data/v2/stations/{station}/alerts",
+    tag = "forecast",
+    params(crate::openapi::StationPath),
+    responses(
+        (status = 200, body = crate::alerts::AlertsBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=60"))),
+        crate::openapi::NotModified,
+        (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn alerts(
     State(state): State<Arc<RouteState>>,
     Path(id): Path<String>,
     uri: Uri,
@@ -295,7 +403,23 @@ async fn alerts(
     })
 }
 
-async fn almanac(
+/// Sunrise, sunset, the moon, and the station's records.
+///
+/// Sun and moon for today at the station; records over everything it has recorded.
+#[utoipa::path(
+    get,
+    path = "/data/v2/stations/{station}/almanac",
+    tag = "forecast",
+    params(crate::openapi::StationPath, crate::openapi::UnitParams),
+    responses(
+        (status = 200, body = crate::almanac::AlmanacBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=60"))),
+        crate::openapi::NotModified,
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn almanac(
     State(state): State<Arc<RouteState>>,
     Path(id): Path<String>,
     uri: Uri,
@@ -307,7 +431,23 @@ async fn almanac(
     })
 }
 
-async fn history(
+/// A station's readings over a time range, for charts.
+///
+/// One `time` list and, per metric, one list per summary, all the same length; an empty step is `null`. The range's length picks the stored size it reads from (1 minute up to 6 hours, 5 minutes up to 2 days, 1 hour up to 14 days, else 1 day), and the answer is at most 10,000 points.
+#[utoipa::path(
+    get,
+    path = "/data/v2/stations/{station}/history",
+    tag = "readings",
+    params(crate::openapi::StationPath, crate::openapi::HistoryParams, crate::openapi::UnitParams),
+    responses(
+        (status = 200, body = crate::history::History, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "no-cache while the range reaches now; public, max-age=60 once it is past"))),
+        crate::openapi::NotModified,
+        (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
+        (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),
+        (status = 503, description = "The database cannot be reached, or the website is not set up yet.", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn history(
     State(state): State<Arc<RouteState>>,
     Path(id): Path<String>,
     uri: Uri,

@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 /// How urgent an alert is. The order is the page's order: warnings first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Warning,
@@ -14,7 +14,7 @@ pub enum Level {
 }
 
 /// The labelled parts of an NWS product. Only the keys found are serialised.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Sections {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub what: Option<String>,
