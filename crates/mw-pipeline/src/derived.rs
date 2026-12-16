@@ -91,8 +91,9 @@ impl Derived {
 /// Compute every derived value for one reading.
 ///
 /// `windows` should be resolved against [`crate::snapshot::WINDOWS`]; a declaration it
-/// does not hold reads as `None`. A rain window that holds no rain is `0` for a station
-/// that reports rain. `snow` is `None` for a station with no snow totals.
+/// does not hold reads as `None`, even for a station that reports rain: a window that
+/// could not be resolved is unknown. A rain window resolved with no rain in it is `0` for
+/// a station that reports rain. `snow` is `None` for a station with no snow totals.
 #[must_use]
 pub fn derive(reading: &Reading, windows: &Resolved, snow: Option<&SnowTotals>) -> Derived {
     let window = |d: Declaration| windows.value(d).ok().flatten();
