@@ -30,7 +30,8 @@ const WeatherApp = (function() {
     let state = {
         currentRange: '24h',
         currentForecastType: 'week',
-        secondsSinceLastUpdate: 0,
+        // The newest reading's time, while the last refresh succeeded; it ages the indicator.
+        readingTime: null,
         liveDataTimer: null,
         updateTimerInterval: null,
         chartRefreshTimer: null,
@@ -157,8 +158,7 @@ const WeatherApp = (function() {
 
         // Update timer (for "last updated X seconds ago")
         state.updateTimerInterval = setInterval(() => {
-            state.secondsSinceLastUpdate++;
-            WeatherDOM.updateLiveIndicator(true, state.secondsSinceLastUpdate);
+            if (state.readingTime != null) showReadingAge();
         }, 1000);
     };
 
@@ -309,6 +309,17 @@ const WeatherApp = (function() {
         await Promise.all(promises);
     };
     
+    // Live or stale by the reading's own time, not by when it was fetched.
+    const showReadingAge = () => {
+        const { live, ageSeconds } = WeatherDataService.liveState({ time: state.readingTime });
+        WeatherDOM.updateLiveIndicator(live ? 'live' : 'stale', ageSeconds);
+    };
+
+    const liveFailed = () => {
+        state.readingTime = null;
+        WeatherDOM.updateLiveIndicator('failed');
+    };
+
     // Refresh live data
     const refreshLiveData = async () => {
         try {
@@ -330,14 +341,18 @@ const WeatherApp = (function() {
                     WeatherDOM.updateAirQualityData(WeatherDataService.processAirQualityData(airQuality));
                 }
                 
-                state.secondsSinceLastUpdate = 0;
-                WeatherDOM.updateLiveIndicator(true, 0);
+                state.readingTime = weather.time || null;
+                if (state.readingTime != null) {
+                    showReadingAge();
+                } else {
+                    WeatherDOM.updateLiveIndicator('silent');
+                }
             } else {
-                WeatherDOM.updateLiveIndicator(false);
+                liveFailed();
             }
         } catch (error) {
             if (config.debug) console.error('Error refreshing live data:', error);
-            WeatherDOM.updateLiveIndicator(false);
+            liveFailed();
         }
     };
     

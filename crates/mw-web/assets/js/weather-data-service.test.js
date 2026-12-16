@@ -182,3 +182,19 @@ test('the history metrics cover every series a chart reads', () => {
   const missing = [...read].filter(k => typeof k === 'string' && !asked.has(k));
   assert.deepStrictEqual(missing, []);
 });
+
+test('a reading is live only within ten minutes of its time', () => {
+  const now = Date.parse('2026-12-15T15:00:00Z');
+  const at = (iso) => ({ station: 1, time: iso, units: {}, values: { out_temp: 40 } });
+  assert.deepStrictEqual(service.liveState(at('2026-12-15T09:00:00Z'), now),
+    { live: false, ageSeconds: 21600 });
+  assert.deepStrictEqual(service.liveState(at('2026-12-15T14:59:30Z'), now),
+    { live: true, ageSeconds: 30 });
+  assert.deepStrictEqual(service.liveState(at('2026-12-15T14:50:00Z'), now),
+    { live: true, ageSeconds: 600 });
+  assert.deepStrictEqual(service.liveState(at('2026-12-15T14:49:59Z'), now),
+    { live: false, ageSeconds: 601 });
+  assert.deepStrictEqual(service.liveState({ station: 1, time: null, units: {}, values: {} }, now),
+    { live: false, ageSeconds: null });
+  assert.deepStrictEqual(service.liveState(null, now), { live: false, ageSeconds: null });
+});

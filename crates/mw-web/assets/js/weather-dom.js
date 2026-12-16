@@ -331,10 +331,13 @@ const WeatherDOM = (function() {
     };
     
     // Update live indicator
-    const updateLiveIndicator = (isLive = true, secondsSinceUpdate = 0) => {
+    // status is 'live', 'stale' (a reading, but an old one), 'silent' (no reading at all)
+    // or 'failed' (the fetch failed). seconds is the reading's age.
+    const updateLiveIndicator = (status, seconds = 0) => {
         const indicatorDot = getCachedElement('live-indicator-dot');
         const updateText = getCachedElement('last-update');
-        
+        const isLive = status === 'live';
+
         if (indicatorDot) {
             if (isLive) {
                 indicatorDot.style.display = 'flex';
@@ -347,13 +350,14 @@ const WeatherDOM = (function() {
                 indicatorDot.style.backgroundColor = '#666';
             }
         }
-        
+
         if (updateText) {
-            if (isLive) {
-                updateText.textContent = `Last updated ${secondsSinceUpdate}s ago`;
-            } else {
-                updateText.textContent = 'Update failed';
-            }
+            const text = {
+                live: `Last updated ${seconds}s ago`,
+                stale: `Last reading ${WeatherUtils.formatAge(seconds)} ago`,
+                silent: 'No recent readings'
+            };
+            updateText.textContent = text[status] || 'Update failed';
         }
     };
     

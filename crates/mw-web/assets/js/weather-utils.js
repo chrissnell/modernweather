@@ -150,6 +150,14 @@ const WeatherUtils = (function() {
     };
     
     // Date/time formatting utilities
+    // An age in seconds as its largest whole unit: 30s, 1m, 6h, 2d.
+    const formatAge = (seconds) => {
+        if (seconds >= 86400) return Math.floor(seconds / 86400) + 'd';
+        if (seconds >= 3600) return Math.floor(seconds / 3600) + 'h';
+        if (seconds >= 60) return Math.floor(seconds / 60) + 'm';
+        return seconds + 's';
+    };
+
     const formatLastUpdated = (dateString) => {
         if (!dateString || !window.moment) return dateString;
         return moment(dateString).format("h:mm A, DD MMM YYYY");
@@ -372,6 +380,7 @@ const WeatherUtils = (function() {
         
         // Date/time
         formatLastUpdated,
+        formatAge,
         getDayName,
         formatShortDate,
         

@@ -67,6 +67,18 @@ const WeatherDataService = (function() {
         return readingsBody.readings.find(r => r.station === id) || null;
     };
 
+    // How long a reading counts as live: the server's `online` status uses the same.
+    const LIVE_SECONDS = 600;
+
+    // Whether a reading is live at `now` (ms), and its age in seconds; the age is null
+    // when there is no reading. /readings answers whatever the reading's age.
+    const liveState = (reading, now = Date.now()) => {
+        const t = reading && reading.time ? Date.parse(reading.time) : NaN;
+        if (!Number.isFinite(t)) return { live: false, ageSeconds: null };
+        const ageSeconds = Math.max(0, Math.round((now - t) / 1000));
+        return { live: ageSeconds <= LIVE_SECONDS, ageSeconds };
+    };
+
     // One request for the weather, snow and air-quality stations' latest readings.
     const fetchLiveData = async (ids) => {
         const wanted = [ids.primary, ids.snow, ids.airQuality].filter((id, i, all) =>
@@ -289,6 +301,7 @@ const WeatherDataService = (function() {
         findStationId,
         findStation,
         readingFor,
+        liveState,
 
         // Combined fetch methods
         fetchLiveData,

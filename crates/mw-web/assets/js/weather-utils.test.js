@@ -129,3 +129,10 @@ test('places keeps the US decimals except where the unit is a hundred times fine
   assert.strictEqual(utils.places('mmHg', 2), 1);
   assert.strictEqual(utils.places(null, 2), 2);
 });
+
+test('an age reads in its largest whole unit', () => {
+  assert.strictEqual(utils.formatAge(30), '30s');
+  assert.strictEqual(utils.formatAge(90), '1m');
+  assert.strictEqual(utils.formatAge(21600), '6h');
+  assert.strictEqual(utils.formatAge(2 * 86400 + 5), '2d');
+});
