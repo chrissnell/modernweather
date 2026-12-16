@@ -61,6 +61,9 @@ thiserror = "2"
 # the part `ci/layers.toml` enforces.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "fs", "io-util", "sync", "signal", "process"] }
 tokio-util = { version = "0.7", features = ["codec"] }
+# Keepalive and `TCP_USER_TIMEOUT` on mw-http's accepted sockets, which tokio cannot set.
+# Already in the tree with `all` through tokio and hyper-util; amendment A-PANEL-1.
+socket2 = { version = "0.6", features = ["all"] }
 # `wrappers::BroadcastStream`, for the management API's SSE endpoint (M7-3).
 tokio-stream = { version = "0.1", features = ["sync"] }
 

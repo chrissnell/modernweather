@@ -137,8 +137,13 @@ data: {"station":2,"time":"2026-12-15T17:05:02Z","values":{"out_temp":28.4,"wind
   is `Latest`, so readings that arrive faster than it runs are merged into the newest one.
   At a station's normal rate (about every 2.5 s) that does not happen.
 - **Keepalive**: a `: keepalive` comment line whenever 15 s pass with nothing sent. 15 s is a
-  ceiling, not a target: the panel treats about 35 s of silence as a dead connection. The
-  keepalive also lets the server notice a dead client within 15 s, when the write fails.
+  ceiling, not a target: the panel treats about 35 s of silence as a dead connection. A
+  write to a client that vanished without closing does not fail by itself: TCP retransmits
+  for about 15 minutes first. So `mw_http` sets, on every listening socket, keepalive (after
+  60 s idle, every 15 s) and on Linux `TCP_USER_TIMEOUT` of 60 s, which accepted connections
+  inherit. The keepalive comment is unacknowledged within 15 s of the client vanishing, the
+  kernel drops the connection a minute later, and the next write fails: about a minute and a
+  half in all (amendment A-PANEL-1).
 - **Sent at once**: each event and keepalive is flushed as it is written. Headers:
   `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`.
   Compression already skips it: `mw_http`'s `CompressionLayer` uses `tower_http`'s default
@@ -155,8 +160,8 @@ data: {"station":2,"time":"2026-12-15T17:05:02Z","values":{"out_temp":28.4,"wind
   per client address: behind a reverse proxy or Cloudflare every client arrives from the
   proxy's address, and there is no trusted-proxy setting to recover the real one. A panel
   stuck reconnecting holds one stream at a time, because each reconnect follows the old
-  connection's failure, and a connection that died without closing is found by the next
-  keepalive within 15 s.
+  connection's failure, and a connection that died without closing is dropped within about
+  a minute and a half (see Keepalive).
 - **Caching**: none. No `ETag`.
 - **The website, later**: the weather website may move from its 3.5 s poll to this stream in a
   separate change: `EventSource`, closed while the tab is hidden, falling back to the poll on

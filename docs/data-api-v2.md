@@ -279,8 +279,10 @@ data: {"station":2,"time":"2026-12-15T17:05:05Z","values":{"out_temp":-2.3,"wind
 - A station that has gone quiet sends nothing. Its `time` tells you how old its last
   reading is.
 - When nothing has been sent for 15 seconds, the server sends a `: keepalive` line. Ignore
-  it; it is only there so both ends know the connection is still alive. If you hear
-  nothing at all for about 30 seconds, the connection is gone.
+  it; it keeps the connection busy so a dead one is noticed. If your program reads the
+  stream itself and hears nothing at all, not even this line, for about 30 seconds, the
+  connection is gone. The server notices a client that vanished without closing within
+  about a minute and a half.
 - The stream ends when someone changes the website's settings on the admin page, or when
   the server restarts. This is normal. Reconnect, waiting a little longer after each failed
   try (1 second, then 2, then 4, up to a minute or so). Ask `/data/v2/readings` every few

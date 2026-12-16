@@ -4421,3 +4421,22 @@ version.
 *What was chosen.* `mdns-sd` 0.22, `default-features = false, features = ["async"]`, used
 only by `mw_output::mqtt::probe::find_home_assistant`. It runs its own thread and socket for
 the three seconds of a lookup and is shut down afterwards.
+
+### A-PANEL-1 — D-32 gains `socket2`, for keepalive on the HTTP sockets
+
+*Proposed by the review of docs/superpowers/specs/2026-12-15-observatory-panel-support.md,
+2026-12-15.*
+
+*What was found.* A client that vanishes without closing (a panel losing power, a phone
+leaving coverage) sends no FIN or RST, and a write to it succeeds into the kernel's buffer
+until TCP gives up retransmitting, about 15 minutes on Linux. Each such client held one of
+its website's 256 `/data/v2/readings/stream` places for that long. tokio cannot set
+keepalive timings or `TCP_USER_TIMEOUT`, and `unsafe_code` rules out calling
+`setsockopt` directly.
+
+*What was chosen.* `socket2` 0.6 with `all`, which tokio and hyper-util already compile
+in, used only by `mw_http::socket::listen_on`: keepalive after 60 s idle, every 15 s, and on
+Linux a 60 s limit on unacknowledged data. Accepted connections inherit both on Linux.
+
+*What that leaves.* macOS copies only the keepalive switch to accepted connections, so a
+development server there finds a vanished client as slowly as before.
