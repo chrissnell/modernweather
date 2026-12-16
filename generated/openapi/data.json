@@ -1122,7 +1122,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Forecast"
+                  "$ref": "#/components/schemas/ForecastAnswer"
                 }
               }
             }
@@ -1768,6 +1768,17 @@
           }
         }
       },
+      "ForecastAnswer": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Forecast"
+          },
+          {
+            "$ref": "#/components/schemas/ForecastFields"
+          }
+        ],
+        "description": "`Forecast` without `fields=`, or `ForecastFields` with it."
+      },
       "ForecastField": {
         "type": "string",
         "description": "A key of each forecast period.",
@@ -1790,6 +1801,47 @@
           "weather_code",
           "icon"
         ]
+      },
+      "ForecastFields": {
+        "type": "object",
+        "description": "A forecast asked for with `fields=`: each period has only the keys named, and `units` only their units.",
+        "required": [
+          "station",
+          "updated",
+          "units",
+          "periods"
+        ],
+        "properties": {
+          "periods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PeriodFields"
+            }
+          },
+          "station": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The station's id."
+          },
+          "units": {
+            "type": "object",
+            "description": "Each period field's unit code.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "updated": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the forecast was fetched."
+          }
+        }
       },
       "History": {
         "type": "object",
@@ -2210,6 +2262,133 @@
           "weather_code",
           "icon"
         ],
+        "properties": {
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The period's calendar date where the forecast is, as the provider wrote it."
+          },
+          "feels_like_high": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "feels_like_low": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "high_temp": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "ice": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Weather Icons glyph for the weather."
+          },
+          "low_temp": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "pop": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Chance of precipitation, %."
+          },
+          "precipitation": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "snow": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "temp": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "weather": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In words, such as `Snow Showers`."
+          },
+          "weather_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider's coded weather, such as `S:R:S`."
+          },
+          "wind_dir": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "wind_gust": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "wind_speed": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
+      "PeriodFields": {
+        "type": "object",
+        "description": "A period cut down by `fields=`: only the keys named are present, in the order `Period` lists them.",
         "properties": {
           "date": {
             "type": [

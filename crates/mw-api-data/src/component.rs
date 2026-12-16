@@ -439,7 +439,7 @@ pub(crate) async fn readings_stream(
         crate::openapi::UnitParams
     ),
     responses(
-        (status = 200, body = crate::forecast::ForecastBody, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=60"))),
+        (status = 200, body = crate::openapi::ForecastAnswer, headers(("ETag" = String, description = "Send it back as If-None-Match for a 304 until this changes"), ("Cache-Control" = String, description = "public, max-age=60"))),
         crate::openapi::NotModified,
         (status = 400, description = "A parameter is wrong. The message says what to use instead.", body = crate::error::ErrorBody),
         (status = 404, description = "No such station on this website, or a station id that is not a number.", body = crate::error::ErrorBody),

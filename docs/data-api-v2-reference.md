@@ -260,7 +260,7 @@ Daily for ten days, or hourly for the next 24 hours.
 
 | Status | Body | Description |
 |---|---|---|
-| `200` | [Forecast](#forecast) | `Cache-Control`: public, max-age=60. |
+| `200` | [ForecastAnswer](#forecastanswer) | `Cache-Control`: public, max-age=60. |
 | `304` | none | The request's `If-None-Match` names the current `ETag`. |
 | `400` | [Error](#error) | A parameter is wrong. The message says what to use instead. |
 | `404` | [Error](#error) | No such station on this website, or a station id that is not a number. |
@@ -545,6 +545,12 @@ A key of each forecast period.
 
 </details>
 
+### ForecastAnswer
+
+`Forecast` without `fields=`, or `ForecastFields` with it.
+
+[Forecast](#forecast) or [ForecastFields](#forecastfields)
+
 ### Forecast
 
 | Field | Type | Description |
@@ -577,6 +583,41 @@ One day or hour. Anything the forecast provider did not give is `null`.
 | `wind_dir` | number or null |  |
 | `wind_gust` | number or null |  |
 | `wind_speed` | number or null |  |
+
+### ForecastFields
+
+A forecast asked for with `fields=`: each period has only the keys named, and `units` only their units.
+
+| Field | Type | Description |
+|---|---|---|
+| `periods` | array of [PeriodFields](#periodfields) |  |
+| `station` | integer | The station's id. |
+| `units` | object of string by key | Each period field's unit code. |
+| `updated` | time (RFC 3339) or null | When the forecast was fetched. |
+
+### PeriodFields
+
+A period cut down by `fields=`: only the keys named are present, in the order `Period` lists them.
+
+| Field | Type | Description |
+|---|---|---|
+| `date` (optional) | string or null | The period's calendar date where the forecast is, as the provider wrote it. |
+| `feels_like_high` (optional) | number or null |  |
+| `feels_like_low` (optional) | number or null |  |
+| `high_temp` (optional) | number or null |  |
+| `ice` (optional) | number or null |  |
+| `icon` (optional) | string or null | The Weather Icons glyph for the weather. |
+| `low_temp` (optional) | number or null |  |
+| `pop` (optional) | number or null | Chance of precipitation, %. |
+| `precipitation` (optional) | number or null |  |
+| `snow` (optional) | number or null |  |
+| `temp` (optional) | number or null |  |
+| `time` (optional) | time (RFC 3339) or null |  |
+| `weather` (optional) | string or null | In words, such as `Snow Showers`. |
+| `weather_code` (optional) | string or null | The provider's coded weather, such as `S:R:S`. |
+| `wind_dir` (optional) | number or null |  |
+| `wind_gust` (optional) | number or null |  |
+| `wind_speed` (optional) | number or null |  |
 
 ### Alerts
 
