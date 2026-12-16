@@ -1,60 +1,494 @@
 // `cargo xtask data-schema [--check]` — the `data-schema-drift` gate's command.
 //
 //   crates/mw-api-data ──▶ utoipa ──▶ generated/openapi/data.json
+//                                            │
+//                                            └──▶ docs/data-api-v2-reference.md
 //
-// The v2 data API's OpenAPI document, for anyone writing a client against /data/v2. Its own
-// gate for `mgmt-schema-drift`'s reason (D-57): its input is a crate's types, not the
-// registry, so `codegen --check` keeps meaning only "generated/ matches the registry".
+// The v2 data API's OpenAPI document, for anyone writing a client against /data/v2, and a
+// Markdown reference rendered from it for reading on GitHub. Its own gate for
+// `mgmt-schema-drift`'s reason (D-57): its input is a crate's types, not the registry, so
+// `codegen --check` keeps meaning only "generated/ matches the registry". The Markdown is
+// written here rather than by an OpenAPI tool so the gate needs nothing but Rust, and
+// because the common Markdown generators read OpenAPI 3.0, not the 3.1 utoipa writes.
 // No TypeScript: the website's scripts that read v2 are plain JavaScript.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The file this emitter owns, so `codegen` does not prune it as an orphan.
-pub const OWNED: &[&str] = &["generated/openapi/data.json"];
+use serde_json::Value;
 
-pub fn main(root: &Path, check: bool) -> Result<ExitCode, String> {
+/// The files this emitter owns, so `codegen` does not prune the schema as an orphan.
+pub const OWNED: &[&str] = &[
+    "generated/openapi/data.json",
+    "docs/data-api-v2-reference.md",
+];
+
+/// path -> contents.
+fn files() -> Result<BTreeMap<&'static str, String>, String> {
     let json = mw_api_data::openapi::openapi_json()
         .map_err(|e| format!("the data API document could not be serialised: {e}"))?;
-    let path = root.join(OWNED[0]);
+    let doc: Value = serde_json::from_str(&json)
+        .map_err(|e| format!("the data API document is not readable back as JSON: {e}"))?;
+    let mut f = BTreeMap::new();
+    f.insert(OWNED[1], markdown(&doc)?);
+    f.insert(OWNED[0], json);
+    Ok(f)
+}
+
+pub fn main(root: &Path, check: bool) -> Result<ExitCode, String> {
+    let files = files()?;
 
     if !check {
-        std::fs::write(&path, &json).map_err(|e| format!("{}: {e}", path.display()))?;
-        println!("data-schema: wrote {}", OWNED[0]);
+        for (path, body) in &files {
+            let full = root.join(path);
+            std::fs::write(&full, body).map_err(|e| format!("{}: {e}", full.display()))?;
+            println!("data-schema: wrote {path}");
+        }
         return Ok(ExitCode::SUCCESS);
     }
 
-    match std::fs::read_to_string(&path) {
-        Ok(have) if have == json => {
-            println!(
-                "data-schema --check: {} matches crates/mw-api-data",
-                OWNED[0]
-            );
-            Ok(ExitCode::SUCCESS)
-        }
-        Ok(have) => {
-            eprintln!(
-                "data-schema --check: {} does not match crates/mw-api-data{}",
-                OWNED[0],
-                crate::mgmt::first_difference(&have, &json)
-            );
-            eprintln!("\nRun `cargo xtask data-schema` and commit the result.");
-            Ok(ExitCode::from(1))
-        }
-        Err(_) => {
-            eprintln!("data-schema --check: {} is missing", OWNED[0]);
-            eprintln!("\nRun `cargo xtask data-schema` and commit the result.");
-            Ok(ExitCode::from(1))
+    let mut drift = Vec::new();
+    for (path, want) in &files {
+        match std::fs::read_to_string(root.join(path)) {
+            Ok(have) if &have == want => {}
+            Ok(have) => drift.push(format!(
+                "  differs: {path}{}",
+                crate::mgmt::first_difference(&have, want)
+            )),
+            Err(_) => drift.push(format!("  missing from the tree: {path}")),
         }
     }
+    if drift.is_empty() {
+        println!(
+            "data-schema --check: {} files match crates/mw-api-data",
+            files.len()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    eprintln!("data-schema --check: the committed files do not match crates/mw-api-data:");
+    for line in &drift {
+        eprintln!("{line}");
+    }
+    eprintln!("\nRun `cargo xtask data-schema` and commit the result.");
+    Ok(ExitCode::from(1))
+}
+
+/// The order the guide introduces the endpoints in. A path not listed here still appears,
+/// after these, so a new endpoint is never left out of the reference.
+const ORDER: &[&str] = &[
+    "/data/v2/stations",
+    "/data/v2/stations/{station}",
+    "/data/v2/stations/{station}/reading",
+    "/data/v2/readings",
+    "/data/v2/stations/{station}/history",
+    "/data/v2/stations/{station}/forecast",
+    "/data/v2/stations/{station}/alerts",
+    "/data/v2/stations/{station}/almanac",
+    "/data/v2/metrics",
+];
+
+/// Enums longer than this are listed in a collapsed block rather than inline.
+const INLINE_ENUM: usize = 12;
+
+fn markdown(doc: &Value) -> Result<String, String> {
+    let paths = doc
+        .get("paths")
+        .and_then(Value::as_object)
+        .ok_or("the document has no paths")?;
+    let schemas = doc
+        .pointer("/components/schemas")
+        .and_then(Value::as_object)
+        .ok_or("the document has no components/schemas")?;
+
+    let mut order: Vec<&str> = ORDER
+        .iter()
+        .copied()
+        .filter(|p| paths.contains_key(*p))
+        .collect();
+    order.extend(
+        paths
+            .keys()
+            .map(String::as_str)
+            .filter(|p| !ORDER.contains(p)),
+    );
+
+    let mut s = String::from(
+        "<!-- GENERATED by `cargo xtask data-schema` from crates/mw-api-data. DO NOT EDIT.\n     \
+         Edit the body types or handlers and re-run it; CI runs `--check`. -->\n\n",
+    );
+    s.push_str("# Weather data API (v2) reference\n\n");
+    s.push_str(
+        "Every JSON endpoint under `/data/v2`, its parameters and the shape of each answer. \
+         For how to use them — choosing units, caching, gRPC, worked examples — read \
+         [the guide](data-api-v2.md). The same information as an OpenAPI 3.1 document is \
+         [`generated/openapi/data.json`](../generated/openapi/data.json).\n\n",
+    );
+    s.push_str(
+        "Every endpoint is `GET`, answers JSON, and sends an `ETag`: send it back as \
+         `If-None-Match` and an unchanged answer is a bodiless `304`. Values are `null` when \
+         there is none, and times are RFC 3339 UTC.\n\n",
+    );
+
+    s.push_str("## Endpoints\n\n| Endpoint | What it returns |\n|---|---|\n");
+    for path in &order {
+        let op = &paths[*path]["get"];
+        let _ = writeln!(
+            s,
+            "| [`GET {path}`](#{}) | {} |",
+            anchor(&format!("GET {path}")),
+            cell(op["summary"].as_str().unwrap_or(""))
+        );
+    }
+    s.push('\n');
+
+    // Types in the order the endpoints first use them, then any the endpoints do not reach.
+    let mut types: Vec<String> = Vec::new();
+    for path in &order {
+        let op = &paths[*path]["get"];
+        let _ = writeln!(s, "## GET {path}\n");
+        if let Some(t) = op["summary"].as_str() {
+            let _ = writeln!(s, "{}\n", paragraph(t));
+        }
+        if let Some(t) = op["description"].as_str() {
+            let _ = writeln!(s, "{}\n", paragraph(t));
+        }
+
+        let params = op["parameters"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if !params.is_empty() {
+            s.push_str("**Parameters**\n\n| Name | In | Type | Description |\n|---|---|---|---|\n");
+            for p in params {
+                let schema = &p["schema"];
+                collect(doc, schema, &mut types);
+                let mut ty = type_of(schema, schemas);
+                if p["explode"] == Value::Bool(false) {
+                    ty.push_str(", comma-separated");
+                }
+                let mut name = format!("`{}`", p["name"].as_str().unwrap_or("?"));
+                if p["required"] == Value::Bool(true) {
+                    name.push_str(" (required)");
+                }
+                // A parameter whose type is a named schema carries its words there.
+                let mut description = p["description"]
+                    .as_str()
+                    .or_else(|| {
+                        let r = schema["$ref"].as_str()?;
+                        schemas.get(ref_name(r))?["description"].as_str()
+                    })
+                    .unwrap_or("")
+                    .to_owned();
+                if let Some(e) = p["example"].as_str() {
+                    let _ = write!(description, " Example: `{e}`.");
+                }
+                let _ = writeln!(
+                    s,
+                    "| {name} | {} | {} | {} |",
+                    p["in"].as_str().unwrap_or("query"),
+                    ty,
+                    cell(description.trim())
+                );
+            }
+            s.push('\n');
+        }
+
+        s.push_str("**Responses**\n\n| Status | Body | Description |\n|---|---|---|\n");
+        let responses = op["responses"]
+            .as_object()
+            .ok_or_else(|| format!("{path} has no responses"))?;
+        for (status, r) in responses {
+            let body = match r.pointer("/content/application~1json/schema") {
+                Some(schema) => {
+                    collect(doc, schema, &mut types);
+                    type_of(schema, schemas)
+                }
+                None => "none".to_owned(),
+            };
+            let mut description = r["description"].as_str().unwrap_or("").to_owned();
+            if let Some(cache) = r.pointer("/headers/Cache-Control/description") {
+                let _ = write!(
+                    description,
+                    " `Cache-Control`: {}.",
+                    cache.as_str().unwrap_or("")
+                );
+            }
+            let _ = writeln!(s, "| `{status}` | {body} | {} |", cell(description.trim()));
+        }
+        s.push('\n');
+    }
+    for name in schemas.keys() {
+        if !types.contains(name) {
+            types.push(name.clone());
+        }
+    }
+
+    s.push_str("## Types\n\n");
+    for name in &types {
+        let schema = &schemas[name];
+        let _ = writeln!(s, "### {name}\n");
+        if let Some(t) = schema["description"].as_str() {
+            let _ = writeln!(s, "{}\n", paragraph(t));
+        }
+        s.push_str(&type_body(schema, schemas)?);
+    }
+    Ok(s)
+}
+
+/// A type's fields, values or shape, under its heading.
+fn type_body(schema: &Value, schemas: &serde_json::Map<String, Value>) -> Result<String, String> {
+    let mut s = String::new();
+    if let Some(values) = schema["enum"].as_array() {
+        let list: Vec<String> = values.iter().map(|v| format!("`{}`", text(v))).collect();
+        if list.len() > INLINE_ENUM {
+            let _ = writeln!(
+                s,
+                "<details><summary>{} values</summary>\n\n{}\n\n</details>\n",
+                list.len(),
+                list.join(", ")
+            );
+        } else {
+            let _ = writeln!(s, "One of: {}.\n", list.join(", "));
+        }
+        return Ok(s);
+    }
+
+    // `allOf` is one object made of its parts: list every part's fields together.
+    let parts: Vec<&Value> = match schema["allOf"].as_array() {
+        Some(parts) => parts
+            .iter()
+            .map(|p| match p["$ref"].as_str() {
+                Some(r) => &schemas[ref_name(r)],
+                None => p,
+            })
+            .collect(),
+        None => vec![schema],
+    };
+    let mut fields: BTreeMap<&str, (&Value, bool)> = BTreeMap::new();
+    for part in &parts {
+        let required: BTreeSet<&str> = part["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        for (k, p) in part["properties"].as_object().into_iter().flatten() {
+            fields.insert(k, (p, required.contains(k.as_str())));
+        }
+    }
+    if fields.is_empty() {
+        let _ = writeln!(s, "{}\n", type_of(schema, schemas));
+        return Ok(s);
+    }
+    s.push_str("| Field | Type | Description |\n|---|---|---|\n");
+    for (name, (p, required)) in fields {
+        let optional = if required { "" } else { " (optional)" };
+        let _ = writeln!(
+            s,
+            "| `{name}`{optional} | {} | {} |",
+            type_of(p, schemas),
+            cell(&description_of(p))
+        );
+    }
+    s.push('\n');
+    Ok(s)
+}
+
+/// A schema node's type in words, with links to named types.
+fn type_of(schema: &Value, schemas: &serde_json::Map<String, Value>) -> String {
+    if let Some(r) = schema["$ref"].as_str() {
+        let name = ref_name(r);
+        // A short enum reads better inline than as a link to a list of three words.
+        if let Some(values) = schemas.get(name).and_then(|s| s["enum"].as_array()) {
+            if values.len() <= 4 {
+                let list: Vec<String> = values.iter().map(|v| format!("`{}`", text(v))).collect();
+                return list.join(" \\| ");
+            }
+        }
+        return format!("[{name}](#{})", anchor(name));
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(variants) = schema[key].as_array() {
+            let parts: Vec<String> = variants.iter().map(|v| type_of(v, schemas)).collect();
+            return parts.join(" or ");
+        }
+    }
+    if schema["allOf"].is_array() {
+        return "object".to_owned();
+    }
+    if let Some(values) = schema["enum"].as_array() {
+        let list: Vec<String> = values.iter().map(|v| format!("`{}`", text(v))).collect();
+        return list.join(" \\| ");
+    }
+    let names: Vec<&str> = match &schema["type"] {
+        Value::String(t) => vec![t.as_str()],
+        Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let words: Vec<String> = names
+        .iter()
+        .map(|t| match *t {
+            "array" => format!("array of {}", grouped(type_of(&schema["items"], schemas))),
+            "object" => match schema.get("additionalProperties") {
+                Some(extra) if extra.is_object() => {
+                    format!("object of {} by key", grouped(type_of(extra, schemas)))
+                }
+                _ => "object".to_owned(),
+            },
+            "string" if schema["format"] == "date-time" => "time (RFC 3339)".to_owned(),
+            "string" => match schema["pattern"].as_str() {
+                Some(p) => format!("string matching `{p}`"),
+                None => "string".to_owned(),
+            },
+            other => other.to_owned(),
+        })
+        .collect();
+    if words.is_empty() {
+        "any".to_owned()
+    } else {
+        words.join(" or ")
+    }
+}
+
+/// A union in parentheses, so "array of (number or null)" cannot be read as a nullable
+/// array.
+fn grouped(t: String) -> String {
+    if t.contains(" or ") || t.contains("\\|") {
+        format!("({t})")
+    } else {
+        t
+    }
+}
+
+/// A property's description, which utoipa puts inside a `oneOf`'s `$ref` arm when the
+/// property is a nullable named type.
+fn description_of(p: &Value) -> String {
+    if let Some(d) = p["description"].as_str() {
+        return d.to_owned();
+    }
+    p["oneOf"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|v| v["description"].as_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// Every named type `schema` reaches, in the order it reaches them.
+fn collect(doc: &Value, schema: &Value, out: &mut Vec<String>) {
+    match schema {
+        Value::Object(map) => {
+            if let Some(r) = map.get("$ref").and_then(Value::as_str) {
+                let name = ref_name(r).to_owned();
+                if !out.contains(&name) {
+                    out.push(name.clone());
+                    if let Some(target) = doc.pointer(&format!("/components/schemas/{name}")) {
+                        collect(doc, target, out);
+                    }
+                }
+                return;
+            }
+            // Sorted keys, so the order is the same every run.
+            for v in map.values() {
+                collect(doc, v, out);
+            }
+        }
+        Value::Array(items) => {
+            for v in items {
+                collect(doc, v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn ref_name(r: &str) -> &str {
+    r.rsplit('/').next().unwrap_or(r)
+}
+
+fn text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// A doc comment's wrapped lines as one paragraph.
+fn paragraph(t: &str) -> String {
+    t.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+}
+
+/// Text that is safe inside a table cell.
+fn cell(t: &str) -> String {
+    paragraph(t).replace('|', "\\|")
+}
+
+/// GitHub's heading anchor: lower case, spaces to hyphens, other punctuation dropped.
+fn anchor(heading: &str) -> String {
+    heading
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn the_document_says_it_is_generated() {
+    fn both_files_say_they_are_generated() {
+        for (path, body) in files().expect("emits") {
+            assert!(body.contains("DO NOT EDIT"), "{path}");
+            assert!(body.contains("cargo xtask data-schema"), "{path}");
+        }
+    }
+
+    /// Every path and every named type reaches the reference, and every link in it lands on
+    /// a heading it has.
+    #[test]
+    fn the_reference_covers_the_document_and_its_links_resolve() {
         let json = mw_api_data::openapi::openapi_json().expect("serialises");
-        assert!(json.contains("DO NOT EDIT"));
-        assert!(json.contains("cargo xtask data-schema"));
+        let doc: Value = serde_json::from_str(&json).expect("JSON");
+        let md = markdown(&doc).expect("renders");
+        for path in doc["paths"].as_object().expect("paths").keys() {
+            assert!(md.contains(&format!("## GET {path}\n")), "{path}");
+        }
+        for name in doc["components"]["schemas"]
+            .as_object()
+            .expect("schemas")
+            .keys()
+        {
+            assert!(md.contains(&format!("### {name}\n")), "{name}");
+        }
+        let headings: BTreeSet<String> = md
+            .lines()
+            .filter_map(|l| {
+                l.trim_start_matches('#')
+                    .strip_prefix(' ')
+                    .filter(|_| l.starts_with('#'))
+            })
+            .map(anchor)
+            .collect();
+        for link in md.split("](#").skip(1) {
+            let target = link.split(')').next().expect("a closing paren");
+            assert!(headings.contains(target), "#{target} has no heading");
+        }
+    }
+
+    #[test]
+    fn anchors_are_githubs() {
+        assert_eq!(
+            anchor("GET /data/v2/stations/{station}/reading"),
+            "get-datav2stationsstationreading"
+        );
+        assert_eq!(anchor("MetricName"), "metricname");
     }
 }

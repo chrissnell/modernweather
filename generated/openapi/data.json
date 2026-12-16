@@ -1275,7 +1275,8 @@
           },
           "station": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The station's id."
           }
         }
       },
@@ -1304,7 +1305,8 @@
           },
           "station": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The station's id."
           },
           "sun": {
             "$ref": "#/components/schemas/Sun"
@@ -1397,7 +1399,8 @@
           },
           "station": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The station's id."
           },
           "units": {
             "type": "object",
@@ -1449,7 +1452,8 @@
           },
           "station": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The station's id."
           },
           "step": {
             "type": "string",
@@ -1509,11 +1513,13 @@
           },
           "latitude": {
             "type": "number",
-            "format": "double"
+            "format": "double",
+            "description": "Degrees north."
           },
           "longitude": {
             "type": "number",
-            "format": "double"
+            "format": "double",
+            "description": "Degrees east."
           }
         }
       },
@@ -1982,7 +1988,8 @@
             "properties": {
               "station": {
                 "type": "integer",
-                "format": "int64"
+                "format": "int64",
+                "description": "The station's id."
               },
               "time": {
                 "type": [
@@ -2088,7 +2095,8 @@
                 "null"
               ],
               "format": "double"
-            }
+            },
+            "description": "The mean direction over each step, for wind direction."
           },
           "max": {
             "type": "array",
@@ -2098,7 +2106,8 @@
                 "null"
               ],
               "format": "double"
-            }
+            },
+            "description": "The highest value in each step."
           },
           "mean": {
             "type": "array",
@@ -2108,7 +2117,8 @@
                 "null"
               ],
               "format": "double"
-            }
+            },
+            "description": "The mean of each step."
           },
           "min": {
             "type": "array",
@@ -2118,7 +2128,8 @@
                 "null"
               ],
               "format": "double"
-            }
+            },
+            "description": "The lowest value in each step."
           },
           "total": {
             "type": "array",
@@ -2128,7 +2139,8 @@
                 "null"
               ],
               "format": "double"
-            }
+            },
+            "description": "The sum over each step, such as rain fallen."
           }
         }
       },
@@ -2149,7 +2161,8 @@
         ],
         "properties": {
           "title": {
-            "type": "string"
+            "type": "string",
+            "description": "The website's page title, or its name."
           },
           "url": {
             "type": "string"
@@ -2197,7 +2210,8 @@
         ],
         "properties": {
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`false` when the station is switched off in the admin UI."
           },
           "id": {
             "type": "integer",
@@ -2231,7 +2245,8 @@
             "description": "What the station reports, plus what the server works out from it."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The station's name, as set in the admin UI."
           },
           "status": {
             "$ref": "#/components/schemas/Status"
@@ -2349,7 +2364,7 @@
       },
       "Values": {
         "type": "object",
-        "description": "Values keyed by registry key, and each one's unit code.",
+        "description": "Values by metric name, and each one's unit code.",
         "required": [
           "units",
           "values"

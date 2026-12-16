@@ -468,7 +468,7 @@ the tree always passes."""
 
 [[gate]]
 id = "data-schema-drift"
-description = "The v2 data API's OpenAPI document matches the body types and handlers in crates/mw-api-data"
+description = "The v2 data API's OpenAPI document and Markdown reference match the body types and handlers in crates/mw-api-data"
 owner = "docs/data-api-v2.md"
 arms_when = "generated/openapi/data.json"
 cmd = ["cargo", "xtask", "data-schema", "--check"]

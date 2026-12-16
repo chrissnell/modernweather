@@ -108,8 +108,9 @@ catalogue (`/data/v2/metrics`) shows it as `decimals`; none does today.
 
 Every endpoint that returns values takes the unit parameters above.
 
-An OpenAPI 3.1 description of the JSON endpoints is in the source at
-`generated/openapi/data.json`. Most API tools and code generators can read it.
+Every parameter and field is listed in the [reference](data-api-v2-reference.md). The same
+information as an OpenAPI 3.1 document, which most API tools and code generators can read,
+is [`generated/openapi/data.json`](../generated/openapi/data.json).
 
 ### Stations
 

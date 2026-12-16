@@ -541,18 +541,23 @@ fn every_series(level: BucketLevel, only: Option<&[Strategy]>, snow: bool) -> Ve
 )]
 pub struct Series {
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "column")]
+    /// The mean of each step.
     #[schema(value_type = Vec<Option<f64>>)]
     pub mean: Option<Vec<Option<f64>>>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "column")]
+    /// The lowest value in each step.
     #[schema(value_type = Vec<Option<f64>>)]
     pub min: Option<Vec<Option<f64>>>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "column")]
+    /// The highest value in each step.
     #[schema(value_type = Vec<Option<f64>>)]
     pub max: Option<Vec<Option<f64>>>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "column")]
+    /// The sum over each step, such as rain fallen.
     #[schema(value_type = Vec<Option<f64>>)]
     pub total: Option<Vec<Option<f64>>>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "column")]
+    /// The mean direction over each step, for wind direction.
     #[schema(value_type = Vec<Option<f64>>)]
     pub circular_mean: Option<Vec<Option<f64>>>,
 }
@@ -616,6 +621,7 @@ fn instant<S: Serializer>(t: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error> {
 /// A history as served.
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct History {
+    /// The station's id.
     pub station: i64,
     /// The first point's start, on the step's grid.
     #[serde(serialize_with = "instant")]

@@ -93,6 +93,7 @@ pub struct Period {
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 #[schema(as = Forecast)]
 pub struct ForecastBody {
+    /// The station's id.
     pub station: i64,
     /// When the forecast was fetched.
     #[serde(serialize_with = "optional_time")]

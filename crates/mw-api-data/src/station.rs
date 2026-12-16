@@ -35,7 +35,9 @@ pub fn status(last: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Status {
 
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Location {
+    /// Degrees north.
     pub latitude: f64,
+    /// Degrees east.
     pub longitude: f64,
     /// In the unit `units.altitude` names: feet for `us`, otherwise metres.
     #[serde(serialize_with = "optional_number")]
@@ -46,6 +48,7 @@ pub struct Location {
 /// The station's own website.
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct SiteLink {
+    /// The website's page title, or its name.
     pub title: String,
     pub url: String,
 }
@@ -56,6 +59,7 @@ pub struct SiteLink {
 pub struct StationBody {
     /// Never changes and is never reused.
     pub id: i64,
+    /// The station's name, as set in the admin UI.
     pub name: String,
     /// `null` when the station has no location set.
     #[schema(required)]
@@ -63,6 +67,7 @@ pub struct StationBody {
     /// An IANA zone such as `America/Denver`; `null` when not set.
     #[schema(required)]
     pub timezone: Option<String>,
+    /// `false` when the station is switched off in the admin UI.
     pub enabled: bool,
     pub status: Status,
     /// The latest reading's time; `null` when there is none.

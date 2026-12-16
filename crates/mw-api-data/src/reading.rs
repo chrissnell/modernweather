@@ -154,6 +154,7 @@ pub fn rfc3339(t: DateTime<Utc>) -> String {
 
 /// Values keyed by registry key, and each one's unit code.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, utoipa::ToSchema)]
+#[schema(description = "Values by metric name, and each one's unit code.")]
 pub struct Values {
     /// Each value's unit code, keyed as `values` is. `GET /data/v2/metrics` gives each
     /// code's label.
@@ -291,6 +292,7 @@ fn numeric(
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 #[schema(as = Reading)]
 pub struct ReadingBody {
+    /// The station's id.
     pub station: i64,
     /// `null` when the station has not reported for 24 hours.
     #[serde(serialize_with = "optional_time")]

@@ -87,6 +87,7 @@ pub struct Record {
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 #[schema(as = Almanac)]
 pub struct AlmanacBody {
+    /// The station's id.
     pub station: i64,
     /// Each record's unit code, keyed as `records` is.
     #[schema(value_type = BTreeMap<String, String>)]

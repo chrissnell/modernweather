@@ -165,7 +165,8 @@ fn usage() {
          \x20                        working tree. Exit 1 on drift.\n\
          \n\
          the v2 data API schema\n\
-         \x20 data-schema        regenerate generated/openapi/data.json from crates/mw-api-data\n\
+         \x20 data-schema        regenerate generated/openapi/data.json and\n\
+         \x20                    docs/data-api-v2-reference.md from crates/mw-api-data\n\
          \x20     --check            regenerate into memory and diff; exit 1 on drift\n\
          \n\
          the Go-to-Rust data migration (W9)\n\

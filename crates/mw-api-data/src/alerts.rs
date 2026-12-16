@@ -17,6 +17,7 @@ const UNAVAILABLE: &str = "Weather alerts are unavailable right now.";
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[schema(as = Alerts)]
 pub struct AlertsBody {
+    /// The station's id.
     pub station: i64,
     /// Most serious first; empty when there are none.
     pub alerts: Vec<AlertDto>,
