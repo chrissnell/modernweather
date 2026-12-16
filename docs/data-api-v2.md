@@ -293,19 +293,42 @@ data: {"station":2,"time":"2026-12-15T17:05:05Z","values":{"out_temp":-2.3,"wind
 - A wrong parameter or an unknown station is an ordinary JSON error (`400` or `404`), and
   no stream starts.
 
-In a web page, the browser's `EventSource` does the reconnecting for you:
+In a web page, use the browser's `EventSource`. It reconnects by itself after a dropped
+connection, but **not** after an error answer such as the `503` above, or a `502` from a
+proxy while the server restarts: then it stops for good (`readyState` is `CLOSED`). So
+start a new one yourself, waiting longer each time, and poll meanwhile:
 
 ```js
 const url = "/data/v2/readings/stream?stations=2&metrics=out_temp,wind_speed&units=metric";
-const live = new EventSource(url);
-live.onmessage = (e) => {
-  const reading = JSON.parse(e.data);
+let delay = 1000;
+
+function show(reading) {
   console.log(reading.station, reading.time, reading.values.out_temp);
-};
-live.onerror = () => {
-  // The browser tries again by itself. Poll /data/v2/readings meanwhile if you like.
-};
+}
+
+async function poll() {
+  const r = await fetch("/data/v2/readings?stations=2&metrics=out_temp,wind_speed&units=metric");
+  if (r.ok) (await r.json()).readings.forEach(show);
+}
+
+function watch() {
+  const live = new EventSource(url);
+  live.onopen = () => { delay = 1000; /* ask /data/v2/site again here if you use it */ };
+  live.onmessage = (e) => show(JSON.parse(e.data));
+  live.onerror = () => {
+    if (live.readyState !== EventSource.CLOSED) return; // the browser is retrying
+    poll();
+    const polling = setInterval(poll, 5000);
+    setTimeout(() => { clearInterval(polling); watch(); }, delay);
+    delay = Math.min(delay * 2, 60000);
+  };
+}
+
+watch();
 ```
+
+The `: keepalive` lines never reach your JavaScript, so the 30-second rule above is only
+for programs that read the stream themselves.
 
 ### History
 
