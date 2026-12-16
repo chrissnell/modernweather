@@ -190,15 +190,16 @@ pub fn duration(q: &Query, name: &str) -> Result<Option<Duration>, ApiError> {
 }
 
 fn parse_duration(raw: &str) -> Option<Duration> {
-    let (n, unit) = raw.split_at(raw.len().checked_sub(1)?);
+    let unit = raw.chars().last()?;
+    let n = &raw[..raw.len() - unit.len_utf8()];
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let n: i64 = n.parse().ok().filter(|n| *n >= 1)?;
     match unit {
-        "m" => Duration::try_minutes(n),
-        "h" => Duration::try_hours(n),
-        "d" => Duration::try_days(n),
+        'm' => Duration::try_minutes(n),
+        'h' => Duration::try_hours(n),
+        'd' => Duration::try_days(n),
         _ => None,
     }
 }
@@ -377,7 +378,9 @@ mod tests {
             duration(&q("range=7d"), "range"),
             Ok(Some(Duration::days(7)))
         );
-        for bad in ["0m", "m", "15", "1w", "-1h", "1.5h"] {
+        for bad in [
+            "0m", "m", "15", "1w", "-1h", "1.5h", "1é", "1%C3%A9", "%FF", "1%FF",
+        ] {
             assert_eq!(
                 summary(duration(&q(&format!("step={bad}")), "step")),
                 "step must be a whole number of minutes, hours or days, such as 15m, 6h or 7d.",
