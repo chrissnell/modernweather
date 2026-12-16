@@ -558,7 +558,7 @@ fn digest_input(
     for w in websites {
         let _ = write!(
             out,
-            "|website={} {} {} {} {} {:?} {:?} {:?} {}",
+            "|website={} {} {} {} {} {:?} {:?} {:?} {} {} {} {} {}",
             w.id,
             w.name,
             w.hostname,
@@ -568,6 +568,10 @@ fn digest_input(
             w.snow_station,
             w.air_quality_station,
             w.units.key(),
+            w.snow_enabled,
+            w.air_quality_enabled,
+            w.radar_enabled,
+            w.radar_token,
         );
     }
     for s in stations {
@@ -725,6 +729,23 @@ mod tests {
             base,
             "the station's altitude"
         );
+    }
+
+    #[test]
+    fn the_digest_follows_the_websites_snow_air_quality_and_radar_settings() {
+        let base = plan(&cfg())[0].config_digest;
+        type Change = fn(&mut WebsiteView);
+        let changes: [(&str, Change); 4] = [
+            ("snow_enabled", |w| w.snow_enabled = true),
+            ("air_quality_enabled", |w| w.air_quality_enabled = true),
+            ("radar_enabled", |w| w.radar_enabled = true),
+            ("radar_token", |w| w.radar_token = "abc".into()),
+        ];
+        for (field, change) in changes {
+            let mut changed = cfg();
+            change(&mut changed.websites[0]);
+            assert_ne!(plan(&changed)[0].config_digest, base, "{field}");
+        }
     }
 
     #[test]

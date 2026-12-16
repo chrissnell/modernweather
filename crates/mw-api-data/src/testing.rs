@@ -415,6 +415,10 @@ pub fn site(id: i64, hostname: &str) -> WebsiteView {
         snow_station: None,
         air_quality_station: None,
         units: UnitChoice::from_preset(Preset::Us),
+        snow_enabled: false,
+        air_quality_enabled: false,
+        radar_enabled: false,
+        radar_token: String::new(),
     }
 }
 
