@@ -437,7 +437,7 @@ impl SqliteConfigAdmin {
         // The invocation's own flag, not a column: see `Shared::setup_listen`.
         cfg.set_setup_listen(self.shared.setup_listen);
 
-        let mounted = boot::assemble(
+        let mut mounted = boot::assemble(
             &mut cfg,
             Arc::clone(&self.shared.render),
             self.shared.fanout.as_deref(),
@@ -493,7 +493,8 @@ impl SqliteConfigAdmin {
         });
         // The live mount, not the one `mounted` will become: the plan's `http:listener`
         // closes over this `Arc`, and a swap after the commit is what reaches it.
-        cfg.set_listener(Arc::clone(&self.shared.mount), w.sni.clone());
+        let sni = mounted.listener_resolver(w.sni.as_ref());
+        cfg.set_listener(Arc::clone(&self.shared.mount), sni);
 
         let ctx =
             PlanContext::new(Generation::new(generation)).with_roots(self.shared.roots.clone());
@@ -541,6 +542,7 @@ impl SqliteConfigAdmin {
         mounted: boot::Mounted,
         mgmt_certs: Option<mw_http::CertStore>,
     ) {
+        let fresh_sni = mounted.fresh_resolver();
         let (tables, hosts, certs, registry, metrics) = mounted.into_parts();
         // The registry first: it is what resolves a frame to a station, and a route that
         // starts answering before the station directory agrees with it would reject the
@@ -580,12 +582,19 @@ impl SqliteConfigAdmin {
             // Swapped in place: `http:listener` holds the resolver and only restarts when
             // the socket set changes, so a new object would never be consulted.
             (Some(live), Some(store)) => live.swap(store),
+            // Unreachable from `plan_from`, which takes the store into a fresh resolver
+            // whenever there is no live one; kept so the match states every case.
             (None, Some(store)) => w.sni = Some(Arc::new(mw_http::SniResolver::new(store))),
             // TLS turned off. The listener's digest covers `https_port`, so it is restarting
             // and will bind plaintext; the resolver is left in place rather than emptied,
             // because emptying it would make the in-flight TLS handshakes on the socket
             // being replaced fail rather than complete.
             (_, None) => {}
+        }
+        // TLS turned on: the listener was planned with this resolver, so it becomes the
+        // live one the next save swaps into.
+        if let Some(fresh) = fresh_sni {
+            w.sni = Some(fresh);
         }
     }
 }

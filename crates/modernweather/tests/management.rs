@@ -1401,6 +1401,109 @@ async fn changing_the_management_port_moves_the_socket() {
     terminate(&mut child).await;
 }
 
+/// `mw-http`'s checked-in test certificates: a CA and a leaf for `exact.test`.
+fn tls_fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../mw-http/tests/data")
+        .join(name)
+}
+
+/// A TLS handshake to `port`, trusting the fixture CA and naming `exact.test`.
+async fn tls_handshake(port: u16) -> std::io::Result<()> {
+    use std::sync::Arc;
+    let mut roots = rustls::RootCertStore::empty();
+    let pem = std::fs::read(tls_fixture("ca-cert.pem")).expect("the fixture CA is readable");
+    for cert in rustls_pemfile::certs(&mut pem.as_slice()) {
+        roots
+            .add(cert.expect("a PEM certificate"))
+            .expect("a usable root");
+    }
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("ring supports the default versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let stream = TcpStream::connect(("127.0.0.1", port)).await?;
+    let name = rustls::pki_types::ServerName::try_from("exact.test").expect("a legal name");
+    tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(name, stream)
+        .await
+        .map(drop)
+}
+
+/// **Turning TLS on is a save, not a restart.** A daemon that started with no
+/// `https_port` has no certificate resolver; the save that sets one has to plan the
+/// listener with a resolver built from the proposed certificates, or the listener cannot
+/// bind its TLS port and the plain port and the management API go down with it.
+#[tokio::test]
+async fn setting_the_https_port_serves_tls_without_a_restart() {
+    let scratch = Scratch::new("https");
+    let config = scratch.path("config.db");
+    let notify = scratch.path("notify.sock");
+    let (http, grpc, mgmt) = free_ports().await;
+    let (https, _, _) = free_ports().await;
+    configure(&config, http, grpc, mgmt).await;
+    {
+        let pool = mw_store::config_db::open_and_migrate(&config)
+            .await
+            .expect("the configuration opens");
+        sqlx::query(
+            "UPDATE website SET tls_cert_path = ?1, tls_key_path = ?2, is_default_tls = 1 \
+             WHERE id = 1",
+        )
+        .bind(tls_fixture("exact-cert.pem").to_string_lossy().to_string())
+        .bind(tls_fixture("exact-key.pem").to_string_lossy().to_string())
+        .execute(&pool)
+        .await
+        .expect("the website takes a certificate");
+        pool.close().await;
+    }
+    let socket = notify_socket(&notify);
+    let mut child = spawn(&config, &notify);
+    wait_ready(&socket).await;
+
+    let (status, saved) = request(
+        mgmt,
+        "PUT",
+        "/api/v1/website-server",
+        Some(json!({
+            "listen_addr": "127.0.0.1",
+            "http_port": http,
+            "https_port": https,
+            "grpc_port": grpc,
+            "management_listen_addr": "127.0.0.1",
+            "management_port": mgmt,
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{saved}");
+
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        match tls_handshake(https).await {
+            Ok(()) => break,
+            Err(e) => assert!(
+                std::time::Instant::now() < deadline,
+                "no TLS handshake on {https} after the save: {e}"
+            ),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The rest of the listener came back with it: the management API, and the plain port,
+    // which is now the redirect and still answers the health check.
+    let (status, listener) = request(mgmt, "GET", "/api/v1/website-server", None).await;
+    assert_eq!(status, 200, "{listener}");
+    assert_eq!(listener["https_port"].as_u64(), Some(u64::from(https)));
+    let mut plain = TcpStream::connect(("127.0.0.1", http))
+        .await
+        .expect("the plain port is listening");
+    assert_eq!(get_on(&mut plain, "/healthz").await, 200);
+
+    terminate(&mut child).await;
+}
+
 /// Every secret is **omitted**, on every route that could carry one.
 ///
 /// Asserted over the whole `GET /api/v1/config` body rather than field by field, because the
