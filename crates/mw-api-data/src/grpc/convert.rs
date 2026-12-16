@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use mw_pipeline::alerts::text::Level;
 use mw_proto::wire::modernweather::data::v2 as pb;
 use mw_proto::wire::Timestamp;
@@ -117,10 +117,12 @@ pub fn timestamp(t: DateTime<Utc>) -> Timestamp {
     }
 }
 
+/// A time in years 0000 to 9999, the range RFC 3339 and so the JSON routes accept.
 fn instant(t: &Timestamp, name: &str) -> Result<DateTime<Utc>, ApiError> {
     u32::try_from(t.nanos)
         .ok()
         .and_then(|nanos| DateTime::from_timestamp(t.seconds, nanos))
+        .filter(|t| (0..=9999).contains(&t.year()))
         .ok_or_else(|| bad(format!("{name} is not a time that can be read.")))
 }
 
@@ -484,6 +486,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_instant_outside_years_0000_to_9999_is_refused() {
+        let year = |y: i32| {
+            let t = chrono::NaiveDate::from_ymd_opt(y, 1, 1)
+                .expect("a date")
+                .and_hms_opt(0, 0, 0)
+                .expect("a time")
+                .and_utc();
+            Timestamp {
+                seconds: t.timestamp(),
+                nanos: 0,
+            }
+        };
+        assert!(instant(&year(10000), "to").is_err());
+        assert!(instant(&year(-1), "to").is_err());
+        assert!(instant(&year(9999), "to").is_ok());
+        assert!(instant(&year(0), "to").is_ok());
+    }
     #[test]
     fn every_stored_and_derived_metric_lands_in_its_own_values_field() {
         let served = METRICS

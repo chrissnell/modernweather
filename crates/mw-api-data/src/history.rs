@@ -299,7 +299,9 @@ impl Request {
             (None, Some(range)) => to
                 .checked_sub_signed(range)
                 .ok_or_else(|| bad("That range is too long.".into()))?,
-            (None, None) => to - Duration::hours(24),
+            (None, None) => to
+                .checked_sub_signed(Duration::hours(24))
+                .ok_or_else(|| bad("to is out of range.".into()))?,
         };
         if from >= to {
             return Err(bad("from must be before to.".into()));
@@ -800,7 +802,7 @@ async fn fetch(
     let mut answer = Range::default();
     let mut at = start;
     while at < w.to {
-        let until = (at + chunk).min(w.to);
+        let until = at.checked_add_signed(chunk).map_or(w.to, |u| u.min(w.to));
         let q = RangeQuery {
             station: plan.key.clone(),
             level: w.level,
@@ -1135,6 +1137,15 @@ mod tests {
             err("rain_incremental", Some(&[Strategy::Mean])),
             "rain_incremental keeps no such aggregate. Use one of: total."
         );
+    }
+
+    #[test]
+    fn a_to_near_the_earliest_instant_is_refused_rather_than_overflowing() {
+        let req = Request {
+            to: Some(DateTime::<Utc>::MIN_UTC),
+            ..Default::default()
+        };
+        assert!(req.bounds(now()).is_err());
     }
 
     /// `HISTORY_METRICS` in mw-web's `weather-data-service.js`: one key without a history
@@ -1533,6 +1544,26 @@ mod tests {
                 .as_array()
                 .expect("out_humidity is served though the newest reading lacks it");
             assert!(mean.contains(&json!(40)), "{mean:?}");
+        }
+
+        #[tokio::test]
+        async fn a_range_near_the_latest_instant_is_read_without_overflowing() {
+            let h = world(Vec::new()).handlers();
+            let req = Request {
+                from: Some(at("+262100-01-01T00:00:00Z")),
+                to: Some(at("+262142-01-01T00:00:00Z")),
+                step: Some(Duration::days(7)),
+                metrics: Some(vec!["out_temp"]),
+                ..Default::default()
+            };
+            let station = h.directory.stations()[0].clone();
+            let plan = plan(&h, &station, &req, Utc::now()).expect("a plan");
+            let choice = UnitChoice::from_preset(mw_types::units::Preset::Us);
+            let history = read(&h, &plan, &choice).await.expect("a history");
+            assert!(history.series["out_temp"]
+                .mean
+                .as_ref()
+                .is_some_and(|m| m.iter().all(Option::is_none)));
         }
 
         #[tokio::test]
