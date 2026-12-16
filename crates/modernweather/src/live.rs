@@ -6,7 +6,6 @@
 //! naming any of the three. The binary is the one place all of them may be named
 //! (docs/service-architecture.md §1.3 rule 1).
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
@@ -21,66 +20,49 @@ use mw_types::Envelope;
 
 /// The latest reading per station, read off the spool on demand.
 ///
-/// Fed from [`Spool::subscribe_latest`] rather than from the `LatestSnapshot` capability,
-/// and the reason is which question each one answers. `LatestSnapshot` is the
-/// **pre-serialised** current conditions the frozen `/latest` path serves, keyed by
-/// website and shaped by that contract; this needs "which station produced a reading, and
-/// when", for every station including ones no website shows. The spool carries exactly
-/// that, and carries it for peer-received readings too -- which is what makes a
-/// satellite's station appear on Home.
+/// Fed from the spool rather than from the `LatestSnapshot` capability, and the reason is
+/// which question each one answers. `LatestSnapshot` is the **pre-serialised** current
+/// conditions the frozen `/latest` path serves, keyed by website and shaped by that
+/// contract; this needs "which station produced a reading, and when", for every station
+/// including ones no website shows. The spool carries exactly that, and carries it for
+/// peer-received readings too -- which is what makes a satellite's station appear on Home.
 ///
-/// # No task of its own
-///
-/// The accumulation happens inside [`Readings::latest`], which the live stream calls when
-/// [`Readings::changes`] fires. A follower task would be a second task in a process whose
-/// §3.2 invariant is that `mw_supervisor::task` owns every one of them -- and it would be
-/// accumulating readings for nobody whenever no browser is connected.
-///
-/// **One consequence, stated rather than discovered.** A `watch` holds only the newest
-/// value, so two stations reporting between two reads leave only the second in the
-/// channel. The stream reads on every change signal, so the window is one signal wide;
-/// and the thing being rendered is "the latest reading per station", for which an
-/// intermediate reading that was never drawn is not information. The weather database --
-/// not this -- is what nothing is allowed to drop.
+/// The answer comes from [`Spool::latest_by_station`], not from accumulating the
+/// [`Spool::subscribe_latest`] watch: that coalesces, so a station committing in the same
+/// group as a busier one was dropped, and its Status tab waited for a poll that happened
+/// to land alone. The watch is kept only as the edge that says "read again".
 #[derive(Debug)]
 pub struct Latest {
-    /// The spool's newest envelope. `borrow()` takes `&self`, which is what lets the
-    /// accumulation happen on the read path.
+    spool: Arc<Spool>,
     newest: watch::Receiver<Option<Arc<Envelope>>>,
-    by_station: Mutex<BTreeMap<String, LatestReading>>,
 }
 
 impl Latest {
     /// Over one spool.
     pub fn over(spool: &Arc<Spool>) -> Arc<Self> {
         Arc::new(Latest {
+            spool: Arc::clone(spool),
             newest: spool.subscribe_latest(),
-            by_station: Mutex::new(BTreeMap::new()),
         })
     }
+}
 
-    fn record(&self, envelope: &Envelope) {
-        let key = envelope.station.as_str().to_string();
-        let r = &envelope.reading;
-        let reading = LatestReading {
-            station_key: key.clone(),
-            // Filled in by the stream from the vocabulary (D-36). Empty here on purpose:
-            // this half of the system does not know what a station is called.
-            station_name: String::new(),
-            ts: envelope.observed_at,
-            temperature_f: r.out_temp,
-            humidity_pct: r.out_humidity,
-            barometer_inhg: r.barometer,
-            wind_speed_mph: r.wind_speed,
-            wind_dir_degrees: r.wind_dir,
-            solar_wm2: r.solar_watts,
-            rain_day_in: r.day_rain,
-            snow_depth_in: snow_depth_in(r.snow_depth),
-        };
-        self.by_station
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, reading);
+fn reading_of(envelope: &Envelope) -> LatestReading {
+    let r = &envelope.reading;
+    LatestReading {
+        station_key: envelope.station.as_str().to_string(),
+        // Filled in by the stream from the vocabulary (D-36). Empty here on purpose:
+        // this half of the system does not know what a station is called.
+        station_name: String::new(),
+        ts: envelope.observed_at,
+        temperature_f: r.out_temp,
+        humidity_pct: r.out_humidity,
+        barometer_inhg: r.barometer,
+        wind_speed_mph: r.wind_speed,
+        wind_dir_degrees: r.wind_dir,
+        solar_wm2: r.solar_watts,
+        rain_day_in: r.day_rain,
+        snow_depth_in: snow_depth_in(r.snow_depth),
     }
 }
 
@@ -92,23 +74,16 @@ fn snow_depth_in(mm: Option<f32>) -> Option<f32> {
 
 impl Readings for Latest {
     fn latest(&self) -> Vec<LatestReading> {
-        // Fold whatever is in the channel now, then answer. Idempotent: the same envelope
-        // produces the same entry, so a read with no new reading behind it changes nothing.
-        let newest = self.newest.borrow().clone();
-        if let Some(envelope) = newest {
-            self.record(&envelope);
-        }
-        self.by_station
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
+        self.spool
+            .latest_by_station()
+            .iter()
+            .map(|e| reading_of(e))
             .collect()
     }
 
     fn changes(&self) -> Option<watch::Receiver<Option<Arc<Envelope>>>> {
-        // The fan-out's own channel, forwarded. The stream uses the edge and reads the
-        // value back through `latest()`, which is where the accumulation lives.
+        // The fan-out's own channel, forwarded. The stream uses the edge and reads every
+        // station back through `latest()`.
         Some(self.newest.clone())
     }
 }

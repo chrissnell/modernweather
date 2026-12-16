@@ -385,6 +385,9 @@ pub struct Spool {
     tail: watch::Sender<Seq>,
     /// `Latest` subscribers: coalescing by construction, never blocks, never lags.
     latest: watch::Sender<Option<Arc<Envelope>>>,
+    /// The newest envelope of **every** station, which `latest` cannot give: it coalesces,
+    /// so a station that commits in the same group as a busier one is never seen there.
+    by_station: StdMutex<BTreeMap<StationKey, Arc<Envelope>>>,
     /// `Lossy` subscribers.
     lossy: broadcast::Sender<Arc<Envelope>>,
 }
@@ -740,6 +743,7 @@ impl Spool {
             pending,
             tail,
             latest,
+            by_station: StdMutex::new(BTreeMap::new()),
             lossy,
         });
         spool.maintain();
@@ -795,6 +799,19 @@ impl Spool {
     /// `admit`'s critical path.
     pub fn subscribe_latest(&self) -> watch::Receiver<Option<Arc<Envelope>>> {
         self.latest.subscribe()
+    }
+
+    /// The newest envelope admitted since start, per station.
+    ///
+    /// The complement of [`Spool::subscribe_latest`]: that is the edge ("something
+    /// arrived"), this is the answer ("what each station last said").
+    pub fn latest_by_station(&self) -> Vec<Arc<Envelope>> {
+        self.by_station
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// Subscribe to every envelope, losing the oldest when 1024 behind (W3 §2.4).
@@ -864,6 +881,20 @@ impl Spool {
         self.commit(write_no).await?;
 
         // After the commit, never before.
+        if !committed.envelopes.is_empty() {
+            let mut by_station = self
+                .by_station
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for e in &committed.envelopes {
+                let newer = by_station
+                    .get(&e.station)
+                    .is_none_or(|old| old.observed_at <= e.observed_at);
+                if newer {
+                    by_station.insert(e.station.clone(), Arc::new(e.clone()));
+                }
+            }
+        }
         for e in &committed.envelopes {
             let shared = Arc::new(e.clone());
             // `send_replace` on a watch and `send` on a broadcast both return without

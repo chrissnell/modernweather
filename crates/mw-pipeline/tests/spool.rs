@@ -84,6 +84,52 @@ async fn a_fresh_spool_starts_empty_and_mints_from_one() {
 }
 
 #[tokio::test]
+async fn every_stations_newest_envelope_is_kept_when_the_watch_coalesces() {
+    let scratch = Scratch::new("by-station");
+    let clock = TestClock::fixed();
+    let s = spool(scratch.spool(), node(1), &clock);
+    let draft = |station: &str, barometer: f32| Draft {
+        station: StationKey::new(station),
+        observed_at: clock.now(),
+        received_at: clock.now(),
+        reading: Arc::new(reading(barometer)),
+    };
+
+    // One batch, the way a group commit or a peer batch lands: the watch shows only the
+    // last envelope, and the air-quality station before it must not be lost.
+    s.admit_local(&[draft("aqmon", 29.1), draft("backyard", 29.2)])
+        .await
+        .expect("the spool accepts");
+    assert_eq!(
+        s.subscribe_latest()
+            .borrow()
+            .as_ref()
+            .map(|e| e.station.as_str().to_string()),
+        Some("backyard".to_string()),
+        "the watch coalesces to the last envelope"
+    );
+
+    clock.advance(ChronoDuration::seconds(5));
+    s.admit_local(&[draft("backyard", 29.3)])
+        .await
+        .expect("the spool accepts");
+
+    let mut latest: Vec<(String, Option<f32>)> = s
+        .latest_by_station()
+        .iter()
+        .map(|e| (e.station.as_str().to_string(), e.reading.barometer))
+        .collect();
+    latest.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        latest,
+        vec![
+            ("aqmon".to_string(), Some(29.1)),
+            ("backyard".to_string(), Some(29.3)),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_tail_and_the_origin_table_survive_a_restart() {
     let scratch = Scratch::new("restart");
     let clock = TestClock::fixed();
