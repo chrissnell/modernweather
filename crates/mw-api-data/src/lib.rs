@@ -18,6 +18,7 @@ pub mod forecast;
 pub mod grpc;
 pub mod history;
 pub mod history_cache;
+pub mod live;
 pub mod openapi;
 pub mod params;
 pub mod reading;
