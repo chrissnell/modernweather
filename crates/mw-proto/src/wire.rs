@@ -1,10 +1,12 @@
 //! The prost-generated messages, adopted here and nowhere else.
 //!
-//! Two schemas, two packages: `modernweather.v1` from `generated/proto/reading.proto`
-//! (W2's emitter) and `collector.v1` from this crate's own `proto/collector.proto`. The
+//! Three packages: `modernweather.v1` from `generated/proto/reading.proto` (W2's emitter),
+//! `collector.v1` from this crate's own `proto/collector.proto`, and
+//! `modernweather.data.v2` from `proto/data_v2.proto` with the registry's
+//! `data_v2_values.proto`. The
 //! package nesting is kept, because prost writes a cross-package reference as a relative
 //! path — `collector.v1.Envelope.reading` is generated as
-//! `super::super::modernweather::v1::Reading` — so flattening the two into one module is a
+//! `super::super::modernweather::v1::Reading` — so flattening them into one module is a
 //! compile error rather than a style choice. The two names the rest of the workspace uses
 //! are re-exported below.
 //!
@@ -30,6 +32,15 @@ pub mod modernweather {
     /// Version 1 of the reading schema.
     pub mod v1 {
         include!(concat!(env!("OUT_DIR"), "/modernweather.v1.rs"));
+    }
+
+    /// The v2 weather data API: `proto/data_v2.proto` and the registry's
+    /// `data_v2_values.proto`.
+    pub mod data {
+        /// Version 2 of the weather data API.
+        pub mod v2 {
+            include!(concat!(env!("OUT_DIR"), "/modernweather.data.v2.rs"));
+        }
     }
 }
 

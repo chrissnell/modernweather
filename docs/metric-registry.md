@@ -73,7 +73,8 @@ metrics/snapshot.toml ──── what has ever been allocated; the only thing 
 
 ## 1. The registry format
 
-TOML, per D-20. Four kinds of entry.
+TOML, per D-20. Five kinds of entry: metrics, dimensions, levels, units, and (for the v2
+data API) quantities, §1.7.
 
 ### 1.1 Metrics
 
@@ -281,6 +282,101 @@ Each drop is a warning and a `mw_implausible_values_total{metric}` increment. Ra
 wide on purpose: they catch a failing sensor, not unusual weather. Ranges are not allocated
 identifiers, so changing one is not a snapshot change. A collector re-checks what its satellites
 send, so a widened range takes effect across a fleet only once the collectors run it.
+
+### 1.7 Quantities, conversions and rounding (the v2 data API)
+
+Storage units do not change: values are stored in the registry's units (°F, mph, inHg,
+inches, millimetres for snow depth). The v2 data API (`docs/data-api-v2.md`) converts on the
+way out, driven entirely by the registry, so a new metric with an existing unit converts with
+no new code.
+
+**A quantity is a kind of measurement a client can choose units for.** There are six:
+
+```toml
+[[quantity]]
+name = "speed"
+label = "Wind speed"
+choices = ["mph", "km/h", "m/s", "kn"]   # the codes a request may name
+```
+
+The names are fixed (`temperature`, `speed`, `pressure`, `rain`, `snow`, `distance`); a
+seventh is fatal until `mw_types::units` learns it, because the presets are written there.
+
+**The quantity belongs to the metric, not the unit.** `in` is used by rain totals and by
+evapotranspiration, and `mm` by snow depth and by the gauge's raw sensor distance, so a unit
+cannot say which choice applies. A metric names its quantity; one with none (`snow_distance`,
+`out_humidity`) is served as stored:
+
+```toml
+[[metric]]
+key = "out_temp"
+unit = "degF"
+quantity = "temperature"
+```
+
+**Units gain five optional fields.**
+
+```toml
+[[unit]]
+name = "degC"
+label = "°C"
+converts_from = "degF"      # the stored unit this one is computed from
+choice = "degC"             # the request code that selects it
+scale = 0.5555555556        # served = stored * scale + offset
+offset = -17.7777777778
+decimals = 1                # rounding, applied after conversion
+number = 2                  # the protobuf `Unit` enum number: allocated once, never reused
+```
+
+`choice` is separate from `name` because one choice selects different units for different
+metrics: under `rain=mm`, `rain_rate` (stored `in_per_hour`) is served as `mm_per_hour`, and
+under `temperature=degC`, `gdd` (stored `degree_days`) as `degree_days_c`. Unit names may now
+contain `/` (`km/h`, `m/s`); generated identifiers spell it `_per_` (`UNIT_KM_PER_H`).
+
+The validator makes these fatal: a `converts_from` naming no unit, or itself; a `scale`
+without `converts_from` or the reverse; a conversion target with no `decimals`; a unit that
+can be chosen or converted to with no `number`, a `number` of 0 (`UNIT_UNSPECIFIED`), or a
+`number` used twice; a quantity with no choices or declared twice; and a metric with a
+quantity that has no unit, or more than one, for one of that quantity's choices. A unit that
+exists only as a conversion target (`degC`, `hPa`) needs neither `range` nor `range_exempt`.
+
+**Rounding** is per metric: a metric's own `decimals` if it has one, else the served unit's.
+Every metric with a quantity must end up with one or the other. No metric sets its own today.
+
+Codegen writes `generated/rust/units.rs` (`QUANTITIES`, `UNIT_INFO`, `CONVERSIONS`,
+`DERIVED`), adopted by `mw-types` beside `mw_types::units` (presets and the convert-and-round
+functions), and `generated/proto/data_v2_values.proto` (the `Unit` enum and the `Values`
+message, one optional field per metric and derived metric, numbered by `field_number`).
+`MetricMeta` gains `quantity` and `decimals`.
+
+### 1.8 Derived metrics
+
+A derived metric is a value the server computes and never stores: wind gust, the rain and
+snow totals, dew point, feels-like, the corrected snow depth and snowfall rate, and the
+particulate AQIs. There are 17, fields 222–238.
+
+```toml
+[[metric]]
+key = "dew_point"
+derived = true
+field_number = 232
+label = "Dew point"
+unit = "degF"
+quantity = "temperature"
+introduced_in = "0.2.0"
+```
+
+It has a key, a label, a unit, an optional quantity and a protobuf field number drawn from
+the same allocation as every other metric, and **no** `column`, `sql_type`, `aggregates` or
+`levels`: codegen leaves it out of the observations table and every summary table, so adding
+one changes nothing in TimescaleDB. The computations live behind one interface,
+`mw_pipeline::derived`. A derived metric has no `decimals` of its own and rounds to its
+served unit's.
+
+The snapshot records each one as `kind = "derived_metric"`, with an empty column. Removing
+one without `deprecated = true` is refused like any other metric, and its field number stays
+reserved. `cargo xtask migrate` on a change made only of new derived metrics updates
+`metrics/snapshot.toml` and writes no migration file, because there is no SQL to write.
 
 ---
 

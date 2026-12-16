@@ -1,4 +1,4 @@
-//! The entire seam between generated and hand-written code -- three declarations.
+//! The entire seam between generated and hand-written code -- four declarations.
 //!
 //! `#[path]` rather than `include!`, deliberately (DESIGN.md D-5): `generated/rust/reading.rs`
 //! opens with the inner attribute `#![allow(clippy::struct_excessive_bools)]`, and a macro
@@ -8,7 +8,8 @@
 //!
 //! The relative depth is from this file's directory, so `../../../../` is the repository
 //! root. `reading.rs` and `aggregates.rs` both say `use super::metrics::MetricKey;`, which
-//! resolves because the three are siblings under this module.
+//! resolves because they are siblings under this module, as `metrics.rs`'s `use` of
+//! `super::units::Quantity` does.
 //!
 //! This module is **private to `mw-types`**. The crate root re-exports the types other
 //! crates need, so a future "just add a field to the generated struct" has nowhere to land
@@ -31,3 +32,6 @@ pub mod metrics;
 #[rustfmt::skip]
 #[path = "../../../../generated/rust/reading.rs"]
 pub mod reading;
+#[rustfmt::skip]
+#[path = "../../../../generated/rust/units.rs"]
+pub mod units;

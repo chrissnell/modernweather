@@ -592,6 +592,13 @@ mod driven {
             })
         }
 
+        fn range<'a>(
+            &'a self,
+            _q: mw_component::RangeQuery,
+        ) -> BoxFuture<'a, Result<mw_component::Range, StoreError>> {
+            Box::pin(async { Ok(mw_component::Range::default()) })
+        }
+
         fn almanac<'a>(
             &'a self,
             _q: mw_component::AlmanacQuery,
@@ -978,6 +985,54 @@ mod driven {
         .await
         .expect("a refused window is not a failed fold");
         assert_eq!(payload(&state, 1, "backyard"), "1/backyard|29.92|-");
+    }
+
+    /// A refused resolve is no answer, not an empty window: a rain gauge's totals are
+    /// unknown rather than zero.
+    #[tokio::test]
+    async fn a_refused_resolve_leaves_rain_totals_unknown_not_zero() {
+        let state = state();
+        let render = CountingRender::new();
+        let view = FakeView::refusing(WindowError::UnknownStation { station: key() });
+        let mut body = Fold {
+            folder: folder(&state, &render, Some(view as Arc<dyn WindowedView>)),
+            clock: Arc::new(TestClock::new(at("2026-11-07T18:30:02Z"))),
+        };
+        body.readings(
+            ReadingBatch::new(vec![admitted(
+                "backyard",
+                at("2026-11-07T18:30:00Z"),
+                29.92,
+            )]),
+            &cx(LATEST_ID),
+        )
+        .await
+        .expect("a refused window is not a failed fold");
+        let snapshot = state
+            .get(&SnapshotKey::new(
+                WebsiteId::new(1),
+                StationKey::new("backyard"),
+            ))
+            .expect("a snapshot");
+        let windows = &snapshot.source().windows;
+        for d in WINDOWS {
+            assert!(windows.value(d).is_err(), "{d:?}");
+        }
+        let gauge = Reading {
+            rain_incremental: Some(0.0),
+            ..Reading::default()
+        };
+        let d = crate::derived::derive(&gauge, windows, None);
+        assert_eq!(
+            [
+                d.rain_today,
+                d.rain_24h,
+                d.rain_48h,
+                d.rain_72h,
+                d.rain_storm_total
+            ],
+            [None; 5]
+        );
     }
 
     // ---------------------------------------------------------------------------------------

@@ -44,6 +44,7 @@ use mw_types::{Agg, MetricKey, Reading, StationKey, Window};
 
 use crate::dto::{to_json_line, zf, LegacyWeatherReading};
 use crate::sun;
+use mw_pipeline::enrich::aqi_or;
 
 /// A number that changes when the bytes this renderer produces for a given source change.
 ///
@@ -266,40 +267,22 @@ impl Renderer {
         // The window-derived half: the five rainfall totals, the gust and the storm. All
         // nine declarations are `mw_pipeline::snapshot::WINDOWS`, resolved by
         // `window:rollup` on its own tick -- so a database outage degrades these and
-        // nothing else (W3 §2a.6's first table row).
-        dto.wind_gust = window(
-            w,
-            MetricKey::WindSpeed,
-            Window::Rolling(Window::TEN_MINUTES),
-            Agg::Max,
-        );
-        let day_rain = window(w, MetricKey::RainIncremental, Window::Day, Agg::Sum);
+        // nothing else (W3 §2a.6's first table row). Read through `mw_pipeline::derived`
+        // where v2 serves the same value, so the two APIs cannot disagree.
+        let d = mw_pipeline::derived::derive(r, w, None);
+        let narrowed = |v: Option<f64>| zf(v.map(|v| v as f32));
+        dto.wind_gust = narrowed(d.wind_gust);
         // **Q-1 again**: `dayrain` and `rainday` are one value emitted twice.
-        dto.day_rain = day_rain;
-        dto.rainfall_day = day_rain;
+        dto.day_rain = narrowed(d.rain_today);
+        dto.rainfall_day = dto.day_rain;
         dto.month_rain = window(w, MetricKey::RainIncremental, Window::Month, Agg::Sum);
         dto.year_rain = window(w, MetricKey::RainIncremental, Window::Year, Agg::Sum);
-        dto.rainfall24h = window(
-            w,
-            MetricKey::RainIncremental,
-            Window::Rolling(DAY),
-            Agg::Sum,
-        );
-        dto.rainfall48h = window(
-            w,
-            MetricKey::RainIncremental,
-            Window::Rolling(TWO_DAYS),
-            Agg::Sum,
-        );
-        dto.rainfall72h = window(
-            w,
-            MetricKey::RainIncremental,
-            Window::Rolling(THREE_DAYS),
-            Agg::Sum,
-        );
+        dto.rainfall24h = narrowed(d.rain_24h);
+        dto.rainfall48h = narrowed(d.rain_48h);
+        dto.rainfall72h = narrowed(d.rain_72h);
         // The **computed** storm total, which is not the station-reported `storm_rain`
         // column two fields above it.
-        dto.rainfall_storm = window(w, MetricKey::RainIncremental, Window::Storm, Agg::Sum);
+        dto.rainfall_storm = narrowed(d.rain_storm_total);
 
         // Recomputed, never read from their columns -- see the module documentation.
         //
@@ -441,13 +424,6 @@ impl SnapshotRender for Renderer {
     }
 }
 
-/// The three multi-day rolling windows `/latest` serves.
-const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
-/// Forty-eight hours.
-const TWO_DAYS: std::time::Duration = std::time::Duration::from_secs(48 * 3600);
-/// Seventy-two hours.
-const THREE_DAYS: std::time::Duration = std::time::Duration::from_secs(72 * 3600);
-
 /// One window-derived value, zero-filled.
 ///
 /// **A declaration the provider did not answer is the same as an absent value here**, and
@@ -494,26 +470,24 @@ pub(crate) fn cardinal_for_span(heading: f32) -> &'static str {
 /// `transform.go:209`'s `getOrCalculateAQIPM25`: the column when it is positive, otherwise
 /// computed from `pm25`.
 fn aqi_pm25(r: &Reading) -> f32 {
-    if let Some(stored) = r.aqi_pm25_aqin.filter(|v| *v > 0) {
-        return stored as f32;
-    }
-    match r.pm25.filter(|v| *v > 0.0) {
-        Some(pm25) => zf(mw_pipeline::enrich::aqi_pm25(pm25).map(|v| v as f32)),
-        None => zf(None),
-    }
+    zf(aqi_or(
+        r.aqi_pm25_aqin.map(f64::from),
+        r.pm25.map(f64::from),
+        mw_pipeline::enrich::aqi_pm25,
+    )
+    .map(|v| v as f32))
 }
 
 /// `getOrCalculateAQIPM10`, with the oddity the Go source has and this reproduces: it reads
 /// **`pm10_in_aqin`**, the AQIN device's indoor PM10, and not an outdoor PM10 the schema
 /// does not have.
 fn aqi_pm10(r: &Reading) -> f32 {
-    if let Some(stored) = r.aqi_pm10_aqin.filter(|v| *v > 0) {
-        return stored as f32;
-    }
-    match r.pm10_in_aqin.filter(|v| *v > 0.0) {
-        Some(pm10) => zf(mw_pipeline::enrich::aqi_pm10(pm10).map(|v| v as f32)),
-        None => zf(None),
-    }
+    zf(aqi_or(
+        r.aqi_pm10_aqin.map(f64::from),
+        r.pm10_in_aqin.map(f64::from),
+        mw_pipeline::enrich::aqi_pm10,
+    )
+    .map(|v| v as f32))
 }
 
 #[cfg(test)]

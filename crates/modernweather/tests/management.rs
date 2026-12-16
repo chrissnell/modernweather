@@ -509,6 +509,52 @@ async fn a_saves_preview_names_exactly_the_components_that_then_restart() {
     terminate(&mut child).await;
 }
 
+/// A website's units are read by the v2 data API, so changing only them previews a restart
+/// of that and nothing the units do not reach.
+#[tokio::test]
+async fn a_units_only_change_previews_a_restart_of_the_data_api() {
+    let scratch = Scratch::new("units-preview");
+    let config = scratch.path("config.db");
+    let notify = scratch.path("notify.sock");
+    let (http, grpc, mgmt) = free_ports().await;
+    configure(&config, http, grpc, mgmt).await;
+    let socket = notify_socket(&notify);
+    let mut child = spawn(&config, &notify);
+    wait_ready(&socket).await;
+
+    let (status, website) = request(mgmt, "GET", "/api/v1/websites/1", None).await;
+    assert_eq!(status, 200, "{website}");
+    let edited = json!({
+        "name": website["name"],
+        "hostname": website["hostname"],
+        "page_title": website["page_title"],
+        "about_station_html": website["about_station_html"],
+        "primary_station_key": website["primary_station_key"],
+        "snow_enabled": website["snow_enabled"],
+        "air_quality_enabled": website["air_quality_enabled"],
+        "is_portal": website["is_portal"],
+        "apple_app_id": website["apple_app_id"],
+        "is_default_tls": false,
+        "units": {"preset": "metric", "speed": "kn"},
+    });
+    let (status, preview) = request(
+        mgmt,
+        "POST",
+        "/api/v1/config/preview",
+        Some(json!({"change": "put_website", "id": 1, "website": edited})),
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(
+        ids(&preview["diff"], "restart"),
+        vec!["api:data".to_string()],
+        "{preview}"
+    );
+    assert!(ids(&preview["diff"], "start").is_empty(), "{preview}");
+
+    terminate(&mut child).await;
+}
+
 /// Adding a station restarts **everything**, and the preview says so in advance.
 ///
 /// This is the cost `crate::boot::Slots` records, asserted rather than left in a comment: the

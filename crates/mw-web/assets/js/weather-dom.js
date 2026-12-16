@@ -129,6 +129,78 @@ const WeatherDOM = (function() {
         });
     };
     
+    // Each value element whose unit follows the website's setting, and the key its
+    // unit is reported under: a reading's metric, or an almanac record.
+    const LIVE_UNITS = {
+        'temperature': 'out_temp',
+        'feels-like': 'feels_like',
+        'dew-point': 'dew_point',
+        'barometer': 'barometer',
+        'wind-speed': 'wind_speed',
+        'rain-today': 'rain_today',
+        'rain-rate': 'rain_rate',
+        'rain-24hr': 'rain_24h',
+        'rain-48hr': 'rain_48h',
+        'rain-72hr': 'rain_72h',
+        'rain-storm-total': 'rain_storm_total'
+    };
+    const SNOW_UNITS = {
+        'snow-depth': 'snow_depth',
+        'snow-24hr': 'snow_24h',
+        'snow-72hr': 'snow_72h',
+        'snow-storm-total': 'snow_storm_total',
+        'snow-season-total': 'snow_season_total'
+    };
+    const ALMANAC_UNITS = {
+        'almanac-high-temp': 'high_temp',
+        'almanac-low-temp': 'low_temp',
+        'almanac-high-wind': 'high_wind_speed',
+        'almanac-max-rain-hour': 'max_rain_hour',
+        'almanac-max-rain-day': 'max_rain_day',
+        'almanac-low-baro': 'low_barometer'
+    };
+
+    // The page is rendered with US labels; replace each with the catalogue label
+    // for the unit the response used.
+    const setUnitLabels = (idToKey, units, catalogue) => {
+        if (!units) return;
+        Object.entries(idToKey).forEach(([id, key]) => {
+            const valueEl = getCachedElement(id);
+            const unitEl = valueEl && valueEl.nextElementSibling;
+            if (!units[key] || !unitEl || !unitEl.classList.contains('metric-unit')) return;
+            unitEl.textContent = WeatherUtils.labelFor(catalogue, units[key]);
+        });
+    };
+
+    const updateLiveUnits = (units, catalogue) => {
+        setUnitLabels(LIVE_UNITS, units, catalogue);
+        // "Gusts: <span id="wind-gusts">--</span> MPH": the label is the text after the value.
+        const gusts = getCachedElement('wind-gusts');
+        const code = units && (units.wind_gust || units.wind_speed);
+        if (gusts && code && gusts.nextSibling && gusts.nextSibling.nodeType === 3) {
+            gusts.nextSibling.textContent = ' ' + WeatherUtils.labelFor(catalogue, code);
+        }
+    };
+
+    const updateSnowUnits = (units, catalogue) => {
+        if (!units) return;
+        // The depth shown is the gauge's reported one when there is one.
+        const depth = units.snow_depth_corrected || units.snow_depth;
+        setUnitLabels(SNOW_UNITS, { ...units, snow_depth: depth }, catalogue);
+        const code = units.snow_24h || depth;
+        const rate = getCachedElement('snow-accumulation-rate');
+        const rateUnit = rate && rate.nextElementSibling;
+        if (rateUnit && rateUnit.classList.contains('metric-unit')) {
+            if (units.snowfall_rate) {
+                rateUnit.textContent = WeatherUtils.labelFor(catalogue, units.snowfall_rate);
+            } else if (code) {
+                rateUnit.textContent = WeatherUtils.labelFor(catalogue, code) + '/h';
+            }
+        }
+    };
+
+    const updateAlmanacUnits = (units, catalogue) => setUnitLabels(ALMANAC_UNITS, units, catalogue);
+
     // Air quality thresholds configuration
     // Map air quality levels to CSS classes
     const getAirQualityClass = (level) => {
@@ -259,10 +331,13 @@ const WeatherDOM = (function() {
     };
     
     // Update live indicator
-    const updateLiveIndicator = (isLive = true, secondsSinceUpdate = 0) => {
+    // status is 'live', 'stale' (a reading, but an old one), 'silent' (no reading at all)
+    // or 'failed' (the fetch failed). seconds is the reading's age.
+    const updateLiveIndicator = (status, seconds = 0) => {
         const indicatorDot = getCachedElement('live-indicator-dot');
         const updateText = getCachedElement('last-update');
-        
+        const isLive = status === 'live';
+
         if (indicatorDot) {
             if (isLive) {
                 indicatorDot.style.display = 'flex';
@@ -275,13 +350,14 @@ const WeatherDOM = (function() {
                 indicatorDot.style.backgroundColor = '#666';
             }
         }
-        
+
         if (updateText) {
-            if (isLive) {
-                updateText.textContent = `Last updated ${secondsSinceUpdate}s ago`;
-            } else {
-                updateText.textContent = 'Update failed';
-            }
+            const text = {
+                live: `Last updated ${seconds}s ago`,
+                stale: `Last reading ${WeatherUtils.formatAge(seconds)} ago`,
+                silent: 'No recent readings'
+            };
+            updateText.textContent = text[status] || 'Update failed';
         }
     };
     
@@ -780,6 +856,9 @@ const WeatherDOM = (function() {
         updateElements,
         updateLiveWeather,
         updateSnowData,
+        updateLiveUnits,
+        updateSnowUnits,
+        updateAlmanacUnits,
         updateAirQualityData,
         updateWindrose,
         updateBatteryInfo,

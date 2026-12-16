@@ -693,24 +693,10 @@ fn element(
 /// gets the computed value rather than a zero -- which is why a client was never charting a
 /// flat zero here.
 fn aqi(stored: Option<f64>, particulate: Option<f64>, compute: fn(f32) -> Option<i32>) -> f32 {
-    // **Rounded to an integer first, because Go never sees a fractional one.** The Go
-    // handler reads this column from the aggregate VIEW, which selects
-    // `avg(aqi_pm25_aqin)::int` (`internal/storage/timescaledb/sql.go`), and scans it into
-    // an `int32`. So the `> 0` test below is on the rounded number as well as the value
-    // being served: a bucket averaging 0.4 is `0` in Go, which falls through to the
-    // computed branch, where an unrounded `0.4` took the stored one.
-    //
-    // `round_ties_even`, because PostgreSQL's `double precision` to `int` cast is
-    // round-half-to-even -- verified on the server this runs against: 2.5 casts to 2 and
-    // 3.5 to 4.
-    let stored = stored.map(f64::round_ties_even);
-    if let Some(value) = stored.filter(|v| *v > 0.0) {
-        return value as f32;
-    }
-    match particulate.filter(|v| *v > 0.0) {
-        Some(value) => zf(compute(value as f32).map(|v| v as f32)),
-        None => zf(None),
-    }
+    // Rounded to an integer first inside `aqi_or`, because Go never sees a fractional
+    // one: the Go handler reads this column from the aggregate VIEW, which selects
+    // `avg(aqi_pm25_aqin)::int` (`internal/storage/timescaledb/sql.go`).
+    zf(mw_pipeline::enrich::aqi_or(stored, particulate, compute).map(|v| v as f32))
 }
 
 /// Go's `headingToCardinalDirection`, shared with [`crate::render`] through a crate-private

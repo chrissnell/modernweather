@@ -429,6 +429,25 @@ pub fn aqi_pm10(pm10: f32) -> Option<i32> {
     index(PM10, pm10)
 }
 
+/// `transform.go:209`'s `getOrCalculateAQI*`: the stored index when it is positive, else
+/// the index of the particulate reading when that is positive.
+///
+/// The stored index is rounded half-to-even first, because Go only ever saw it through
+/// PostgreSQL's `::int` cast: a bucket averaging 0.4 is `0` there and falls through to the
+/// particulates.
+#[must_use]
+pub fn aqi_or(
+    stored: Option<f64>,
+    particulate: Option<f64>,
+    compute: fn(f32) -> Option<i32>,
+) -> Option<f64> {
+    if let Some(index) = stored.map(f64::round_ties_even).filter(|v| *v > 0.0) {
+        return Some(index);
+    }
+    let value = particulate.filter(|v| *v > 0.0)?;
+    compute(value as f32).map(f64::from)
+}
+
 /// The EPA's piecewise-linear interpolation, `I = (Ih - Il)/(Ch - Cl) * (C - Cl) + Il`.
 fn index(table: &[Breakpoint], concentration: f32) -> Option<i32> {
     // `!usable` before the sign test, because `NaN < 0.0` is false and `NaN <= c_high` is
@@ -743,6 +762,23 @@ mod tests {
         }
         assert_eq!(heat_index(79.999_9, 50.0), None, "below 80 degF");
         assert!(heat_index(80.0, 50.0).is_some(), "80 degF is inside");
+    }
+
+    #[test]
+    fn the_stored_index_wins_when_positive_else_the_particulates_give_it() {
+        assert_eq!(aqi_or(Some(42.0), Some(35.4), aqi_pm25), Some(42.0));
+        assert_eq!(
+            aqi_or(Some(0.4), Some(35.4), aqi_pm25),
+            aqi_pm25(35.4).map(f64::from),
+            "0.4 is 0 once rounded, so the particulates decide"
+        );
+        assert_eq!(aqi_or(Some(2.5), None, aqi_pm25), Some(2.0), "half to even");
+        assert_eq!(
+            aqi_or(None, Some(80.0), aqi_pm10),
+            aqi_pm10(80.0).map(f64::from)
+        );
+        assert_eq!(aqi_or(None, Some(0.0), aqi_pm25), None);
+        assert_eq!(aqi_or(Some(0.0), None, aqi_pm25), None);
     }
 
     /// `pkg/aqi/aqi.go`'s breakpoints, including the three shapes that are easy to get

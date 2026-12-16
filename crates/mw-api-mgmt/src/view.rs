@@ -247,6 +247,33 @@ pub struct WebsiteView {
     pub tls_key_path: Option<String>,
     /// Whether this site's certificate is the SNI fallback.
     pub is_default_tls: bool,
+    /// The units the public site shows.
+    pub units: UnitsView,
+}
+
+/// A website's units, as stored: a preset and the quantities that differ from it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct UnitsView {
+    /// One of `us`, `metric`, `uk`, `canada`, `metric_ms`.
+    pub preset: String,
+    /// Absent follows the preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<String>,
+    /// Absent follows the preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
+    /// Absent follows the preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<String>,
+    /// Absent follows the preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rain: Option<String>,
+    /// Absent follows the preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snow: Option<String>,
+    /// Absent follows the preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<String>,
 }
 
 /// The weather database — "Data storage" on screen, never "TimescaleDB" (§0.2).

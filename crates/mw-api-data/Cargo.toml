@@ -1,0 +1,42 @@
+[package]
+name = "mw-api-data"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The v2 read API: one query layer served as JSON at /data/v2 and as gRPC."
+
+[lints]
+workspace = true
+
+[dependencies]
+mw-types.workspace = true
+mw-component.workspace = true
+# Derived values, sun and moon, and alert parsing, shared with the legacy surface.
+mw-pipeline.workspace = true
+mw-http.workspace = true
+# The v2 schema's messages, for the `WeatherData` gRPC service.
+mw-proto.workspace = true
+
+axum.workspace = true
+arc-swap.workspace = true
+# The `WeatherData` service, written out over `tonic::server::Grpc` as mw-collector's is.
+tonic.workspace = true
+tonic-prost.workspace = true
+prost.workspace = true
+# `WatchReadings`: the stations' snapshot watches merged into one response stream, which
+# ends when the component's stop token is cancelled.
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tower.workspace = true

@@ -88,17 +88,19 @@ const PortalMap = {
     createStationMarker(station, currentDisplayType) {
         // Get data value and color for current display type
         const dataValue = PortalUtils.getDataValue(station, currentDisplayType);
-        const formattedValue = PortalUtils.formatDataValue(dataValue, currentDisplayType);
-        const dataColor = PortalUtils.getDataColor(dataValue, currentDisplayType);
+        const unitCode = PortalUtils.unitCodeFor(station, currentDisplayType);
+        const formattedValue = PortalUtils.formatDataValue(dataValue, currentDisplayType, unitCode);
+        const dataColor = PortalUtils.getDataColor(dataValue, currentDisplayType, unitCode);
         
         // Create custom marker icon with data display
         const iconClass = PortalUtils.getMarkerClass(station, currentDisplayType);
         let iconHtml = `<div class="weather-station-marker ${iconClass}" style="background-color: ${dataColor};">${formattedValue}`;
         
         // Add wind direction indicator if displaying wind speed
-        if (currentDisplayType === 'wind' && station.weather && station.weather.windd) {
-            const windDirection = parseFloat(station.weather.windd);
-            const windSpeed = station.weather.winds ? parseFloat(station.weather.winds) : 0;
+        if (currentDisplayType === 'wind' && station.weather && station.weather.wind_dir != null) {
+            const windDirection = parseFloat(station.weather.wind_dir);
+            const windSpeed = station.weather.wind_speed != null
+                ? PortalUtils.toUsSpeed(station) : 0;
             const triangleColor = PortalUtils.getWindTriangleColor(windSpeed);
             iconHtml += `<div class="wind-direction-indicator" style="border-bottom-color: ${triangleColor}; transform: rotate(${windDirection}deg) translateY(calc(var(--marker-radius) * -1 + var(--triangle-size) * 0.577 + var(--marker-border)));"></div>`;
         }
@@ -140,17 +142,19 @@ const PortalMap = {
         
         // Get data value and color for current display type
         const dataValue = PortalUtils.getDataValue(station, currentDisplayType);
-        const formattedValue = PortalUtils.formatDataValue(dataValue, currentDisplayType);
-        const dataColor = PortalUtils.getDataColor(dataValue, currentDisplayType);
+        const unitCode = PortalUtils.unitCodeFor(station, currentDisplayType);
+        const formattedValue = PortalUtils.formatDataValue(dataValue, currentDisplayType, unitCode);
+        const dataColor = PortalUtils.getDataColor(dataValue, currentDisplayType, unitCode);
         
         // Update marker icon with data display
         const iconClass = PortalUtils.getMarkerClass(station, currentDisplayType);
         let iconHtml = `<div class="weather-station-marker ${iconClass}" style="background-color: ${dataColor};">${formattedValue}`;
         
         // Add wind direction indicator if displaying wind speed
-        if (currentDisplayType === 'wind' && station.weather && station.weather.windd) {
-            const windDirection = parseFloat(station.weather.windd);
-            const windSpeed = station.weather.winds ? parseFloat(station.weather.winds) : 0;
+        if (currentDisplayType === 'wind' && station.weather && station.weather.wind_dir != null) {
+            const windDirection = parseFloat(station.weather.wind_dir);
+            const windSpeed = station.weather.wind_speed != null
+                ? PortalUtils.toUsSpeed(station) : 0;
             const triangleColor = PortalUtils.getWindTriangleColor(windSpeed);
             iconHtml += `<div class="wind-direction-indicator" style="border-bottom-color: ${triangleColor}; transform: rotate(${windDirection}deg) translateY(calc(var(--marker-radius) * -1 + var(--triangle-size) * 0.577 + var(--marker-border)));"></div>`;
         }
@@ -219,8 +223,8 @@ const PortalMap = {
                 const aqiItems = [];
                 
                 // Add AQI PM2.5 if available
-                if (station.weather.aqi_pm25_aqin !== undefined && station.weather.aqi_pm25_aqin !== null) {
-                    const aqiValue = parseInt(station.weather.aqi_pm25_aqin);
+                if (station.weather.aqi_pm25 !== undefined && station.weather.aqi_pm25 !== null) {
+                    const aqiValue = parseInt(station.weather.aqi_pm25);
                     aqiItems.push({
                         label: 'AQI PM2.5',
                         value: aqiValue,
@@ -230,8 +234,8 @@ const PortalMap = {
                 }
                 
                 // Add AQI PM10 if available
-                if (station.weather.aqi_pm10_aqin !== undefined && station.weather.aqi_pm10_aqin !== null) {
-                    const aqiValue = parseInt(station.weather.aqi_pm10_aqin);
+                if (station.weather.aqi_pm10 !== undefined && station.weather.aqi_pm10 !== null) {
+                    const aqiValue = parseInt(station.weather.aqi_pm10);
                     aqiItems.push({
                         label: 'AQI PM10',
                         value: aqiValue,
@@ -315,10 +319,10 @@ const PortalMap = {
                 grid.className = 'popup-weather-grid';
                 
                 const weatherItems = [
-                    { label: 'Temperature', value: PortalUtils.formatTemperature(station.weather.otemp) },
-                    { label: 'Humidity', value: PortalUtils.formatHumidity(station.weather.ohum) },
-                    { label: 'Pressure', value: PortalUtils.formatPressure(station.weather.bar) },
-                    { label: 'Wind Speed', value: PortalUtils.formatWindSpeed(station.weather.winds) }
+                    { label: 'Temperature', value: PortalUtils.formatTemperature(station.weather.out_temp, station.labels.out_temp) },
+                    { label: 'Humidity', value: PortalUtils.formatHumidity(station.weather.out_humidity) },
+                    { label: 'Pressure', value: PortalUtils.formatPressure(station.weather.barometer, station.labels.barometer, station.units.barometer) },
+                    { label: 'Wind Speed', value: PortalUtils.formatWindSpeed(station.weather.wind_speed, station.labels.wind_speed) }
                 ];
                 
                 weatherItems.forEach(item => {
@@ -351,18 +355,16 @@ const PortalMap = {
         }
         
         // Add website link if available
-        if (station.website && station.website.hostname) {
+        if (station.website && station.website.url) {
             const websiteLink = document.createElement('div');
             websiteLink.className = 'popup-website-link';
             
             const link = document.createElement('a');
-            const url = PortalUtils.constructStationUrl(station.website);
-            
-            link.href = url;
+            link.href = station.website.url;
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
             
-            const websiteName = station.website.page_title || station.website.name;
+            const websiteName = station.website.title;
             link.textContent = `↗ Open ${websiteName}`;
             
             websiteLink.appendChild(link);
@@ -391,7 +393,7 @@ const PortalMap = {
         // Wind speed
         const windSpeed = document.createElement('div');
         windSpeed.className = 'popup-wind-speed';
-        windSpeed.textContent = weatherData.winds ? Math.round(parseFloat(weatherData.winds)) : '--';
+        windSpeed.textContent = weatherData.wind_speed != null ? Math.round(parseFloat(weatherData.wind_speed)) : '--';
         
         // Windrose box container
         const windroseBoxContainer = document.createElement('div');

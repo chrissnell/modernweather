@@ -209,18 +209,16 @@ fn builder_for(triple: &str) -> String {
     "cross".to_string()
 }
 
+/// The v2 API's schema, shipped so an app can generate its types from the server it talks
+/// to. Both are required: an archive without them is a release apps cannot build against.
+const PROTOS: [&str; 2] = [
+    "crates/mw-proto/proto/data_v2.proto",
+    "generated/proto/data_v2_values.proto",
+];
+
 fn pack_tar(out: &Path, stem: &str, built: &Path, bin_name: &str) -> Result<PathBuf, String> {
     let staging = out.join(stem);
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|e| format!("staging: {e}"))?;
-    std::fs::copy(built, staging.join(bin_name)).map_err(|e| format!("copying the binary: {e}"))?;
-    for extra in ["README.md", "LICENSE", "docs/release.md"] {
-        let src = crate::repo_root().join(extra);
-        if src.exists() {
-            let dst = staging.join(file_name(&src));
-            std::fs::copy(&src, &dst).map_err(|e| format!("copying {extra}: {e}"))?;
-        }
-    }
+    stage(&staging, built, bin_name)?;
     let archive = out.join(format!("{stem}.tar.gz"));
     // --sort, --mtime and the ownership flags make the archive byte-identical for the same
     // input, which is what lets a rebuilt tag be compared against a published one.
@@ -245,6 +243,28 @@ fn pack_tar(out: &Path, stem: &str, built: &Path, bin_name: &str) -> Result<Path
     Ok(archive)
 }
 
+/// The archive's tree: the binary, the documents, and `proto/`.
+fn stage(staging: &Path, built: &Path, bin_name: &str) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(staging);
+    std::fs::create_dir_all(staging).map_err(|e| format!("staging: {e}"))?;
+    std::fs::copy(built, staging.join(bin_name)).map_err(|e| format!("copying the binary: {e}"))?;
+    for extra in ["README.md", "LICENSE", "docs/release.md"] {
+        let src = crate::repo_root().join(extra);
+        if src.exists() {
+            let dst = staging.join(file_name(&src));
+            std::fs::copy(&src, &dst).map_err(|e| format!("copying {extra}: {e}"))?;
+        }
+    }
+    let protos = staging.join("proto");
+    std::fs::create_dir_all(&protos).map_err(|e| format!("staging proto/: {e}"))?;
+    for proto in PROTOS {
+        let src = crate::repo_root().join(proto);
+        std::fs::copy(&src, protos.join(file_name(&src)))
+            .map_err(|e| format!("copying {proto}: {e}"))?;
+    }
+    Ok(())
+}
+
 fn sha256(path: &Path) -> Result<String, String> {
     let out = Command::new("sha256sum")
         .arg(path)
@@ -265,4 +285,31 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_staged_archive_carries_the_v2_proto_files() {
+        let root = std::env::temp_dir().join(format!("mw-dist-stage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a scratch directory");
+        let built = root.join("built");
+        std::fs::write(&built, b"binary").expect("a stand-in binary");
+        let staging = root.join("modernweather-test");
+
+        stage(&staging, &built, "modernweather").expect("stages");
+
+        assert!(staging.join("modernweather").is_file());
+        for name in ["data_v2.proto", "data_v2_values.proto"] {
+            let staged = std::fs::read(staging.join("proto").join(name)).expect(name);
+            assert!(!staged.is_empty(), "{name}");
+        }
+        let service =
+            std::fs::read_to_string(staging.join("proto/data_v2.proto")).expect("the service");
+        assert!(service.contains("service WeatherData"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

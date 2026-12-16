@@ -45,8 +45,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
 use mw_component::{
-    BucketLevel, BucketQuery, Piece, ReadingSink, ReadingStore, SeriesQuery, StationRegistry,
-    TotalsQuery,
+    BucketLevel, BucketQuery, Partial, Piece, RangeQuery, ReadingSink, ReadingStore, SeriesQuery,
+    StationRegistry, TotalsQuery,
 };
 use mw_store::config_db::StationRow;
 use mw_store::db_check::{self, Status};
@@ -2170,6 +2170,213 @@ async fn a_span_over_a_station_with_no_wind_direction_returns_zero_rather_than_f
         "a_span_over_a_station_with_no_wind_direction_returns_zero_rather_than_failing",
     )
     .await;
+}
+
+fn minute_floor(t: DateTime<Utc>) -> DateTime<Utc> {
+    at(t.timestamp() - t.timestamp().rem_euclid(60))
+}
+
+fn range_query(
+    station: &str,
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+    columns: Vec<(MetricKey, Agg)>,
+) -> RangeQuery {
+    RangeQuery {
+        station: StationKey::new(station),
+        level: BucketLevel::Minute,
+        from,
+        until,
+        tail_start: minute_floor(Utc::now()),
+        columns,
+        limit: 1_000,
+    }
+}
+
+/// The view's sums and counts, merged across buckets, give the mean of the raw readings
+/// themselves -- which a mean of per-bucket means would not, had the buckets uneven counts.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_range_in_the_past_merges_to_the_same_mean_as_the_raw_readings() {
+    let station = "db-tests:range-past";
+    let pool = prepare(&[station]).await;
+    let w = writer(&pool, station);
+    let reader = TimescaleReader::new(pool.clone());
+
+    let two_days_ago = (Utc::now() - chrono::Duration::days(2)).timestamp();
+    let base = two_days_ago - two_days_ago.rem_euclid(3600);
+    let values: Vec<f32> = (0..120).map(|i| 10.0 + i as f32 * 0.25).collect();
+    let batch: Vec<Envelope> = values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            envelope(
+                station,
+                at(base + i as i64 * 30),
+                i as u64 + 1,
+                Reading {
+                    out_temp: Some(*v),
+                    ..Reading::default()
+                },
+            )
+        })
+        .collect();
+    w.store(&batch).await.expect("the readings are stored");
+    materialise(&pool, at(base), at(base + 3600)).await;
+
+    let range = reader
+        .range(range_query(
+            station,
+            at(base),
+            at(base + 3600),
+            vec![(MetricKey::OutTemp, Agg::Mean)],
+        ))
+        .await
+        .expect("the range is read");
+
+    assert_eq!(range.prefix.len(), 60, "sixty one-minute buckets");
+    assert!(
+        range.backfill.is_empty() && range.tail.is_none(),
+        "{range:?}"
+    );
+    let merged = range
+        .prefix
+        .iter()
+        .map(|b| b.values[0].expect("every minute has two readings"))
+        .reduce(|a, b| a.merge(b).expect("both are means"))
+        .expect("sixty buckets");
+    let expected = values.iter().map(|v| f64::from(*v)).sum::<f64>() / values.len() as f64;
+    let got = merged.finish().expect("a mean over readings");
+    assert!((got - expected).abs() < 1e-6, "{got} != {expected}");
+    touched(
+        &pool,
+        "a_range_in_the_past_merges_to_the_same_mean_as_the_raw_readings",
+    )
+    .await;
+}
+
+/// A range reaching now gets the still-filling minute from raw, though no aggregate has run.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_range_reaching_now_carries_the_unmaterialised_tail() {
+    let station = "db-tests:range-tail";
+    let pool = prepare(&[station]).await;
+    let w = writer(&pool, station);
+    let reader = TimescaleReader::new(pool.clone());
+
+    let mut q = range_query(
+        station,
+        at(0),
+        at(0),
+        vec![
+            (MetricKey::OutTemp, Agg::Mean),
+            (MetricKey::OutTemp, Agg::Max),
+        ],
+    );
+    q.from = q.tail_start - chrono::Duration::minutes(10);
+    q.until = q.tail_start + chrono::Duration::minutes(1);
+    // Clear what an earlier run left in the view: `prepare` deletes raw rows only.
+    materialise(&pool, q.from, q.tail_start).await;
+    w.store(&[
+        envelope(
+            station,
+            q.tail_start,
+            1,
+            Reading {
+                out_temp: Some(20.0),
+                ..Reading::default()
+            },
+        ),
+        envelope(
+            station,
+            q.tail_start + chrono::Duration::seconds(1),
+            2,
+            Reading {
+                out_temp: Some(22.0),
+                ..Reading::default()
+            },
+        ),
+    ])
+    .await
+    .expect("the readings are stored");
+
+    let tail_start = q.tail_start;
+    let range = reader.range(q).await.expect("the range is read");
+    assert!(range.prefix.is_empty(), "{range:?}");
+    assert!(range.backfill.is_empty(), "{range:?}");
+    let tail = range.tail.expect("the current minute has readings");
+    assert_eq!(tail.bucket, tail_start);
+    assert_eq!(
+        tail.values,
+        vec![
+            Some(Partial::Mean {
+                sum: 42.0,
+                count: 2.0
+            }),
+            Some(Partial::Max(22.0)),
+        ]
+    );
+    touched(
+        &pool,
+        "a_range_reaching_now_carries_the_unmaterialised_tail",
+    )
+    .await;
+}
+
+/// Summed sines and cosines merge across buckets, so 350° and 10° average to north.
+#[tokio::test]
+#[ignore = "needs a real TimescaleDB; run `cargo xtask db-tests`"]
+async fn a_circular_range_merges_across_north() {
+    let station = "db-tests:range-north";
+    let pool = prepare(&[station]).await;
+    let w = writer(&pool, station);
+    let reader = TimescaleReader::new(pool.clone());
+
+    // Relative to now: the 1-minute level keeps 7 days (see
+    // `a_closed_bucket_the_aggregate_has_not_caught_up_to_is_still_returned`).
+    let three_days_ago = (Utc::now() - chrono::Duration::days(3)).timestamp();
+    let base = three_days_ago - three_days_ago.rem_euclid(3600);
+    w.store(&[
+        envelope(
+            station,
+            at(base),
+            1,
+            Reading {
+                wind_dir: Some(350.0),
+                ..Reading::default()
+            },
+        ),
+        envelope(
+            station,
+            at(base + 60),
+            2,
+            Reading {
+                wind_dir: Some(10.0),
+                ..Reading::default()
+            },
+        ),
+    ])
+    .await
+    .expect("the readings are stored");
+    materialise(&pool, at(base), at(base + 120)).await;
+
+    let range = reader
+        .range(range_query(
+            station,
+            at(base),
+            at(base + 120),
+            vec![(MetricKey::WindDir, Agg::CircularMean)],
+        ))
+        .await
+        .expect("the range is read");
+    assert_eq!(range.prefix.len(), 2, "{range:?}");
+    let merged = range.prefix[0].values[0]
+        .zip(range.prefix[1].values[0])
+        .and_then(|(a, b)| a.merge(b))
+        .and_then(Partial::finish)
+        .expect("two directions");
+    assert!(merged.min(360.0 - merged) < 0.01, "{merged}");
+    touched(&pool, "a_circular_range_merges_across_north").await;
 }
 
 /// **A closed bucket the refresh policy has not reached is still in the response.**

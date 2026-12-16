@@ -57,7 +57,7 @@ class WeatherPortalApp {
             
             // Update UI components
             if (window.PortalMap) {
-                window.PortalMap.updateMapMarkers(this.stations, this.currentDisplayType);
+                window.PortalMap.updateMapMarkers(PortalUtils.stationsForTab(this.stations, this.currentDisplayType), this.currentDisplayType);
             }
             PortalDOM.updateStationList(this.stations, (station) => this.focusOnStation(station));
             
@@ -158,19 +158,19 @@ class WeatherPortalApp {
         // Update AQI PM2.5
         const aqiPm25Element = document.getElementById('aq-aqi-pm25');
         const aqiPm25StatusElement = document.getElementById('aq-aqi-pm25-status');
-        if (weather.aqi_pm25_aqin !== null && weather.aqi_pm25_aqin !== undefined) {
-            aqiPm25Element.textContent = weather.aqi_pm25_aqin;
-            aqiPm25StatusElement.textContent = this.getAQIStatus(weather.aqi_pm25_aqin);
-            aqiPm25StatusElement.className = 'metric-status ' + this.getAQIClass(weather.aqi_pm25_aqin);
+        if (weather.aqi_pm25 !== null && weather.aqi_pm25 !== undefined) {
+            aqiPm25Element.textContent = weather.aqi_pm25;
+            aqiPm25StatusElement.textContent = this.getAQIStatus(weather.aqi_pm25);
+            aqiPm25StatusElement.className = 'metric-status ' + this.getAQIClass(weather.aqi_pm25);
         }
         
         // Update AQI PM10
         const aqiPm10Element = document.getElementById('aq-aqi-pm10');
         const aqiPm10StatusElement = document.getElementById('aq-aqi-pm10-status');
-        if (weather.aqi_pm10_aqin !== null && weather.aqi_pm10_aqin !== undefined) {
-            aqiPm10Element.textContent = weather.aqi_pm10_aqin;
-            aqiPm10StatusElement.textContent = this.getAQIStatus(weather.aqi_pm10_aqin);
-            aqiPm10StatusElement.className = 'metric-status ' + this.getAQIClass(weather.aqi_pm10_aqin);
+        if (weather.aqi_pm10 !== null && weather.aqi_pm10 !== undefined) {
+            aqiPm10Element.textContent = weather.aqi_pm10;
+            aqiPm10StatusElement.textContent = this.getAQIStatus(weather.aqi_pm10);
+            aqiPm10StatusElement.className = 'metric-status ' + this.getAQIClass(weather.aqi_pm10);
         }
     }
     
@@ -288,7 +288,7 @@ class WeatherPortalApp {
             this.currentDisplayType = dataType;
             // Update all markers with new display type
             if (window.PortalMap) {
-                window.PortalMap.updateMapMarkers(this.stations, this.currentDisplayType);
+                window.PortalMap.updateMapMarkers(PortalUtils.stationsForTab(this.stations, this.currentDisplayType), this.currentDisplayType);
             }
             
             // If air quality is selected, prompt user to click on a station

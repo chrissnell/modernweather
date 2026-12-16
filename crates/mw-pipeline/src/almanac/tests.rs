@@ -166,6 +166,12 @@ impl ReadingStore for Store {
             )))
         })
     }
+    fn range<'a>(
+        &'a self,
+        _q: mw_component::RangeQuery,
+    ) -> BoxFuture<'a, Result<mw_component::Range, StoreError>> {
+        Box::pin(async { Ok(mw_component::Range::default()) })
+    }
     fn almanac<'a>(
         &'a self,
         _q: AlmanacQuery,

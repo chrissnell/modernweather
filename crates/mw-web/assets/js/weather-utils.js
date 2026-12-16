@@ -14,19 +14,79 @@ const WeatherUtils = (function() {
         return temp != null ? `${Math.round(parseFloat(temp))}` : '--';
     };
     
-    const calculateDewPoint = (temp, humidity) => {
-        if (!temp || !humidity) return null;
-        const t = parseFloat(temp);
-        const h = parseFloat(humidity);
-        const a = 17.27;
-        const b = 237.7;
-        const alpha = ((a * t) / (b + t)) + Math.log(h / 100.0);
-        return (b * alpha) / (a - alpha);
-    };
-    
     // General formatting utilities
     const formatValue = (value, decimals = 1) => {
-        return value != null ? parseFloat(value).toFixed(decimals) : '--';
+        if (value == null) return '--';
+        const n = parseFloat(value);
+        return Number.isNaN(n) ? '--' : n.toFixed(decimals);
+    };
+
+    // Decimals to show: the US figure, one fewer for the units a hundred times finer.
+    const FINER = { mm: 1, mm_per_hour: 1, hPa: 1, mmHg: 1 };
+    const places = (unitCode, usPlaces) => (unitCode in FINER ? FINER[unitCode] : usPlaces);
+
+    // v2 units: labels come from the /data/v2/metrics catalogue.
+    const labelFor = (catalogue, unitCode) => {
+        if (!unitCode) return '';
+        const entry = catalogue && catalogue.units && catalogue.units[unitCode];
+        return entry ? entry.label : unitCode;
+    };
+
+    // A v2 history's columns as chart points; an empty bucket stays null.
+    const columnsToPoints = (history, metric, aggregate) => {
+        const series = history && history.series && history.series[metric];
+        const values = series && series[aggregate];
+        if (!values || !Array.isArray(history.time)) return [];
+        return history.time.map((t, i) => ({
+            x: new Date(t),
+            y: values[i] == null ? null : values[i]
+        }));
+    };
+
+    // Linear conversions into the US unit (us = value * scale + offset). Colour
+    // scales and thresholds are kept in US units and values convert into them.
+    const TO_US = {
+        degC: [1.8, 32],
+        'km/h': [1 / 1.609344, 0],
+        'm/s': [2.2369362921, 0],
+        kn: [1.150779448, 0],
+        hPa: [1 / 33.8638866667, 0],
+        kPa: [1 / 3.38638866667, 0],
+        mmHg: [1 / 25.4, 0],
+        mm: [1 / 25.4, 0],
+        cm: [1 / 2.54, 0],
+        mm_per_hour: [1 / 25.4, 0],
+        km: [1 / 1.609344, 0]
+    };
+
+    const toUs = (value, unitCode) => {
+        if (value == null) return null;
+        const c = TO_US[unitCode];
+        return c ? value * c[0] + c[1] : value;
+    };
+
+    const fromUs = (value, unitCode) => {
+        if (value == null) return null;
+        const c = TO_US[unitCode];
+        return c ? (value - c[1]) / c[0] : value;
+    };
+
+    const toFahrenheit = (value, unitCode) => toUs(value, unitCode === 'degC' ? 'degC' : 'degF');
+    const fromFahrenheit = (value, unitCode) => fromUs(value, unitCode === 'degC' ? 'degC' : 'degF');
+
+    const COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE',
+                     'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+    const cardinal = (degrees) => {
+        if (degrees == null || Number.isNaN(Number(degrees))) return '--';
+        return COMPASS[Math.round((((degrees % 360) + 360) % 360) / 22.5) % 16];
+    };
+
+    // "7:21 AM" in the station's time zone.
+    const formatClock = (iso, timeZone) => {
+        if (!iso) return null;
+        const options = { hour: 'numeric', minute: '2-digit', hour12: true };
+        if (timeZone) options.timeZone = timeZone;
+        return new Date(iso).toLocaleTimeString('en-US', options).replace(/\u202f/g, ' ');
     };
     
     // Sky condition calculations
@@ -90,9 +150,17 @@ const WeatherUtils = (function() {
     };
     
     // Date/time formatting utilities
+    // An age in seconds as its largest whole unit: 30s, 1m, 6h, 2d.
+    const formatAge = (seconds) => {
+        if (seconds >= 86400) return Math.floor(seconds / 86400) + 'd';
+        if (seconds >= 3600) return Math.floor(seconds / 3600) + 'h';
+        if (seconds >= 60) return Math.floor(seconds / 60) + 'm';
+        return seconds + 's';
+    };
+
     const formatLastUpdated = (dateString) => {
-        if (!window.moment) return dateString;
-        return moment(dateString, "YYYY-MM-DD HH:mm:ss.SSSSSS-ZZ").format("h:mm A, DD MMM YYYY");
+        if (!dateString || !window.moment) return dateString;
+        return moment(dateString).format("h:mm A, DD MMM YYYY");
     };
     
     const getDayName = (dayIndex) => {
@@ -285,10 +353,20 @@ const WeatherUtils = (function() {
         // Temperature
         formatTemperature,
         formatTemperatureValue,
-        calculateDewPoint,
         
         // Formatting
         formatValue,
+        formatClock,
+        cardinal,
+        places,
+
+        // v2 units and history
+        labelFor,
+        columnsToPoints,
+        toUs,
+        fromUs,
+        toFahrenheit,
+        fromFahrenheit,
         
         // Calculations
         calculateSkyConditions,
@@ -302,6 +380,7 @@ const WeatherUtils = (function() {
         
         // Date/time
         formatLastUpdated,
+        formatAge,
         getDayName,
         formatShortDate,
         

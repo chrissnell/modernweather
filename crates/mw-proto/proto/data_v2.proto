@@ -1,0 +1,302 @@
+// The weather data API, version 2, as a gRPC service for native apps.
+//
+// The same resources as the JSON API at /data/v2, answered from the same query layer, in
+// the units the request or the website chooses. `Unit` and `Values` are generated from the
+// metric registry into data_v2_values.proto, in this package.
+//
+// The request's :authority selects the website, exactly as an HTTP Host does: the same
+// stations in scope and the same default units.
+
+syntax = "proto3";
+
+package modernweather.data.v2;
+
+import "google/protobuf/timestamp.proto";
+import "data_v2_values.proto";
+
+service WeatherData {
+  rpc ListStations(ListStationsRequest) returns (ListStationsResponse);
+  rpc GetStation(GetStationRequest) returns (Station);
+  rpc GetReading(GetReadingRequest) returns (Reading);
+  rpc GetReadings(GetReadingsRequest) returns (GetReadingsResponse);
+  rpc GetHistory(GetHistoryRequest) returns (History);
+  rpc GetForecast(GetForecastRequest) returns (Forecast);
+  rpc GetAlerts(GetAlertsRequest) returns (GetAlertsResponse);
+  rpc GetAlmanac(GetAlmanacRequest) returns (Almanac);
+  rpc GetCatalog(GetCatalogRequest) returns (Catalog);
+
+  // The current reading of each station at once, then every new one as it arrives.
+  rpc WatchReadings(WatchReadingsRequest) returns (stream Reading);
+}
+
+// Each unset quantity follows the preset; an unset preset is the website's setting. A unit
+// that does not fit its quantity (speed = UNIT_DEG_C) is INVALID_ARGUMENT.
+message UnitChoice {
+  UnitPreset preset = 1;
+  optional Unit temperature = 2;
+  optional Unit speed = 3;
+  optional Unit pressure = 4;
+  optional Unit rain = 5;
+  optional Unit snow = 6;
+  optional Unit distance = 7;
+}
+
+enum UnitPreset {
+  UNIT_PRESET_UNSPECIFIED = 0;
+  UNIT_PRESET_US = 1;
+  UNIT_PRESET_METRIC = 2;
+  UNIT_PRESET_UK = 3;
+  UNIT_PRESET_CANADA = 4;
+  UNIT_PRESET_METRIC_MS = 5;
+}
+
+message Location {
+  double latitude = 1;
+  double longitude = 2;
+  // In `units["altitude"]`: feet under the us preset, else metres.
+  optional double altitude = 3;
+}
+
+enum StationStatus {
+  STATION_STATUS_UNSPECIFIED = 0;
+  // A reading within the last 10 minutes.
+  STATION_STATUS_ONLINE = 1;
+  // A reading within the last 24 hours.
+  STATION_STATUS_STALE = 2;
+  STATION_STATUS_OFFLINE = 3;
+}
+
+message StationWebsite {
+  string title = 1;
+  string url = 2;
+}
+
+message Station {
+  int64 id = 1;
+  string name = 2;
+  optional Location location = 3;
+  optional string timezone = 4;
+  bool enabled = 5;
+  StationStatus status = 6;
+  optional google.protobuf.Timestamp last_reading = 7;
+  // The registry keys the newest reading carries, stored and derived.
+  repeated string metrics = 8;
+  optional StationWebsite website = 9;
+  map<string, Unit> units = 10;
+}
+
+message ListStationsRequest {
+  UnitChoice units = 1;
+}
+
+message ListStationsResponse {
+  repeated Station stations = 1;
+}
+
+message GetStationRequest {
+  int64 station = 1;
+  UnitChoice units = 2;
+}
+
+// `metrics` narrows the values to these registry keys; empty is every one the reading has.
+message GetReadingRequest {
+  int64 station = 1;
+  UnitChoice units = 2;
+  repeated string metrics = 3;
+}
+
+// `time` is unset when the station has no reading in the last 24 hours.
+message Reading {
+  int64 station = 1;
+  google.protobuf.Timestamp time = 2;
+  map<string, Unit> units = 3;
+  Values values = 4;
+}
+
+// No `stations` is every station in the website's scope.
+message GetReadingsRequest {
+  repeated int64 stations = 1;
+  UnitChoice units = 2;
+  repeated string metrics = 3;
+}
+
+message GetReadingsResponse {
+  repeated Reading readings = 1;
+}
+
+// `to` defaults to now and `from` to a day before `to`; `range` is `from = to - range`.
+// The step defaults to the coarsest one that keeps the history under 10,000 points.
+// `aggregates` are drawn from mean, min, max, total and circular_mean.
+message GetHistoryRequest {
+  int64 station = 1;
+  UnitChoice units = 2;
+  optional google.protobuf.Timestamp from = 3;
+  optional google.protobuf.Timestamp to = 4;
+  optional Step range = 5;
+  optional Step step = 6;
+  repeated string metrics = 7;
+  repeated string aggregates = 8;
+}
+
+message History {
+  int64 station = 1;
+  google.protobuf.Timestamp from = 2;
+  google.protobuf.Timestamp to = 3;
+  // The step used.
+  Step step = 4;
+  map<string, Unit> units = 5;
+  repeated google.protobuf.Timestamp time = 6;
+  // Keyed by metric.
+  map<string, Series> series = 7;
+}
+
+message Step {
+  // 15 in "15m".
+  uint32 count = 1;
+  StepUnit unit = 2;
+}
+
+enum StepUnit {
+  STEP_UNIT_UNSPECIFIED = 0;
+  STEP_UNIT_MINUTE = 1;
+  STEP_UNIT_HOUR = 2;
+  // A UTC day.
+  STEP_UNIT_DAY = 3;
+}
+
+// One list per aggregate the registry keeps for the metric, one slot per `time`. An empty
+// bucket's slot holds 0 and its index is in `missing`.
+message Series {
+  repeated float mean = 1;
+  repeated float min = 2;
+  repeated float max = 3;
+  repeated float total = 4;
+  // Wind direction.
+  repeated float circular_mean = 5;
+  repeated uint32 missing = 6;
+}
+
+message GetForecastRequest {
+  int64 station = 1;
+  UnitChoice units = 2;
+  ForecastSpan span = 3;
+}
+
+enum ForecastSpan {
+  FORECAST_SPAN_DAILY = 0;
+  FORECAST_SPAN_HOURLY = 1;
+}
+
+message ForecastPeriod {
+  google.protobuf.Timestamp time = 1;
+  optional float high_temp = 2;
+  optional float low_temp = 3;
+  optional float temp = 4;
+  optional float feels_like_high = 5;
+  optional float feels_like_low = 6;
+  optional float pop = 7;
+  optional float precipitation = 8;
+  optional float ice = 9;
+  optional float snow = 10;
+  optional float wind_speed = 11;
+  optional float wind_gust = 12;
+  optional float wind_dir = 13;
+  optional string weather = 14;
+  optional string weather_code = 15;
+  optional string icon = 16;
+}
+
+// `updated` is unset when there is no forecast for the station yet.
+message Forecast {
+  int64 station = 1;
+  optional google.protobuf.Timestamp updated = 2;
+  map<string, Unit> units = 3;
+  repeated ForecastPeriod periods = 4;
+}
+
+message GetAlertsRequest {
+  int64 station = 1;
+}
+
+// The labelled parts of the alert's text, where it has them.
+message AlertSections {
+  optional string what = 1;
+  optional string where = 2;
+  optional string when = 3;
+  optional string impacts = 4;
+  optional string actions = 5;
+}
+
+message Alert {
+  string id = 1;
+  // warning, watch, advisory or statement.
+  string level = 2;
+  string name = 3;
+  optional google.protobuf.Timestamp begins_at = 4;
+  optional google.protobuf.Timestamp expires_at = 5;
+  optional google.protobuf.Timestamp issued_at = 6;
+  optional string office = 7;
+  string summary = 8;
+  string full_text = 9;
+  AlertSections sections = 10;
+}
+
+// Warnings first, then watches, advisories and statements.
+message GetAlertsResponse {
+  int64 station = 1;
+  repeated Alert alerts = 2;
+}
+
+message GetAlmanacRequest {
+  int64 station = 1;
+  UnitChoice units = 2;
+}
+
+message AlmanacRecord {
+  float value = 1;
+  google.protobuf.Timestamp time = 2;
+  optional float wind_dir = 3;
+}
+
+message Almanac {
+  int64 station = 1;
+  map<string, Unit> units = 2;
+  optional google.protobuf.Timestamp sunrise = 3;
+  optional google.protobuf.Timestamp sunset = 4;
+  string moon_phase = 5;
+  float moon_illumination = 6;
+  float moon_age_days = 7;
+  map<string, AlmanacRecord> records = 8;
+  // Degrees clockwise to rotate an upright crescent icon so its lit side faces the sun,
+  // as seen from the station.
+  float moon_crescent_angle = 9;
+}
+
+message GetCatalogRequest {}
+
+message UnitEntry {
+  string code = 1;
+  string label = 2;
+  repeated string quantities = 3;
+}
+
+message MetricEntry {
+  string label = 1;
+  optional string quantity = 2;
+  optional uint32 decimals = 3;
+  repeated string aggregates = 4;
+  bool derived = 5;
+}
+
+// Keyed by unit code and by metric key.
+message Catalog {
+  map<string, UnitEntry> units = 1;
+  map<string, MetricEntry> metrics = 2;
+}
+
+// No `stations` is every station in the website's scope.
+message WatchReadingsRequest {
+  repeated int64 stations = 1;
+  UnitChoice units = 2;
+  repeated string metrics = 3;
+}

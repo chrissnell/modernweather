@@ -110,6 +110,12 @@ impl mw_component::ReadingStore for Recording {
         let answer = self.answer.lock().expect("not poisoned").clone();
         Box::pin(async move { Ok(answer) })
     }
+    fn range<'a>(
+        &'a self,
+        _q: mw_component::RangeQuery,
+    ) -> BoxFuture<'a, Result<mw_component::Range, StoreError>> {
+        Self::gone()
+    }
     fn almanac<'a>(
         &'a self,
         _q: mw_component::AlmanacQuery,

@@ -10,6 +10,14 @@
   import { api, asFailure, unwrap, type ApiFailure } from '$lib/api/client';
   import type { Schemas } from '$lib/api/client';
   import { common, website as copy } from '$lib/copy';
+  import { UNIT_CHOICES, UNIT_PRESETS } from '$lib/copy/website';
+  import {
+    UNIT_QUANTITIES,
+    hasOverride,
+    unitsFromView,
+    unitsToInput,
+    type UnitsForm
+  } from '$lib/website-units';
   import { config } from '$lib/live/config.svelte';
   import { previewChange, previewSentence, saves } from '$lib/live/save.svelte';
   import { Dialog, Field, Notice, Section, Switch, toast } from '$lib/ui';
@@ -29,6 +37,8 @@
   let appleAppId = $state('');
   let isPortal = $state(false);
   let isDefaultTls = $state(false);
+  let units = $state<UnitsForm>(unitsFromView(undefined));
+  let showOverrides = $state(false);
   let loadedFor = $state<string | null>(null);
 
   let busy = $state(false);
@@ -59,6 +69,8 @@
     appleAppId = current.apple_app_id;
     isPortal = current.is_portal;
     isDefaultTls = current.is_default_tls;
+    units = unitsFromView(current.units);
+    showOverrides = hasOverride(units);
     loadedFor = stamp;
   });
 
@@ -90,7 +102,8 @@
       is_portal: isPortal,
       is_default_tls: isDefaultTls,
       tls_cert_path: site?.tls_cert_path ?? null,
-      tls_key_path: site?.tls_key_path ?? null
+      tls_key_path: site?.tls_key_path ?? null,
+      units: unitsToInput(units)
     };
   }
 
@@ -273,6 +286,51 @@
       </div>
     </Section>
 
+    <Section title={copy.settings.sections.units}>
+      <div class="form">
+        <p class="muted">{copy.units.blurb}</p>
+        <Field copy={copy.units.preset} error={err('units.preset')}>
+          {#snippet children({ id: fid, describedBy, invalid })}
+            <select
+              id={fid}
+              class="w-md"
+              bind:value={units.preset}
+              aria-describedby={describedBy}
+              aria-invalid={invalid}
+            >
+              {#each UNIT_PRESETS as p (p)}
+                <option value={p}>{copy.units.presets[p]}</option>
+              {/each}
+            </select>
+          {/snippet}
+        </Field>
+        <details class="change-one" bind:open={showOverrides}>
+          <summary>{copy.units.changeOne}</summary>
+          <p class="hint">{copy.units.changeOneHint}</p>
+          <div class="form">
+            {#each UNIT_QUANTITIES as q (q)}
+              <Field copy={copy.units.quantities[q]} error={err(`units.${q}`)}>
+                {#snippet children({ id: fid, describedBy, invalid })}
+                  <select
+                    id={fid}
+                    class="w-md"
+                    bind:value={units.overrides[q]}
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
+                  >
+                    <option value="">{copy.units.samePreset}</option>
+                    {#each UNIT_CHOICES[q] as code (code)}
+                      <option value={code}>{copy.units.unitNames[code]}</option>
+                    {/each}
+                  </select>
+                {/snippet}
+              </Field>
+            {/each}
+          </div>
+        </details>
+      </div>
+    </Section>
+
     <Section title={copy.settings.sections.app}>
       <div class="form">
         <Field copy={copy.fields.appleAppId} error={err('apple_app_id')}>
@@ -294,7 +352,7 @@
 
     <div class="form end">
       {#if failure}
-        <FailureNotice {failure} shown={["about_station_html", "air_quality_station_key", "apple_app_id", "hostname", "name", "page_title", "primary_station_key", "snow_station_key"]} />
+        <FailureNotice {failure} shown={["about_station_html", "air_quality_station_key", "apple_app_id", "hostname", "name", "page_title", "primary_station_key", "snow_station_key", "units.preset", "units.temperature", "units.speed", "units.pressure", "units.rain", "units.snow", "units.distance"]} />
       {/if}
 
       {#if preview}
@@ -362,5 +420,19 @@
   }
   .consequence {
     margin-top: var(--space-2);
+  }
+  .change-one summary {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--link);
+    cursor: pointer;
+  }
+  .change-one .hint {
+    margin-top: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+  }
+  .change-one .form {
+    margin-top: var(--space-4);
   }
 </style>

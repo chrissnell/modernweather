@@ -1,0 +1,587 @@
+//! `api:data`: the spec, the `Serve` body, the state slot and the router.
+//!
+//! The shape is `api:legacy`'s, for its reasons: `LatestSnapshot` is the one hard need, the
+//! read stores are soft and read through `Deferred` (this component is built before the
+//! database connects), and the binary owns the [`RouteState`] the listener's table points
+//! at, so "the table is mounted" and "the component is running" are one fact.
+
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
+use axum::body::Body;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, Response, Uri};
+use axum::routing::get;
+use axum::Router;
+use mw_component::{
+    AlertReader, Builder, Capability, CapabilityHandle, ComponentError, ComponentId, ComponentSpec,
+    ConfigDigest, Cx, Deferred, ForecastStore, LatestSnapshot, Methods, Need, Provision, Publisher,
+    ReadingStore, RouteEntry, RouteManifest, RouteProvider, Scope, Serve, SnowCache, Store,
+    Trigger,
+};
+use tokio_util::sync::CancellationToken;
+use tracing::info;
+
+use crate::config::{DataConfig, Directory, StationView, WebsiteView};
+use crate::error::{ApiError, NO_WEBSITE};
+use crate::history_cache::HistoryCache;
+use crate::params::Query;
+
+pub const ID: &str = "api:data";
+
+/// A soft handle: the component's `Deferred`, or one handed in directly.
+#[derive(Debug, Clone)]
+pub enum Source<H: CapabilityHandle> {
+    Deferred(Deferred<H>),
+    Fixed(Option<H>),
+}
+
+impl<H: CapabilityHandle> Source<H> {
+    pub fn load(&self) -> Option<H> {
+        match self {
+            Self::Deferred(d) => d.load(),
+            Self::Fixed(h) => h.clone(),
+        }
+    }
+}
+
+/// Everything a request is answered from.
+pub struct Handlers {
+    pub directory: Arc<Directory>,
+    pub snapshot: Arc<dyn LatestSnapshot>,
+    pub store: Source<Arc<dyn Store>>,
+    pub forecasts: Source<Arc<dyn ForecastStore>>,
+    pub alerts: Source<Arc<dyn AlertReader>>,
+    pub snow: Source<Arc<dyn SnowCache>>,
+    pub history_cache: HistoryCache,
+    /// Cancelled when the component stops, which ends every live feed it started.
+    pub stop: CancellationToken,
+}
+
+impl std::fmt::Debug for Handlers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handlers")
+            .field("websites", &self.directory.websites().len())
+            .field("stations", &self.directory.stations().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Handlers {
+    pub fn reading_store(&self) -> Option<Arc<dyn ReadingStore>> {
+        self.store.load().map(|s| s as Arc<dyn ReadingStore>)
+    }
+
+    /// The website a request's host resolves to.
+    pub fn website(&self, host: &str) -> Result<&WebsiteView, ApiError> {
+        self.directory
+            .website_for_host(host)
+            .ok_or_else(|| ApiError::Unavailable(NO_WEBSITE.into()))
+    }
+
+    /// A `{station}` path segment, in this website's scope.
+    pub fn station(&self, website: &WebsiteView, raw: &str) -> Result<&StationView, ApiError> {
+        self.station_by_id(website, crate::params::station_id(raw)?)
+    }
+
+    pub fn station_by_id(&self, website: &WebsiteView, id: i64) -> Result<&StationView, ApiError> {
+        self.directory
+            .station_in_scope(website, id)
+            .ok_or_else(|| ApiError::no_station(id))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct RouteState {
+    handlers: ArcSwapOption<Handlers>,
+}
+
+impl RouteState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn handlers(&self) -> Option<Arc<Handlers>> {
+        self.handlers.load_full()
+    }
+
+    pub fn install(&self, handlers: Arc<Handlers>) {
+        self.handlers.store(Some(handlers));
+    }
+
+    fn clear(&self) {
+        self.handlers.store(None);
+    }
+}
+
+const PATHS: [&str; 9] = [
+    "/data/v2/stations",
+    "/data/v2/stations/{station}",
+    "/data/v2/stations/{station}/reading",
+    "/data/v2/stations/{station}/forecast",
+    "/data/v2/stations/{station}/alerts",
+    "/data/v2/stations/{station}/almanac",
+    "/data/v2/stations/{station}/history",
+    "/data/v2/readings",
+    "/data/v2/metrics",
+];
+
+pub fn manifest() -> RouteManifest {
+    RouteManifest::new(
+        Scope::Any,
+        PATHS
+            .iter()
+            .map(|p| RouteEntry::exact(*p, Methods::READ))
+            .chain(
+                crate::grpc::PATHS
+                    .iter()
+                    .map(|p| RouteEntry::exact(*p, Methods::POST)),
+            )
+            .collect(),
+    )
+}
+
+pub fn routes(state: Arc<RouteState>) -> Router {
+    Router::new()
+        .route("/data/v2/stations", get(stations))
+        .route("/data/v2/stations/{station}", get(station))
+        .route("/data/v2/stations/{station}/reading", get(reading))
+        .route("/data/v2/stations/{station}/forecast", get(forecast))
+        .route("/data/v2/stations/{station}/alerts", get(alerts))
+        .route("/data/v2/stations/{station}/almanac", get(almanac))
+        .route("/data/v2/stations/{station}/history", get(history))
+        .route("/data/v2/readings", get(readings))
+        .route("/data/v2/metrics", get(metrics))
+        .merge(crate::grpc::routes())
+        .with_state(state)
+}
+
+pub fn route_table(state: Arc<RouteState>) -> Result<mw_http::RouteTable, DataPlanError> {
+    Ok(mw_http::RouteTable::new(
+        ComponentId::new(ID)?,
+        manifest(),
+        routes(state),
+    ))
+}
+
+/// What one request carries into an endpoint.
+pub struct Ask<'a> {
+    pub h: &'a Handlers,
+    pub website: &'a WebsiteView,
+    pub query: Query,
+    pub headers: &'a HeaderMap,
+}
+
+impl std::fmt::Debug for Ask<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ask")
+            .field("website", &self.website.id)
+            .field("query", &self.query)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Ask<'a> {
+    pub fn new(
+        h: &'a Handlers,
+        uri: &Uri,
+        headers: &'a HeaderMap,
+        query: Option<&str>,
+    ) -> Result<Self, ApiError> {
+        let website = h.website(&mw_http::host::of_request(uri, headers))?;
+        Ok(Self {
+            h,
+            website,
+            query: Query::parse(query),
+            headers,
+        })
+    }
+}
+
+fn unmounted() -> Response<Body> {
+    ApiError::Unavailable("Weather data is not available yet.".into()).into_response()
+}
+
+/// Resolve the handler set and the website, then answer with `$body`, which reads `$ask`.
+macro_rules! answer {
+    ($state:expr, $uri:expr, $headers:expr, $query:expr, |$ask:ident| $body:expr) => {{
+        let Some(h) = $state.handlers() else {
+            return unmounted();
+        };
+        match Ask::new(&h, &$uri, &$headers, $query) {
+            Ok($ask) => ($body).unwrap_or_else(ApiError::into_response),
+            Err(e) => e.into_response(),
+        }
+    }};
+}
+
+async fn metrics(
+    State(state): State<Arc<RouteState>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    answer!(state, uri, headers, None, |ask| Ok::<_, ApiError>(
+        crate::catalogue::respond(ask.headers)
+    ))
+}
+
+async fn stations(
+    State(state): State<Arc<RouteState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::station::handle_list(&ask).await
+    })
+}
+
+async fn station(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::station::handle_one(&ask, &id).await
+    })
+}
+
+async fn reading(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::reading::handle_one(&ask, &id).await
+    })
+}
+
+async fn readings(
+    State(state): State<Arc<RouteState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::reading::handle_many(&ask).await
+    })
+}
+
+async fn forecast(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::forecast::handle(&ask, &id).await
+    })
+}
+
+async fn alerts(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::alerts::handle(&ask, &id).await
+    })
+}
+
+async fn almanac(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::almanac::handle(&ask, &id).await
+    })
+}
+
+async fn history(
+    State(state): State<Arc<RouteState>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    answer!(state, uri, headers, query.as_deref(), |ask| {
+        crate::history::handle(&ask, &id).await
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DataPlanError {
+    #[error("`{ID}` is not a usable component id")]
+    Id(#[from] mw_component::ComponentIdError),
+
+    #[error(
+        "the v2 route table's state slot was not built, so `{ID}` has nowhere to install \
+         its handlers. `crate::boot` builds it beside the listener."
+    )]
+    NoRouteState,
+}
+
+pub fn register<C: DataConfig>(cfg: &C, out: &mut Vec<ComponentSpec>) -> Result<(), DataPlanError> {
+    if !cfg.has_latest_snapshot() {
+        info!(
+            "no component in this configuration provides LatestSnapshot, so `{ID}` is not \
+             planned -- its hard need would refuse the whole configuration"
+        );
+        return Ok(());
+    }
+    let state = Arc::clone(cfg.data_route_state().ok_or(DataPlanError::NoRouteState)?);
+    let id = ComponentId::new(ID)?;
+    let websites = cfg.data_websites().to_vec();
+    let stations = cfg.data_stations().to_vec();
+    let listener = cfg.data_listener();
+    let digest = ConfigDigest::of(&digest_input(&websites, &stations, listener));
+    let directory = Arc::new(Directory::new(websites, stations, listener));
+
+    out.push(
+        ComponentSpec::new(
+            id,
+            Trigger::Service,
+            Builder::serve(move |cx| {
+                let state = Arc::clone(&state);
+                let directory = Arc::clone(&directory);
+                async move {
+                    let routes = cx.publisher::<Arc<dyn RouteProvider>>()?;
+                    let handlers = Handlers {
+                        directory,
+                        snapshot: cx.hard::<Arc<dyn LatestSnapshot>>()?,
+                        store: Source::Deferred(cx.deferred::<Arc<dyn Store>>()?),
+                        forecasts: Source::Deferred(cx.deferred::<Arc<dyn ForecastStore>>()?),
+                        alerts: Source::Deferred(cx.deferred::<Arc<dyn AlertReader>>()?),
+                        snow: Source::Deferred(cx.deferred::<Arc<dyn SnowCache>>()?),
+                        history_cache: HistoryCache::new(),
+                        stop: CancellationToken::new(),
+                    };
+                    info!(
+                        websites = handlers.directory.websites().len(),
+                        stations = handlers.directory.stations().len(),
+                        "the v2 data API is mounted"
+                    );
+                    Ok(Data {
+                        state,
+                        routes,
+                        handlers: Arc::new(handlers),
+                    })
+                }
+            }),
+        )
+        .requires([
+            Need::hard(Capability::LatestSnapshot),
+            Need::soft(Capability::ReadingStore),
+            Need::soft(Capability::ForecastStore),
+            Need::soft(Capability::AlertReader),
+            Need::soft(Capability::SnowCache),
+        ])
+        .provides([Provision::routes(manifest())])
+        .config_digest(digest),
+    );
+    Ok(())
+}
+
+fn digest_input(
+    websites: &[WebsiteView],
+    stations: &[StationView],
+    listener: crate::config::Listener,
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(256 + websites.len() * 192 + stations.len() * 96);
+    let _ = write!(out, "listener={}:{}", listener.tls, listener.port);
+    for w in websites {
+        let _ = write!(
+            out,
+            "|website={} {} {} {} {} {:?} {:?} {:?} {}",
+            w.id,
+            w.name,
+            w.hostname,
+            w.page_title,
+            w.is_portal,
+            w.primary_station,
+            w.snow_station,
+            w.air_quality_station,
+            w.units.key(),
+        );
+    }
+    for s in stations {
+        let _ = write!(
+            out,
+            "|station={} {} {} {} {:?} {:?} {:?} {:?}",
+            s.id,
+            s.key,
+            s.name,
+            s.enabled,
+            s.latitude.map(f64::to_bits),
+            s.longitude.map(f64::to_bits),
+            s.altitude_m.map(f64::to_bits),
+            s.timezone,
+        );
+    }
+    out
+}
+
+#[derive(Debug)]
+struct Mounted;
+
+impl RouteProvider for Mounted {}
+
+struct Data {
+    state: Arc<RouteState>,
+    routes: Publisher<Arc<dyn RouteProvider>>,
+    handlers: Arc<Handlers>,
+}
+
+impl std::fmt::Debug for Data {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Data").finish_non_exhaustive()
+    }
+}
+
+impl Serve for Data {
+    fn serve(
+        self: Box<Self>,
+        cx: Cx,
+    ) -> mw_component::BoxFuture<'static, Result<(), ComponentError>> {
+        Box::pin(async move {
+            self.state.install(Arc::clone(&self.handlers));
+            self.routes
+                .publish(Arc::new(Mounted) as Arc<dyn RouteProvider>);
+            cx.cancelled().await;
+            self.handlers.stop.cancel();
+            self.routes.revoke();
+            self.state.clear();
+            info!("the v2 data API is unmounted");
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::tests::{station, website};
+    use crate::config::Listener;
+    use mw_types::units::{Preset, UnitChoice};
+
+    #[derive(Debug)]
+    struct Cfg {
+        websites: Vec<WebsiteView>,
+        stations: Vec<StationView>,
+        state: Option<Arc<RouteState>>,
+        snapshot: bool,
+    }
+
+    impl DataConfig for Cfg {
+        fn data_websites(&self) -> &[WebsiteView] {
+            &self.websites
+        }
+        fn data_stations(&self) -> &[StationView] {
+            &self.stations
+        }
+        fn data_listener(&self) -> Listener {
+            Listener {
+                port: 8080,
+                tls: false,
+            }
+        }
+        fn data_route_state(&self) -> Option<&Arc<RouteState>> {
+            self.state.as_ref()
+        }
+        fn has_latest_snapshot(&self) -> bool {
+            self.snapshot
+        }
+    }
+
+    fn cfg() -> Cfg {
+        Cfg {
+            websites: vec![website(1, "backyard.test")],
+            stations: vec![station(1, "davis", Some((39.7, -105.0)))],
+            state: Some(Arc::new(RouteState::new())),
+            snapshot: true,
+        }
+    }
+
+    fn plan(cfg: &Cfg) -> Vec<ComponentSpec> {
+        let mut out = Vec::new();
+        register(cfg, &mut out).expect("plans");
+        out
+    }
+
+    #[test]
+    fn the_hard_need_is_exactly_the_snapshot_and_the_rest_are_soft_reads() {
+        let spec = plan(&cfg()).pop().expect("one spec");
+        assert_eq!(spec.id.as_str(), ID);
+        let hard: Vec<Capability> = spec.hard_needs().map(|n| n.capability).collect();
+        assert_eq!(hard, vec![Capability::LatestSnapshot]);
+        assert!(spec
+            .requires
+            .iter()
+            .all(|n| n.access == mw_component::Access::Read));
+        assert_eq!(
+            spec.provides[0].detail,
+            mw_component::ProvisionDetail::Routes(manifest())
+        );
+    }
+
+    #[test]
+    fn json_paths_are_read_only_under_data_v2_and_grpc_methods_are_posts() {
+        let m = manifest();
+        assert_eq!(m.scope, Scope::Any);
+        assert_eq!(m.entries.len(), PATHS.len() + crate::grpc::PATHS.len());
+        for e in &m.entries {
+            if e.pattern.starts_with("/data/v2/") {
+                assert_eq!(e.methods, Methods::READ, "{}", e.pattern);
+            } else {
+                assert!(
+                    e.pattern.starts_with("/modernweather.data.v2.WeatherData/"),
+                    "{}",
+                    e.pattern
+                );
+                assert_eq!(e.methods, Methods::POST, "{}", e.pattern);
+            }
+        }
+        let table = route_table(Arc::new(RouteState::new())).expect("a table");
+        assert_eq!(table.owner().as_str(), ID);
+        assert!(!table.is_catch_all());
+    }
+
+    #[test]
+    fn the_digest_follows_the_units_and_every_row() {
+        let base = plan(&cfg())[0].config_digest;
+        let mut metric = cfg();
+        metric.websites[0].units = UnitChoice::from_preset(Preset::Metric);
+        assert_ne!(plan(&metric)[0].config_digest, base, "the website's units");
+        let mut raised = cfg();
+        raised.stations[0].altitude_m = Some(1600.0);
+        assert_ne!(
+            plan(&raised)[0].config_digest,
+            base,
+            "the station's altitude"
+        );
+    }
+
+    #[test]
+    fn no_snapshot_provider_plans_nothing_and_no_slot_is_refused() {
+        let mut none = cfg();
+        none.snapshot = false;
+        assert!(plan(&none).is_empty());
+        let mut no_slot = cfg();
+        no_slot.state = None;
+        assert_eq!(
+            register(&no_slot, &mut Vec::new()),
+            Err(DataPlanError::NoRouteState)
+        );
+    }
+}

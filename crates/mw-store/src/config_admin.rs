@@ -320,6 +320,8 @@ pub struct WebsiteWrite {
     pub tls_key_path: Option<String>,
     /// `is_default_tls`.
     pub is_default_tls: bool,
+    /// The `unit_*` columns.
+    pub units: crate::config_db::WebsiteUnits,
 }
 
 /// One `uploader` row and its one `station_service` pairing, as a write supplies it.
@@ -981,8 +983,10 @@ async fn put_website(
                     "INSERT INTO website (id, name, hostname, page_title, \
                      about_station_html, primary_station_key, snow_enabled, \
                      snow_station_key, air_quality_enabled, air_quality_station_key, \
-                     is_portal, apple_app_id, tls_cert_path, tls_key_path, is_default_tls) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                     is_portal, apple_app_id, tls_cert_path, tls_key_path, is_default_tls, \
+                     unit_preset, unit_temperature, unit_speed, unit_pressure, unit_rain, \
+                     unit_snow, unit_distance) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                      ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
                      hostname = excluded.hostname, page_title = excluded.page_title, \
                      about_station_html = excluded.about_station_html, \
@@ -996,6 +1000,13 @@ async fn put_website(
                      tls_cert_path = excluded.tls_cert_path, \
                      tls_key_path = excluded.tls_key_path, \
                      is_default_tls = excluded.is_default_tls, \
+                     unit_preset = excluded.unit_preset, \
+                     unit_temperature = excluded.unit_temperature, \
+                     unit_speed = excluded.unit_speed, \
+                     unit_pressure = excluded.unit_pressure, \
+                     unit_rain = excluded.unit_rain, \
+                     unit_snow = excluded.unit_snow, \
+                     unit_distance = excluded.unit_distance, \
                      updated_at = unixepoch()",
                 )
                 .bind(id)
@@ -1012,7 +1023,14 @@ async fn put_website(
                 .bind(&w.apple_app_id)
                 .bind(&w.tls_cert_path)
                 .bind(&w.tls_key_path)
-                .bind(w.is_default_tls),
+                .bind(w.is_default_tls)
+                .bind(&w.units.preset)
+                .bind(&w.units.temperature)
+                .bind(&w.units.speed)
+                .bind(&w.units.pressure)
+                .bind(&w.units.rain)
+                .bind(&w.units.snow)
+                .bind(&w.units.distance),
                 "website",
                 "writing a website",
             )
@@ -1026,8 +1044,10 @@ async fn put_website(
                     "INSERT INTO website (name, hostname, page_title, about_station_html, \
                      primary_station_key, snow_enabled, snow_station_key, \
                      air_quality_enabled, air_quality_station_key, is_portal, \
-                     apple_app_id, tls_cert_path, tls_key_path, is_default_tls) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     apple_app_id, tls_cert_path, tls_key_path, is_default_tls, \
+                     unit_preset, unit_temperature, unit_speed, unit_pressure, unit_rain, \
+                     unit_snow, unit_distance) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(&w.name)
                 .bind(&w.hostname)
@@ -1042,7 +1062,14 @@ async fn put_website(
                 .bind(&w.apple_app_id)
                 .bind(&w.tls_cert_path)
                 .bind(&w.tls_key_path)
-                .bind(w.is_default_tls),
+                .bind(w.is_default_tls)
+                .bind(&w.units.preset)
+                .bind(&w.units.temperature)
+                .bind(&w.units.speed)
+                .bind(&w.units.pressure)
+                .bind(&w.units.rain)
+                .bind(&w.units.snow)
+                .bind(&w.units.distance),
                 "website",
                 "adding a website",
             )
@@ -1467,7 +1494,9 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
         "SELECT id, name, hostname, page_title, about_station_html, primary_station_key, \
                 snow_enabled, snow_station_key, air_quality_enabled, \
                 air_quality_station_key, is_portal, apple_app_id, radar_enabled, \
-                radar_token, tls_cert_path, tls_key_path, is_default_tls \
+                radar_token, tls_cert_path, tls_key_path, is_default_tls, \
+                unit_preset, unit_temperature, unit_speed, unit_pressure, unit_rain, \
+                unit_snow, unit_distance \
          FROM website ORDER BY id",
     )
     .fetch_all(&mut *conn)
@@ -1491,6 +1520,7 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
             tls_cert_path: r.get("tls_cert_path"),
             tls_key_path: r.get("tls_key_path"),
             is_default_tls: r.get("is_default_tls"),
+            units: crate::config_db::WebsiteUnits::from_row(&r),
         }));
         // The radar registration is write-only and is not a column `PutWebsite` carries
         // (W5 §1.5), so it is replayed as the action that set it. `radar_registered_at` is
@@ -2196,5 +2226,56 @@ mod tests {
             Some("k1")
         );
         assert_eq!(stored_key(&mut conn, "garden").await.as_deref(), Some("k2"));
+    }
+
+    async fn units_of(conn: &mut SqliteConnection, id: i64) -> crate::config_db::WebsiteUnits {
+        crate::config_db::websites(&mut *conn)
+            .await
+            .expect("reads")
+            .into_iter()
+            .find(|w| w.id == id)
+            .expect("the website")
+            .units
+    }
+
+    #[tokio::test]
+    async fn a_website_keeps_its_unit_preference() {
+        use crate::config_db::WebsiteUnits;
+        let scratch = Scratch::new("website-units");
+        let pool = crate::config_db::open_and_migrate(&scratch.db())
+            .await
+            .expect("the configuration schema applies");
+        let mut conn = pool.acquire().await.expect("a connection");
+        let site = |units: WebsiteUnits| WebsiteWrite {
+            id: Some(3),
+            name: "home".into(),
+            hostname: "home.test".into(),
+            units,
+            ..Default::default()
+        };
+        let metric_knots = WebsiteUnits {
+            preset: "metric".into(),
+            speed: Some("kn".into()),
+            ..Default::default()
+        };
+
+        apply(&mut conn, &Change::PutWebsite(site(metric_knots.clone())))
+            .await
+            .expect("saves");
+        assert_eq!(units_of(&mut conn, 3).await, metric_knots);
+
+        let saved = snapshot(&mut conn).await.expect("snapshots");
+        apply(
+            &mut conn,
+            &Change::PutWebsite(site(WebsiteUnits::default())),
+        )
+        .await
+        .expect("saves again");
+        let reset = units_of(&mut conn, 3).await;
+        assert_eq!(reset.preset, "us");
+        assert_eq!(reset, WebsiteUnits::default(), "no overrides");
+
+        restore(&mut conn, &saved).await.expect("restores");
+        assert_eq!(units_of(&mut conn, 3).await, metric_knots);
     }
 }

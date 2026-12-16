@@ -2687,6 +2687,8 @@ pub fn translate(
             tls_cert_path: website_tls.0,
             tls_key_path: website_tls.1,
             is_default_tls: default_tls.is_some() && default_tls == w.id,
+            // Go had no unit preference; its pages were US units.
+            units: crate::config_db::WebsiteUnits::default(),
         }));
         if w.snow_enabled && snow.is_none() {
             report.push(

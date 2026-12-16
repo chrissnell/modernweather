@@ -177,6 +177,13 @@ responsibility = "The compatibility adapter: the 133-key DTO, the duplicate keys
 forbidden = ["sqlx", "mw-store"]
 
 [[crate]]
+name = "mw-api-data"
+layer = "surface"
+responsibility = "The v2 read API: one query layer served as JSON at /data/v2 and as the gRPC WeatherData service"
+# Handed LatestSnapshot and the read stores as capability handles, like mw-api-legacy.
+forbidden = ["sqlx", "mw-store"]
+
+[[crate]]
 name = "mw-web"
 layer = "surface"
 responsibility = "The public website: askama templates, embedded assets, the inline config block"

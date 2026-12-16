@@ -1,6 +1,6 @@
 //! Domain types, and the one seam through which generated code enters the workspace.
 //!
-//! `generated/rust/{metrics,reading,aggregates}.rs` are adopted here and nowhere else
+//! `generated/rust/{metrics,reading,aggregates,units}.rs` are adopted here and nowhere else
 //! (docs/service-architecture.md §1.6, DESIGN.md D-5). The `generated` module is private:
 //! what the rest of the workspace sees is the re-exports below, so "just add a field to
 //! the generated struct" has nowhere to land.
@@ -28,9 +28,11 @@ mod ext;
 mod generated;
 mod id;
 mod partial;
+pub mod units;
+mod weather_codes;
 mod window;
 
-// Every public item of the three generated modules, re-exported and nothing added. The
+// Every public item of the four generated modules, re-exported and nothing added. The
 // list is exhaustive on purpose: the `generated` module is private, so an item that is not
 // re-exported is unreachable from the rest of the workspace -- and `dead_code` says so,
 // which is what keeps this list honest as the registry grows.
@@ -39,10 +41,15 @@ pub use generated::metrics::{
     DimensionMeta, MetricKey, MetricMeta, SqlType, Tier, UnitMeta, DIMENSIONS, METRICS, UNITS,
 };
 pub use generated::reading::{MetricValue, Reading};
+pub use generated::units::{
+    Conversion, DerivedMeta, Quantity, QuantityInfo, Unit, UnitInfo, CONVERSIONS, DERIVED,
+    QUANTITIES, UNIT_INFO,
+};
 
 pub use envelope::{Envelope, ForwardRefused, PathProblem, PathSet, Provenance};
 pub use error::{Class, Classify, DisplayChain};
 pub use ext::Implausible;
 pub use id::{OriginId, Seq, StationId, StationKey, WebsiteId};
 pub use partial::PartialReading;
+pub use weather_codes::{weather_code, WEATHER_CODES};
 pub use window::{Agg, Window};

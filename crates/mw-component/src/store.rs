@@ -232,6 +232,12 @@ pub trait ReadingStore: Send + Sync + 'static {
     /// fix, and `Fatal` because the next call asks the same thing.
     fn span<'a>(&'a self, q: SpanQuery) -> BoxFuture<'a, Result<Span, StoreError>>;
 
+    /// Buckets at any level over `[from, until)` as mergeable state, plus the buckets the
+    /// aggregate has not materialised yet and the still-filling one, from raw, when the range
+    /// reaches them. `span`'s counterpart for a range that may be in the past and for a caller
+    /// that merges buckets into wider steps. `Err` for a column the level does not declare.
+    fn range<'a>(&'a self, q: RangeQuery) -> BoxFuture<'a, Result<Range, StoreError>>;
+
     /// One station's cached extremes, for `/almanac`.
     ///
     /// Every row the table holds, in no promised order: the frozen response's key order is
@@ -717,6 +723,97 @@ impl Span {
     pub fn after_prefix(&self) -> impl Iterator<Item = &SpanBucket> {
         self.backfill.iter().chain(self.tail.iter())
     }
+}
+
+/// One column's composable state for one bucket: what merges exactly into a wider bucket.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Partial {
+    Mean { sum: f64, count: f64 },
+    Min(f64),
+    Max(f64),
+    Total(f64),
+    Circular { sin: f64, cos: f64, count: f64 },
+}
+
+impl Partial {
+    /// `None` when the kinds differ, which a caller that built both from one column cannot do.
+    pub fn merge(self, other: Partial) -> Option<Partial> {
+        use Partial::*;
+        Some(match (self, other) {
+            (Mean { sum: s1, count: c1 }, Mean { sum: s2, count: c2 }) => Mean {
+                sum: s1 + s2,
+                count: c1 + c2,
+            },
+            (Min(a), Min(b)) => Min(a.min(b)),
+            (Max(a), Max(b)) => Max(a.max(b)),
+            (Total(a), Total(b)) => Total(a + b),
+            (
+                Circular {
+                    sin: s1,
+                    cos: k1,
+                    count: c1,
+                },
+                Circular {
+                    sin: s2,
+                    cos: k2,
+                    count: c2,
+                },
+            ) => Circular {
+                sin: s1 + s2,
+                cos: k1 + k2,
+                count: c1 + c2,
+            },
+            _ => return None,
+        })
+    }
+
+    /// The finished value: sum/count, the angle from atan2 in degrees 0..360, or the value.
+    /// `None` for a mean or an angle over no readings.
+    pub fn finish(self) -> Option<f64> {
+        match self {
+            Partial::Mean { count, .. } | Partial::Circular { count, .. } if count <= 0.0 => None,
+            Partial::Mean { sum, count } => Some(sum / count),
+            Partial::Circular { sin, cos, .. } => {
+                // `rem_euclid` may round a tiny negative angle up to 360 itself.
+                let deg = sin.atan2(cos).to_degrees().rem_euclid(360.0);
+                Some(if deg >= 360.0 { 0.0 } else { deg })
+            }
+            Partial::Min(v) | Partial::Max(v) | Partial::Total(v) => Some(v),
+        }
+    }
+}
+
+/// Which buckets and which columns [`ReadingStore::range`] should return.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangeQuery {
+    pub station: mw_types::StationKey,
+    pub level: BucketLevel,
+    /// The first bucket wanted, inclusive. Aligned at `level`.
+    pub from: chrono::DateTime<chrono::Utc>,
+    /// The first bucket not wanted. Aligned at `level`.
+    pub until: chrono::DateTime<chrono::Utc>,
+    /// The still-filling bucket's start: `now` floored at `level`. Buckets at or after it
+    /// come from raw readings, like `SpanQuery::tail_start`.
+    pub tail_start: chrono::DateTime<chrono::Utc>,
+    pub columns: Vec<SpanColumn>,
+    /// How many prefix buckets to return at most.
+    pub limit: usize,
+}
+
+/// One [`ReadingStore::range`] bucket, unfinished: one entry per [`RangeQuery::columns`]
+/// member, in that order, `None` where no reading in the bucket carried the column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeBucket {
+    pub bucket: chrono::DateTime<chrono::Utc>,
+    pub values: Vec<Option<Partial>>,
+}
+
+/// Same three halves as [`Span`], for the same reason: only `prefix` is cacheable.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Range {
+    pub prefix: Vec<RangeBucket>,
+    pub backfill: Vec<RangeBucket>,
+    pub tail: Option<RangeBucket>,
 }
 
 /// Which station's cached extremes [`ReadingStore::almanac`] should return.
@@ -1429,6 +1526,106 @@ pub struct SnowTotals {
 mod tests {
     use super::*;
     use mw_types::{Class, Classify};
+
+    #[test]
+    fn merged_means_are_the_sum_of_sums_over_the_sum_of_counts() {
+        let a = Partial::Mean {
+            sum: 30.0,
+            count: 3.0,
+        };
+        let b = Partial::Mean {
+            sum: 10.0,
+            count: 7.0,
+        };
+        let merged = a.merge(b).expect("same kind");
+        assert_eq!(
+            merged,
+            Partial::Mean {
+                sum: 40.0,
+                count: 10.0
+            }
+        );
+        assert_eq!(merged.finish(), Some((30.0 + 10.0) / (3.0 + 7.0)));
+    }
+
+    #[test]
+    fn min_max_and_total_merge_as_their_names_say() {
+        assert_eq!(
+            Partial::Min(3.0).merge(Partial::Min(-1.0)),
+            Some(Partial::Min(-1.0))
+        );
+        assert_eq!(
+            Partial::Max(3.0).merge(Partial::Max(-1.0)),
+            Some(Partial::Max(3.0))
+        );
+        assert_eq!(
+            Partial::Total(0.25).merge(Partial::Total(0.5)),
+            Some(Partial::Total(0.75))
+        );
+        assert_eq!(Partial::Min(-1.0).finish(), Some(-1.0));
+        assert_eq!(Partial::Max(3.0).finish(), Some(3.0));
+        assert_eq!(Partial::Total(0.75).finish(), Some(0.75));
+    }
+
+    #[test]
+    fn a_circular_mean_merges_across_north() {
+        let at = |deg: f64| Partial::Circular {
+            sin: deg.to_radians().sin(),
+            cos: deg.to_radians().cos(),
+            count: 1.0,
+        };
+        let d = at(350.0)
+            .merge(at(10.0))
+            .and_then(Partial::finish)
+            .expect("two readings");
+        assert!((0.0..360.0).contains(&d), "{d}");
+        assert!(d.min(360.0 - d) < 1e-9, "{d}");
+
+        let east = at(80.0)
+            .merge(at(100.0))
+            .and_then(Partial::finish)
+            .expect("two readings");
+        assert!((east - 90.0).abs() < 1e-9, "{east}");
+        let west = at(260.0)
+            .merge(at(280.0))
+            .and_then(Partial::finish)
+            .expect("two readings");
+        assert!((west - 270.0).abs() < 1e-9, "{west}");
+    }
+
+    #[test]
+    fn a_mean_or_angle_over_no_readings_has_no_value() {
+        assert_eq!(
+            Partial::Mean {
+                sum: 0.0,
+                count: 0.0
+            }
+            .finish(),
+            None
+        );
+        assert_eq!(
+            Partial::Circular {
+                sin: 0.0,
+                cos: 0.0,
+                count: 0.0
+            }
+            .finish(),
+            None
+        );
+    }
+
+    #[test]
+    fn different_kinds_do_not_merge() {
+        assert_eq!(
+            Partial::Mean {
+                sum: 1.0,
+                count: 1.0
+            }
+            .merge(Partial::Max(1.0)),
+            None
+        );
+        assert_eq!(Partial::Min(1.0).merge(Partial::Max(1.0)), None);
+    }
 
     #[test]
     fn a_dead_connection_replays_and_a_rejected_statement_does_not() {

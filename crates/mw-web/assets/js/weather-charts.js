@@ -197,7 +197,7 @@ const WeatherCharts = (function() {
     // Create a single chart
     const createChart = (chartName, targetDiv, data, title, customOptions = {}) => {
         const config = chartTypeConfigs[chartName] || {};
-        const { displayName, yAxisLabel, chartType = 'spline', tooltipFormat, additionalSeries = [] } = { ...config, ...customOptions };
+        const { displayName, yAxisLabel, chartType = 'spline', tooltipFormat, additionalSeries = [], unit = '', tooltipDecimals } = { ...config, ...customOptions };
         
         // Use display name if available, otherwise use title
         const seriesName = displayName || title;
@@ -214,6 +214,9 @@ const WeatherCharts = (function() {
             title: {
                 text: null  // Remove duplicate title
             },
+            // A history has a slot for every step; a station reporting less often than
+            // the step leaves empty ones, which the line passes over as /span's did.
+            plotOptions: { series: { connectNulls: true } },
             xAxis: {
                 ...baseOptions.xAxis,
                 plotBands: customOptions.xAxisPlotBands || []  // Support custom plotBands
@@ -252,8 +255,7 @@ const WeatherCharts = (function() {
                             const level = WeatherUtils.getAirQualityLevel(chartName, value);
                             const status = WeatherUtils.getAirQualityStatusText(level);
                             const color = WeatherUtils.getAirQualityColor(level);
-                            const decimals = config.tooltipDecimals || 2;
-                            const unit = config.unit || '';
+                            const decimals = tooltipDecimals || 2;
                             
                             return `<b>${Highcharts.dateFormat('%A, %b %e, %l:%M %p', this.x)}</b><br/>` +
                                    `<span style="color:${this.color}">\u25CF</span> ${seriesName}: <b>${value.toFixed(decimals)}${unit}</b><br/>` +
@@ -265,8 +267,8 @@ const WeatherCharts = (function() {
                     return {
                         ...baseOptions.tooltip,
                         ...(tooltipFormat || {
-                            valueDecimals: config.tooltipDecimals || 2,
-                            valueSuffix: config.unit || ''
+                            valueDecimals: tooltipDecimals || 2,
+                            valueSuffix: unit
                         })
                     };
                 }
@@ -321,113 +323,92 @@ const WeatherCharts = (function() {
         return chart;
     };
     
-    // Process raw data for charts
-    const processChartData = (rawData, chartType, options = {}) => {
-        if (!rawData || !Array.isArray(rawData)) return [];
-        
-        const { snowData, modulo } = options;
-        const dataModulo = modulo || WeatherUtils.calculateDataModulo(rawData.length);
-        
-        switch (chartType) {
-            case 'temperature':
-                return rawData.map(item => [item.ts, item.otemp]);
-                
-            case 'humidity':
-                return rawData.map(item => [item.ts, item.outhumidity]);
-                
-            case 'barometer':
-                return rawData.map(item => [item.ts, item.bar]);
-                
-            case 'windspeed':
-                return rawData.map(item => [item.ts, item.winds]);
-                
-            case 'winddirection':
-                return rawData
-                    .filter((_, i) => i % dataModulo === 0 || rawData.length < 50)
-                    .map(item => [item.ts, 0, item.winds, item.windd]);
-                
-            case 'rainfall':
-                return rawData.map(item => [item.ts, item.period_rain]);
-                
-            case 'solarwatts':
-                return rawData.map(item => [item.ts, item.solarwatts]);
-                
-            case 'voltage':
-                return rawData.map(item => [item.ts, item.stationbatteryvoltage]);
-                
-            case 'snowdepth':
-                return snowData ? snowData.map(item => [item.ts, item.snowdepth]) : [];
-                
-            case 'pm25':
-                return rawData.map(item => [item.ts, item.pm25]);
-                
-            case 'pm10':
-                return rawData.map(item => [item.ts, item.extrafloat2]); // PM10 stored in extrafloat2
-                
-            case 'co2':
-                return rawData.map(item => [item.ts, item.co2]);
-                
-            case 'tvocindex':
-                return rawData.map(item => [item.ts, item.extrafloat3]); // TVOC Index stored in extrafloat3
-                
-            case 'noxindex':
-                return rawData.map(item => [item.ts, item.extrafloat4]); // NOX Index stored in extrafloat4
-                
-            default:
-                return [];
-        }
+    // The metric and aggregate each chart draws from a v2 history.
+    const SERIES = {
+        temperature: ['out_temp', 'mean'],
+        humidity: ['out_humidity', 'mean'],
+        barometer: ['barometer', 'mean'],
+        windspeed: ['wind_speed', 'mean'],
+        winddirection: ['wind_speed', 'mean'],
+        rainfall: ['rain_incremental', 'total'],
+        solarwatts: ['solar_watts', 'mean'],
+        voltage: ['station_battery_voltage', 'mean'],
+        snowdepth: ['snow_depth', 'mean'],
+        pm25: ['pm25', 'mean'],
+        pm10: ['extra_float2', 'mean'],      // PM10 stored in extra_float2
+        co2: ['co2', 'mean'],
+        tvocindex: ['extra_float3', 'mean'], // TVOC Index stored in extra_float3
+        noxindex: ['extra_float4', 'mean']   // NOx Index stored in extra_float4
     };
-    
-    // Get additional series data (for charts like solar that have multiple series)
-    const getAdditionalSeriesData = (rawData, chartType, snowData) => {
-        if (chartType === 'temperature' && rawData) {
-            const series = [];
 
-            // Add feels like temperature (heat index or wind chill)
-            const feelsLikeData = rawData.map(item => {
-                const feelsLike = item.heatidx || item.windch || item.otemp;
-                return [item.ts, feelsLike];
-            });
-            series.push({
+    const pairs = (history, metric, aggregate) =>
+        WeatherUtils.columnsToPoints(history, metric, aggregate).map(p => [p.x.getTime(), p.y]);
+
+    // A v2 history as one chart's points.
+    const processChartData = (history, chartType, options = {}) => {
+        if (chartType === 'winddirection') {
+            const speed = WeatherUtils.columnsToPoints(history, 'wind_speed', 'mean');
+            const dir = WeatherUtils.columnsToPoints(history, 'wind_dir', 'circular_mean');
+            const dataModulo = options.modulo || WeatherUtils.calculateDataModulo(dir.length);
+            return dir
+                .map((p, i) => [p.x.getTime(), 0, speed[i] ? speed[i].y : null, p.y])
+                .filter((point, i) => point[3] != null && (i % dataModulo === 0 || dir.length < 50));
+        }
+        const series = SERIES[chartType];
+        return series ? pairs(history, series[0], series[1]) : [];
+    };
+
+    // Get additional series data (for charts like solar that have multiple series)
+    const getAdditionalSeriesData = (history, chartType) => {
+        if (chartType === 'temperature' && history) {
+            return [{
                 name: "Feels Like",
-                data: feelsLikeData,
+                data: pairs(history, 'feels_like', 'mean'),
                 color: 'rgb(255, 127, 80)',  // Coral color
                 dashStyle: 'ShortDash'
-            });
-
-            // Add dewpoint
-            const dewpointData = rawData.map(item => {
-                const dewpoint = WeatherUtils.calculateDewPoint(item.otemp, item.outhumidity);
-                return [item.ts, dewpoint];
-            });
-            series.push({
+            }, {
                 name: "Dewpoint",
-                data: dewpointData,
+                data: pairs(history, 'dew_point', 'mean'),
                 color: 'rgb(135, 206, 250)',  // Light sky blue
                 dashStyle: 'ShortDot'
-            });
-
-            return series;
-        }
-
-        if (chartType === 'solarwatts' && rawData) {
-            return [{
-                name: "Maximum Potential Solar Radiation",
-                data: rawData.map(item => [item.ts, item.potentialsolarwatts])
             }];
         }
 
-        if (chartType === 'snowdepth' && snowData) {
+        if (chartType === 'snowdepth' && history) {
+            const estimated = pairs(history, 'snow_depth_corrected', 'mean').filter(p => p[1] > 0);
+            if (!estimated.length) return [];
             return [{
                 name: "Estimated Depth (Dips Removed)",
-                data: snowData.map(item => [item.ts, item.extrafloat1]).filter(item => item[1] > 0),
+                data: estimated,
                 color: 'rgb(255, 127, 80)',  // Coral/orange, to stand apart from the measured depth
                 dashStyle: 'Dot',
                 lineWidth: 2
             }];
         }
 
+        if (chartType === 'solarwatts' && history) {
+            return [{
+                name: "Maximum Potential Solar Radiation",
+                data: pairs(history, 'potential_solar_watts', 'mean')
+            }];
+        }
+
         return [];
+    };
+
+    const windPointFormat = (label) =>
+        '<span style="color:{point.color}">●</span> {point.x:%e %b, %l:%M %p}<br/>Speed: <b>{point.length:.1f} ' +
+        label + '</b><br/>Direction: <b>{point.direction:.0f}°</b>';
+
+    // Axis and tooltip units for the charts whose unit follows the website's setting.
+    const CONVERTED = ['temperature', 'barometer', 'windspeed', 'winddirection', 'rainfall', 'snowdepth'];
+    const unitOptions = (chartType, history, catalogue) => {
+        if (!CONVERTED.includes(chartType)) return {};
+        const code = history && history.units && history.units[SERIES[chartType][0]];
+        if (!code) return {};
+        const label = WeatherUtils.labelFor(catalogue, code);
+        if (chartType === 'winddirection') return { tooltipFormat: { pointFormat: windPointFormat(label) } };
+        return { yAxisLabel: label, unit: chartType === 'temperature' ? label : ' ' + label };
     };
     
     // Destroy all charts
@@ -461,6 +442,7 @@ const WeatherCharts = (function() {
         createChart,
         processChartData,
         getAdditionalSeriesData,
+        unitOptions,
         destroyAllCharts,
         destroyChart,
         getChartConfig,

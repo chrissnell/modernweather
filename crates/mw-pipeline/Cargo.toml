@@ -34,6 +34,10 @@ prost.workspace = true
 # W7 §7's gauges and counters. The recorder is `mw-obs`'s; this crate names the numbers it
 # owns and nothing else.
 metrics.workspace = true
+# `/api/alerts`' body types and the Aeris alert JSON they are read from, shared by the
+# legacy and v2 APIs (`alerts`).
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 # A DEV dependency, not a dependency. `window:rollup`'s calendar boundaries are in the

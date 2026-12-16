@@ -5585,6 +5585,117 @@
           }
         }
       },
+      "UnitsInput": {
+        "type": "object",
+        "description": "A website's units: a preset, and any quantity shown in a unit other than the preset's.",
+        "required": [
+          "preset"
+        ],
+        "properties": {
+          "distance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`mi` or `km`. Absent follows the preset."
+          },
+          "preset": {
+            "type": "string",
+            "description": "One of `us`, `metric`, `uk`, `canada`, `metric_ms`.",
+            "example": "metric"
+          },
+          "pressure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`inHg`, `hPa`, `kPa` or `mmHg`. Absent follows the preset."
+          },
+          "rain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`in` or `mm`. Absent follows the preset."
+          },
+          "snow": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`in`, `cm` or `mm`. Absent follows the preset."
+          },
+          "speed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`mph`, `km/h`, `m/s` or `kn`. Absent follows the preset."
+          },
+          "temperature": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`degF` or `degC`. Absent follows the preset."
+          }
+        }
+      },
+      "UnitsView": {
+        "type": "object",
+        "description": "A website's units, as stored: a preset and the quantities that differ from it.",
+        "required": [
+          "preset"
+        ],
+        "properties": {
+          "distance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent follows the preset."
+          },
+          "preset": {
+            "type": "string",
+            "description": "One of `us`, `metric`, `uk`, `canada`, `metric_ms`."
+          },
+          "pressure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent follows the preset."
+          },
+          "rain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent follows the preset."
+          },
+          "snow": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent follows the preset."
+          },
+          "speed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent follows the preset."
+          },
+          "temperature": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent follows the preset."
+          }
+        }
+      },
       "WebsiteInput": {
         "type": "object",
         "description": "A website, as its form submits it.",
@@ -5662,6 +5773,17 @@
               "null"
             ],
             "description": "This site's key."
+          },
+          "units": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnitsInput",
+                "description": "The units the public site shows. Leave out to keep the current setting."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -5679,7 +5801,8 @@
           "is_portal",
           "apple_app_id",
           "radar_enabled",
-          "is_default_tls"
+          "is_default_tls",
+          "units"
         ],
         "properties": {
           "about_station_html": {
@@ -5769,6 +5892,10 @@
               "null"
             ],
             "description": "This site's key."
+          },
+          "units": {
+            "$ref": "#/components/schemas/UnitsView",
+            "description": "The units the public site shows."
           }
         }
       },

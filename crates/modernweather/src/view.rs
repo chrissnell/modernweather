@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mw_api_mgmt::change::{Change as ApiChange, ServiceInput, StationInput};
 use mw_api_mgmt::view::{
     ConfigView, Credential, ForecastsView, ListenerView, NodeView, PairingView, ServiceView,
-    StationView, StorageView, TransportView, WebsiteView,
+    StationView, StorageView, TransportView, UnitsView, WebsiteView,
 };
 use mw_api_mgmt::FieldError;
 use mw_store::{ReferenceTempWrite, SeasonAdjustmentWrite};
@@ -196,6 +196,15 @@ pub fn of(cfg: &Config, generation: u64) -> ConfigView {
                 tls_cert_path: w.tls_cert_path.clone(),
                 tls_key_path: w.tls_key_path.clone(),
                 is_default_tls: w.is_default_tls,
+                units: UnitsView {
+                    preset: w.units.preset.clone(),
+                    temperature: w.units.temperature.clone(),
+                    speed: w.units.speed.clone(),
+                    pressure: w.units.pressure.clone(),
+                    rain: w.units.rain.clone(),
+                    snow: w.units.snow.clone(),
+                    distance: w.units.distance.clone(),
+                },
             })
             .collect(),
         storage: cfg.weather_database.as_ref().map(|db| {
@@ -358,6 +367,10 @@ pub async fn into_store_change(
                 tls_cert_path: blank_to_none(&website.tls_cert_path),
                 tls_key_path: blank_to_none(&website.tls_key_path),
                 is_default_tls: website.is_default_tls,
+                units: match (&website.units, id) {
+                    (None, Some(id)) => website_units(None, stored_units(*id, pool).await),
+                    (units, _) => website_units(units.as_ref(), None),
+                },
             })
         }
         ApiChange::DeleteWebsite { id } => mw_store::Change::DeleteWebsite(*id),
@@ -427,6 +440,35 @@ pub async fn into_store_change(
 /// **The exception is a credential**, which is why this is not applied to one: an omitted
 /// credential keeps the stored value, so `None` and `Some("")` have to stay distinguishable
 /// there.
+/// The units a website write stores: the body's, else the edited row's, else the default.
+fn website_units(
+    input: Option<&mw_api_mgmt::change::UnitsInput>,
+    stored: Option<mw_store::WebsiteUnits>,
+) -> mw_store::WebsiteUnits {
+    match input {
+        Some(u) => mw_store::WebsiteUnits {
+            preset: u.preset.clone(),
+            temperature: blank_to_none(&u.temperature),
+            speed: blank_to_none(&u.speed),
+            pressure: blank_to_none(&u.pressure),
+            rain: blank_to_none(&u.rain),
+            snow: blank_to_none(&u.snow),
+            distance: blank_to_none(&u.distance),
+        },
+        None => stored.unwrap_or_default(),
+    }
+}
+
+/// The units website `id` has stored, if it exists.
+async fn stored_units(id: i64, pool: &SqlitePool) -> Option<mw_store::WebsiteUnits> {
+    mw_store::config_db::websites(pool)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|w| w.id == id)
+        .map(|w| w.units)
+}
+
 fn blank_to_none(value: &Option<String>) -> Option<String> {
     value
         .as_deref()
@@ -718,6 +760,37 @@ fn service_write(service: &str, s: &ServiceInput) -> mw_store::ServiceWrite {
 
 #[cfg(test)]
 mod tests {
+
+    /// A form that sends units stores them; one that leaves them out keeps what an edited
+    /// website had, and gives a new one the column default.
+    #[test]
+    fn a_website_write_carries_the_units_the_body_states() {
+        use mw_api_mgmt::change::UnitsInput;
+        use mw_store::WebsiteUnits;
+        let metric_knots = UnitsInput {
+            preset: "metric".into(),
+            speed: Some("kn".into()),
+            rain: Some(String::new()),
+            ..Default::default()
+        };
+        let stored = WebsiteUnits {
+            preset: "uk".into(),
+            pressure: Some("mmHg".into()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            super::website_units(Some(&metric_knots), Some(stored.clone())),
+            WebsiteUnits {
+                preset: "metric".into(),
+                speed: Some("kn".into()),
+                ..Default::default()
+            },
+            "an empty override follows the preset"
+        );
+        assert_eq!(super::website_units(None, Some(stored.clone())), stored);
+        assert_eq!(super::website_units(None, None), WebsiteUnits::default());
+    }
 
     /// **The rule the owner signed off on 2026-11-22**: the season stamp records when an
     /// amount was entered, so it moves when one is entered and at no other time.

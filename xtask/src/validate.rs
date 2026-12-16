@@ -8,6 +8,7 @@
 
 use crate::registry::{Registry, Role, SqlType, Strategy};
 use crate::snapshot::{self, Class, Snapshot};
+use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// PostgreSQL's hard limit, confirmed by probe on PostgreSQL 17 (D-19).
@@ -22,6 +23,15 @@ pub const RAW_COLUMN_CEILING: usize = COLUMN_LIMIT - COMPRESSION_METADATA_COLUMN
 /// its two grouping columns also occupy slots: 1598 + 2 = 1600 created, 1599 + 2
 /// refused with `tables can have at most 1600 columns`.
 pub const AGG_EXPRESSION_CEILING: usize = COLUMN_LIMIT - 2;
+/// The quantities a client can choose units for (docs/superpowers/specs/2026-12-14-data-api-v2-design.md).
+pub const QUANTITIES: [&str; 6] = [
+    "temperature",
+    "speed",
+    "pressure",
+    "rain",
+    "snow",
+    "distance",
+];
 
 pub struct Budget {
     pub allocated_columns: usize,
@@ -86,14 +96,22 @@ pub fn registry_internal(reg: &Registry) -> Result<(), String> {
                 .iter()
                 .map(|m| (m.key.as_str(), m.column.as_str(), m.field_number, "metric")),
         )
+        // A derived metric has a key and a field number and no column.
+        .chain(
+            reg.derived
+                .iter()
+                .map(|d| (d.key.as_str(), "", d.field_number, "derived metric")),
+        )
         .collect();
 
     for (key, col, num, _kind) in &all {
         if let Some(prev) = keys.insert(key, key) {
             note(&mut errs, "stable key", format!("'{key}'"), prev, key);
         }
-        if let Some(prev) = cols.insert(col, key) {
-            note(&mut errs, "column name", format!("'{col}'"), prev, key);
+        if !col.is_empty() {
+            if let Some(prev) = cols.insert(col, key) {
+                note(&mut errs, "column name", format!("'{col}'"), prev, key);
+            }
         }
         if let Some(prev) = nums.insert(*num, key) {
             note(
@@ -313,17 +331,19 @@ pub fn registry_internal(reg: &Registry) -> Result<(), String> {
         // that does not compile. Restricting the character set is the fix that cannot be
         // got wrong again, and it costs nothing — the name is an internal key and `label`
         // is the field that carries anything a reader sees.
+        // `/` is safe inside a string literal and is how clients spell `km/h`; generated
+        // identifiers map it to `_per_`.
         if u.name.is_empty()
             || !u
                 .name
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '/')
         {
             errs.push(format!(
                 "FATAL: unit name '{}' is not usable. A name is an internal key and must be \
                  non-empty\n\
-                 \x20      ASCII alphanumerics and underscores, because it is emitted into \
-                 generated Rust and\n\
+                 \x20      ASCII alphanumerics, underscores and slashes, because it is emitted \
+                 into generated Rust and\n\
                  \x20      TypeScript unescaped. Put the renderable form in `label`.",
                 u.name.escape_debug()
             ));
@@ -343,30 +363,41 @@ pub fn registry_internal(reg: &Registry) -> Result<(), String> {
             }
         }
     }
-    for m in &reg.metrics {
-        if units.contains(m.unit.as_str()) {
+    let named_units = reg
+        .metrics
+        .iter()
+        .map(|m| (m.key.as_str(), m.unit.as_str()))
+        .chain(
+            reg.derived
+                .iter()
+                .map(|d| (d.key.as_str(), d.unit.as_str())),
+        );
+    for (key, unit) in named_units {
+        if units.contains(unit) {
             continue;
         }
         let near = reg
             .units
             .iter()
-            .find(|u| u.name.eq_ignore_ascii_case(&m.unit))
+            .find(|u| u.name.eq_ignore_ascii_case(unit))
             .map(|u| format!(" Did you mean '{}'?", u.name))
             .unwrap_or_default();
         errs.push(format!(
-            "FATAL: metric '{}' names unit '{}', which no [[unit]] declares.{near}\n\
+            "FATAL: metric '{key}' names unit '{unit}', which no [[unit]] declares.{near}\n\
              \x20      The unit vocabulary is closed (N-7): add a [[unit]] entry with a label \
              for it, or\n\
              \x20      use one of the {} already declared.",
-            m.key,
-            m.unit,
             reg.units.len()
         ));
     }
 
-    // Believable ranges (docs/metric-registry.md §1.6).
+    // Believable ranges (docs/metric-registry.md §1.6). A unit that exists only as a
+    // conversion target holds no stored value, so it needs neither.
+    let stored_units: BTreeSet<&str> = reg.metrics.iter().map(|m| m.unit.as_str()).collect();
     for u in &reg.units {
+        let target_only = u.converts_from.is_some() && !stored_units.contains(u.name.as_str());
         match (u.range, u.range_exempt.as_deref().map(str::trim)) {
+            (None, None) if target_only => {}
             (Some(r), None) => check_range(&mut errs, &format!("unit '{}'", u.name), r),
             (None, Some(why)) if !why.is_empty() => {}
             (None, Some(_)) => errs.push(format!(
@@ -398,6 +429,9 @@ pub fn registry_internal(reg: &Registry) -> Result<(), String> {
         }
     }
 
+    conversions(reg, &mut errs);
+    derived_entries(reg, &mut errs);
+
     // A legacy REST key may be attached to more than one metric only if someone
     // deliberately records a duplicated legacy key. Warn loudly rather than fail:
     // W1 owns the surface and the duplication is already shipped.
@@ -419,6 +453,169 @@ pub fn registry_internal(reg: &Registry) -> Result<(), String> {
     }
 
     fatal(errs)
+}
+
+/// Unit conversions, quantities and decimals: what v2 needs to serve a value in the unit
+/// a client chose.
+fn conversions(reg: &Registry, errs: &mut Vec<String>) {
+    let declared: BTreeSet<&str> = reg.units.iter().map(|u| u.name.as_str()).collect();
+    let mut numbers: BTreeMap<u32, &str> = BTreeMap::new();
+    for u in &reg.units {
+        match (&u.converts_from, u.scale) {
+            (Some(from), Some(scale)) => {
+                if !declared.contains(from.as_str()) {
+                    errs.push(format!(
+                        "FATAL: unit '{}' converts from '{from}', which no [[unit]] declares",
+                        u.name
+                    ));
+                }
+                if from == &u.name {
+                    errs.push(format!("FATAL: unit '{}' converts from itself", u.name));
+                }
+                if !scale.is_finite() || scale == 0.0 || !u.offset.unwrap_or(0.0).is_finite() {
+                    errs.push(format!(
+                        "FATAL: unit '{}' has scale {scale} and offset {:?}; the scale must be \
+                         finite and non-zero, the offset finite",
+                        u.name, u.offset
+                    ));
+                }
+                if u.decimals.is_none() {
+                    errs.push(format!(
+                        "FATAL: unit '{}' is a conversion target with no `decimals`; a value \
+                         converted into it is rounded to them",
+                        u.name
+                    ));
+                }
+            }
+            (Some(from), None) => errs.push(format!(
+                "FATAL: unit '{}' converts from '{from}' and has no `scale`",
+                u.name
+            )),
+            (None, _) if u.scale.is_some() || u.offset.is_some() => errs.push(format!(
+                "FATAL: unit '{}' has a `scale` or `offset` and no `converts_from`",
+                u.name
+            )),
+            (None, _) => {}
+        }
+        match u.number {
+            Some(0) => errs.push(format!(
+                "FATAL: unit '{}' has number 0, which is UNIT_UNSPECIFIED in the protobuf",
+                u.name
+            )),
+            Some(n) => {
+                if let Some(prev) = numbers.insert(n, &u.name) {
+                    errs.push(format!(
+                        "FATAL: unit number {n} is allocated to two units: '{prev}' and '{}'.\n\
+                         \x20      A protobuf enum number is allocated once and never reused.",
+                        u.name
+                    ));
+                }
+            }
+            None if u.choice.is_some() || u.converts_from.is_some() => errs.push(format!(
+                "FATAL: unit '{}' can be chosen or converted to and has no `number` for the \
+                 protobuf Unit enum",
+                u.name
+            )),
+            None => {}
+        }
+    }
+
+    let mut quantities: BTreeSet<&str> = BTreeSet::new();
+    for q in &reg.quantities {
+        if !QUANTITIES.contains(&q.name.as_str()) {
+            errs.push(format!(
+                "FATAL: quantity '{}' is not one of {}",
+                q.name,
+                QUANTITIES.join(", ")
+            ));
+        }
+        if !quantities.insert(&q.name) {
+            errs.push(format!("FATAL: quantity '{}' is declared twice", q.name));
+        }
+        if q.choices.is_empty() {
+            errs.push(format!("FATAL: quantity '{}' has no choices", q.name));
+        }
+    }
+
+    // Every metric that has a quantity needs exactly one unit per choice: its stored unit
+    // when that is the choice, else the one target converted from it.
+    let with_quantity = reg
+        .metrics
+        .iter()
+        .filter(|m| !m.deprecated)
+        .map(|m| (m.key.as_str(), m.unit.as_str(), m.quantity.as_deref()))
+        .chain(
+            reg.derived
+                .iter()
+                .filter(|d| !d.deprecated)
+                .map(|d| (d.key.as_str(), d.unit.as_str(), d.quantity.as_deref())),
+        );
+    let mut targets: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
+    for u in &reg.units {
+        if let Some(c) = &u.choice {
+            targets.entry((&u.name, c)).or_default().push(&u.name);
+            if let Some(from) = &u.converts_from {
+                targets.entry((from, c)).or_default().push(&u.name);
+            }
+        }
+    }
+    for (key, unit, quantity) in with_quantity {
+        let Some(qname) = quantity else { continue };
+        let Some(q) = reg.quantity(qname) else {
+            errs.push(format!(
+                "FATAL: metric '{key}' names quantity '{qname}', which no [[quantity]] declares"
+            ));
+            continue;
+        };
+        for c in &q.choices {
+            match targets.get(&(unit, c.as_str())).map(Vec::as_slice) {
+                None | Some([]) => errs.push(format!(
+                    "FATAL: metric '{key}' ({unit}) has no unit for {qname}={c}"
+                )),
+                Some([_]) => {}
+                Some(many) => errs.push(format!(
+                    "FATAL: metric '{key}' ({unit}) has {} units for {qname}={c}: {}",
+                    many.len(),
+                    many.join(", ")
+                )),
+            }
+        }
+    }
+
+    for m in reg.metrics.iter().filter(|m| !m.deprecated) {
+        if m.served_as_number() && reg.decimals_of(&m.unit, m.decimals).is_none() {
+            errs.push(format!(
+                "FATAL: metric '{}' has no `decimals`: give it one, or give unit '{}' one",
+                m.key, m.unit
+            ));
+        }
+    }
+    for d in reg.derived.iter().filter(|d| !d.deprecated) {
+        if reg.decimals_of(&d.unit, d.decimals).is_none() {
+            errs.push(format!(
+                "FATAL: derived metric '{}' has no `decimals`: give it one, or give unit '{}' \
+                 one",
+                d.key, d.unit
+            ));
+        }
+    }
+}
+
+fn derived_entries(reg: &Registry, errs: &mut Vec<String>) {
+    for d in &reg.derived {
+        if d.deprecated && d.deprecated_in.is_none() {
+            errs.push(format!(
+                "FATAL: metric '{}' is deprecated but has no deprecated_in version",
+                d.key
+            ));
+        }
+        if !d.deprecated && d.deprecated_in.is_some() {
+            errs.push(format!(
+                "FATAL: metric '{}' names a deprecated_in version but is not deprecated",
+                d.key
+            ));
+        }
+    }
 }
 
 /// Checks that need the snapshot: identifier reuse across entries, disappearance
@@ -444,12 +641,18 @@ pub fn against_snapshot(
     // An identifier that was allocated to one entry turning up on another.
     let mut col_owner: BTreeMap<&str, &str> = BTreeMap::new();
     let mut num_owner: BTreeMap<u32, &str> = BTreeMap::new();
+    // A derived metric has no column, so it owns none.
     for e in &snap.entries {
-        col_owner.insert(&e.column, &e.key);
+        if e.kind != snapshot::DERIVED_METRIC {
+            col_owner.insert(&e.column, &e.key);
+        }
         num_owner.insert(e.field_number, &e.key);
     }
     for e in &new {
-        if let Some(owner) = col_owner.get(e.column.as_str()) {
+        let column = (e.kind != snapshot::DERIVED_METRIC)
+            .then_some(e.column.as_str())
+            .and_then(|c| col_owner.get(c));
+        if let Some(owner) = column {
             if *owner != e.key.as_str() {
                 errs.push(format!(
                     "FATAL: column '{}' was allocated to '{owner}' and now appears on '{}'.\n\
@@ -559,13 +762,17 @@ pub fn against_snapshot(
 /// Identifiers in the snapshot, plus any the registry adds. The snapshot may also
 /// hold identifiers the registry no longer lists — which validation rejects, but the
 /// count has to include them for the budget to mean what H-4 says it means.
+///
+/// A derived metric is not a column, so it is not counted.
 fn union_allocated(snap: &Snapshot, new: &[snapshot::Allocated]) -> usize {
-    let mut keys: Vec<&str> = snap.entries.iter().map(|e| e.key.as_str()).collect();
-    for e in new {
-        if !keys.contains(&e.key.as_str()) {
-            keys.push(&e.key);
-        }
-    }
+    let columns = |e: &&snapshot::Allocated| e.kind != snapshot::DERIVED_METRIC;
+    let mut keys: BTreeSet<&str> = snap
+        .entries
+        .iter()
+        .filter(columns)
+        .map(|e| e.key.as_str())
+        .collect();
+    keys.extend(new.iter().filter(columns).map(|e| e.key.as_str()));
     keys.len()
 }
 
@@ -573,7 +780,10 @@ pub fn budget(reg: &Registry, snap: Option<&Snapshot>) -> Budget {
     let new = snapshot::from_registry(reg);
     let allocated = match snap {
         Some(s) => union_allocated(s, &new),
-        None => new.len(),
+        None => new
+            .iter()
+            .filter(|e| e.kind != snapshot::DERIVED_METRIC)
+            .count(),
     };
     Budget {
         allocated_columns: allocated,
@@ -649,6 +859,7 @@ introduced_in = "0.1.0"
 name = "degF"
 label = "°F"
 range = [-100.0, 160.0]
+decimals = 1
 "#;
 
     /// A `metadata` dimension: on the wire, in the reading types, not a column (N-14).
@@ -673,7 +884,7 @@ range = [-100.0, 160.0]
     }
 
     fn reg(metrics: &str) -> Registry {
-        toml::from_str(&format!("{PRELUDE}\n{metrics}")).expect("fixture parses")
+        Registry::parse(&format!("{PRELUDE}\n{metrics}")).expect("fixture parses")
     }
 
     fn snap(r: &Registry) -> Snapshot {
@@ -1402,7 +1613,7 @@ range = [-100.0, 160.0]
             r#""a\"b""#,
             r#""""#,
             "\"\u{b0}F\"",
-            r#""J/m2""#,
+            r#""J.m2""#,
             r#""deg F""#,
         ] {
             let toml = format!(
@@ -1430,7 +1641,7 @@ range = [-100.0, 160.0]
     #[test]
     fn an_empty_unit_label_is_allowed() {
         let toml = format!(
-            "{PRELUDE}\n[[unit]]\nname = \"state\"\nlabel = \"\"\nrange_exempt = \"test\"\n\n{}",
+            "{PRELUDE}\n[[unit]]\nname = \"state\"\nlabel = \"\"\nrange_exempt = \"test\"\ndecimals = 0\n\n{}",
             metric("a", "ca", 4, "").replace("unit = \"degF\"", "unit = \"state\"")
         );
         let r: Registry = toml::from_str(&toml).expect("fixture parses");
@@ -1448,7 +1659,8 @@ range = [-100.0, 160.0]
             .to_path_buf();
         let r = Registry::load(&root.join("metrics/registry.toml")).expect("loads");
         registry_internal(&r).expect("every unit in use is declared");
-        assert_eq!(r.units.len(), 25, "C-W2-19 counted 25 unit strings in use");
+        let in_use: BTreeSet<&str> = r.metrics.iter().map(|m| m.unit.as_str()).collect();
+        assert_eq!(in_use.len(), 25, "C-W2-19 counted 25 unit strings in use");
 
         let files = crate::gen::all(&r);
         let rust = files.get("generated/rust/metrics.rs").expect("generated");
@@ -1520,5 +1732,213 @@ range = [-100.0, 160.0]
             toml::from_str(&format!("{both}\n{}", metric("a", "ca", 4, ""))).expect("parses");
         let e = registry_internal(&r).unwrap_err();
         assert!(e.contains("unit 'degF' declares both"), "{e}");
+    }
+
+    /// A unit that can be chosen or converted to, as a TOML `[[unit]]` entry.
+    fn unit(name: &str, extra: &str) -> String {
+        format!("[[unit]]\nname = \"{name}\"\nlabel = \"{name}\"\n{extra}\n")
+    }
+
+    /// `wind_speed` in mph, with the speed quantity offering `choices` and the units
+    /// `units` declared beside mph.
+    fn speed(choices: &str, units: &str) -> Result<(), String> {
+        let text = format!(
+            "{PRELUDE}\n{}{units}[[quantity]]\nname = \"speed\"\nlabel = \"Wind speed\"\n\
+             choices = [{choices}]\n{}",
+            unit(
+                "mph",
+                "range = [0.0, 250.0]\nchoice = \"mph\"\nnumber = 3\ndecimals = 1"
+            ),
+            metric("wind_speed", "windspeed", 9, "quantity = \"speed\"")
+                .replace("unit = \"degF\"", "unit = \"mph\"")
+        );
+        registry_internal(&Registry::parse(&text).expect("fixture parses"))
+    }
+
+    const KN: &str = "converts_from = \"mph\"\nchoice = \"kn\"\nscale = 0.8689762419\nnumber = 5\n\
+                      decimals = 1";
+
+    #[test]
+    fn a_slash_is_allowed_in_a_unit_name() {
+        speed(
+            "\"mph\", \"km/h\"",
+            &unit(
+                "km/h",
+                "converts_from = \"mph\"\nchoice = \"km/h\"\nscale = 1.609344\nnumber = 4\n\
+                 decimals = 1",
+            ),
+        )
+        .expect("km/h is a usable unit name");
+    }
+
+    #[test]
+    fn a_quote_is_still_refused_in_a_unit_name() {
+        let text = format!(
+            "{PRELUDE}\n[[unit]]\nname = \"a\\\"b\"\nlabel = \"x\"\nrange_exempt = \"t\"\n\n{}",
+            metric("a", "ca", 4, "")
+        );
+        let e = registry_internal(&Registry::parse(&text).expect("parses")).unwrap_err();
+        assert!(
+            e.contains("is not usable. A name is an internal key"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_conversion_names_a_declared_source() {
+        let e = speed(
+            "\"mph\"",
+            &unit("x", &KN.replace("\"mph\"", "\"furlongs\"")),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("FATAL: unit 'x' converts from 'furlongs', which no [[unit]] declares"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_conversion_needs_a_scale() {
+        let e = speed(
+            "\"mph\", \"kn\"",
+            &unit("kn", &KN.replace("scale = 0.8689762419\n", "")),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("FATAL: unit 'kn' converts from 'mph' and has no `scale`"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_target_unit_needs_no_range() {
+        let prelude = PRELUDE.replace(
+            "decimals = 1\n",
+            "decimals = 1\nchoice = \"degF\"\nnumber = 1\n",
+        );
+        let text = format!(
+            "{prelude}\n{}[[quantity]]\nname = \"temperature\"\nlabel = \"T\"\n\
+             choices = [\"degF\", \"degC\"]\n{}",
+            unit(
+                "degC",
+                "converts_from = \"degF\"\nchoice = \"degC\"\nscale = 0.5555555556\n\
+                 offset = -17.7777777778\nnumber = 2\ndecimals = 1"
+            ),
+            metric("out_temp", "outtemp", 7, "quantity = \"temperature\"")
+        );
+        registry_internal(&Registry::parse(&text).expect("parses"))
+            .expect("degC holds no stored value and needs no range");
+    }
+
+    #[test]
+    fn a_metrics_quantity_is_declared() {
+        let e =
+            registry_internal(&reg(&metric("a", "ca", 4, "quantity = \"volume\""))).unwrap_err();
+        assert!(
+            e.contains("metric 'a' names quantity 'volume', which no [[quantity]] declares"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn every_choice_has_one_target_for_every_metric_in_the_quantity() {
+        let e = speed("\"mph\", \"kn\"", "").unwrap_err();
+        assert!(
+            e.contains("FATAL: metric 'wind_speed' (mph) has no unit for speed=kn"),
+            "{e}"
+        );
+        speed("\"mph\", \"kn\"", &unit("kn", KN)).expect("one target per choice");
+    }
+
+    #[test]
+    fn two_targets_for_one_choice_are_refused() {
+        let two = format!(
+            "{}{}",
+            unit("kn", KN),
+            unit("knots", &KN.replace("number = 5", "number = 6"))
+        );
+        let e = speed("\"mph\", \"kn\"", &two).unwrap_err();
+        assert!(
+            e.contains("FATAL: metric 'wind_speed' (mph) has 2 units for speed=kn: kn, knots"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn unit_numbers_are_unique() {
+        let e = speed(
+            "\"mph\", \"kn\"",
+            &unit("kn", &KN.replace("number = 5", "number = 3")),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("FATAL: unit number 3 is allocated to two units: 'mph' and 'kn'"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_unit_with_a_choice_has_a_number() {
+        let e = speed(
+            "\"mph\", \"kn\"",
+            &unit("kn", &KN.replace("number = 5\n", "")),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("FATAL: unit 'kn' can be chosen or converted to and has no `number`"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn every_numeric_metric_resolves_decimals() {
+        let bare = PRELUDE.replace("decimals = 1\n", "");
+        let r = Registry::parse(&format!("{bare}\n{}", metric("a", "ca", 4, ""))).expect("parses");
+        let e = registry_internal(&r).unwrap_err();
+        assert!(
+            e.contains("FATAL: metric 'a' has no `decimals`: give it one, or give unit 'degF' one"),
+            "{e}"
+        );
+        let r = Registry::parse(&format!("{bare}\n{}", metric("a", "ca", 4, "decimals = 2")))
+            .expect("parses");
+        registry_internal(&r).expect("its own decimals are enough");
+    }
+
+    fn derived(key: &str, num: u32) -> String {
+        format!(
+            "[[metric]]\nkey = \"{key}\"\nderived = true\nfield_number = {num}\nlabel = \"D\"\n\
+             unit = \"degF\"\nintroduced_in = \"0.2.0\"\n"
+        )
+    }
+
+    #[test]
+    fn a_derived_key_and_field_number_share_the_namespace() {
+        let e = registry_internal(&reg(&format!(
+            "{}{}",
+            metric("out_temp", "outtemp", 7, ""),
+            derived("out_temp", 300)
+        )))
+        .unwrap_err();
+        assert!(
+            e.contains("stable key 'out_temp' is allocated to two registry entries"),
+            "{e}"
+        );
+        let e = registry_internal(&reg(&format!(
+            "{}{}",
+            metric("out_temp", "outtemp", 7, ""),
+            derived("dew_point", 7)
+        )))
+        .unwrap_err();
+        assert!(
+            e.contains("protobuf field number 7 is allocated to two registry entries"),
+            "{e}"
+        );
+        registry_internal(&reg(&format!(
+            "{}{}{}",
+            metric("out_temp", "outtemp", 7, ""),
+            derived("dew_point", 232),
+            derived("feels_like", 233)
+        )))
+        .expect("two derived metrics with no column do not share one");
     }
 }

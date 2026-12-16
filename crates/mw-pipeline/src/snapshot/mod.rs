@@ -807,7 +807,10 @@ impl Folder {
                      reading itself carries is unaffected"
                 );
                 (
-                    Resolved::new(now, WINDOWS.map(|d| (d, None))),
+                    // Empty rather than every declaration `None`: `Ok(None)` is an empty
+                    // window, which a rain gauge's totals read as zero, and nothing was
+                    // resolved here. Legacy zero-fills both alike; v2 serves `null`.
+                    Resolved::new(now, []),
                     Staleness::Degraded {
                         missing: missing(),
                         // The provider answered, so nothing has a last-good instant to
