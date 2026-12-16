@@ -8,7 +8,10 @@ There are two ways in, and they give the same answers:
 - **JSON over HTTP**, at `/data/v2/...` on your website's address. Use this from a browser,
   a script or `curl`.
 - **gRPC**, the service `modernweather.data.v2.WeatherData`. Use this from an app that
-  already speaks gRPC, or for a live feed of readings.
+  already speaks gRPC.
+
+Both can also send you each new reading the moment it arrives; see
+[Live readings](#live-readings).
 
 The older API (`/latest`, `/span/...`, `/snow`, and so on) is still there and has not
 changed. v2 is separate and does not replace it yet.
@@ -34,6 +37,43 @@ Everything here is read-only. Settings are changed on the admin page, not throug
 
 The examples below use `backyard.example.com` as the website address. Use your own; on your
 home network that is often something like `http://192.168.1.20:8080`.
+
+### Start with `/data/v2/site`
+
+If you are writing a small display or script for one website, ask this first. It tells you
+which station is which, so you do not have to hard-code the numbers.
+
+```sh
+curl https://backyard.example.com/data/v2/site
+```
+
+```json
+{
+  "title": "Backyard Weather",
+  "location": { "latitude": 39.74, "longitude": -104.99, "altitude": 5279 },
+  "timezone": "America/Denver",
+  "utc_offset_minutes": -420,
+  "stations": { "weather": 2, "snow": 5, "air_quality": 7 },
+  "radar": { "enabled": true, "token": "..." },
+  "units": { "altitude": "ft" }
+}
+```
+
+- `stations` says which station plays each part on the website:
+  - `weather` is the website's main weather station;
+  - `snow` is its snow gauge, when the website shows snow;
+  - `air_quality` is its air-quality station, when the website shows air quality.
+
+  A part the website does not have is `null`. Use these numbers in the other requests,
+  such as `/data/v2/stations/2/reading`.
+- `location` and `timezone` are the main weather station's, and `null` when not set.
+  `units` is left out when there is no location.
+- `utc_offset_minutes` is how far the local time is from UTC right now: `-420` is 7 hours
+  behind. It changes with daylight saving time, so ask again now and then (once an hour is
+  plenty). It is `null` when there is no time zone.
+- `radar` is the website's radar setting. The token is not a secret: the website's own
+  pages send it to every visitor.
+- On a portal, every part in `stations` is `null`. Use `GET /data/v2/stations` there instead.
 
 ## Units
 
@@ -96,10 +136,12 @@ catalogue (`/data/v2/metrics`) shows it as `decimals`; none does today.
 
 | Endpoint | What it returns |
 |---|---|
+| `GET /data/v2/site` | The website itself, and which station is which |
 | `GET /data/v2/stations` | The stations this website can see |
 | `GET /data/v2/stations/{id}` | One station |
 | `GET /data/v2/stations/{id}/reading` | Its latest reading |
 | `GET /data/v2/readings` | The latest reading of several stations at once |
+| `GET /data/v2/readings/stream` | Each new reading as it arrives |
 | `GET /data/v2/stations/{id}/history` | Its readings over a time range, for charts |
 | `GET /data/v2/stations/{id}/forecast` | Its forecast |
 | `GET /data/v2/stations/{id}/alerts` | Active weather alerts for its location |
@@ -182,6 +224,14 @@ ones are:
 
 A station that has not reported for 24 hours has a `time` of `null`.
 
+**A missing key means no value in this reading.** `values` only holds what this reading
+has. If a sensor misses one reading, its key is left out of that reading, and comes back
+with the next. Treat a missing key the same as `null`.
+
+**Leaving out the units.** Add `units_map=false` and the `units` object is left out. If
+your program always asks for the same units, it already knows them, and the answer is
+smaller. This is handy on a small device that asks every few seconds.
+
 ### Several readings at once
 
 ```sh
@@ -194,7 +244,66 @@ curl "https://portal.example.com/data/v2/readings?stations=2,5"
 ```
 
 Leave out `stations=` for every station the website can see. Each entry is the same as a
-single reading. `metrics=` works here too.
+single reading. `metrics=` and `units_map=false` work here too.
+
+With `metrics=`, each station gets only the metrics it has. Asking a weather station and a
+snow gauge together for `out_temp,snow_depth` gives the weather station `out_temp` and the
+snow gauge `snow_depth`.
+
+### Live readings
+
+Instead of asking for the latest reading again and again, you can keep one connection open
+and the server sends each reading as soon as it arrives.
+
+```sh
+curl -N "https://backyard.example.com/data/v2/readings/stream?stations=2,5&units=metric&units_map=false"
+```
+
+It takes the same parameters as `/data/v2/readings`: `stations=`, `metrics=`, the unit
+parameters and `units_map=`. What comes back is a stream of lines in the standard
+"Server-Sent Events" format, which browsers understand on their own:
+
+```
+data: {"station":2,"time":"2026-12-15T17:05:02Z","values":{"out_temp":-2.4,"wind_speed":11}}
+
+data: {"station":5,"time":"2026-12-15T17:05:03Z","values":{"snow_depth":21.5}}
+
+: keepalive
+
+data: {"station":2,"time":"2026-12-15T17:05:05Z","values":{"out_temp":-2.3,"wind_speed":9}}
+
+```
+
+- Each `data:` line is one reading, the same as one entry of `/data/v2/readings`. Each
+  station's current reading comes first, then each new one as it arrives.
+- A station that has gone quiet sends nothing. Its `time` tells you how old its last
+  reading is.
+- When nothing has been sent for 15 seconds, the server sends a `: keepalive` line. Ignore
+  it; it is only there so both ends know the connection is still alive. If you hear
+  nothing at all for about 30 seconds, the connection is gone.
+- The stream ends when someone changes the website's settings on the admin page, or when
+  the server restarts. This is normal. Reconnect, waiting a little longer after each failed
+  try (1 second, then 2, then 4, up to a minute or so). Ask `/data/v2/readings` every few
+  seconds while you wait, so your display stays current. After reconnecting, ask
+  `/data/v2/site` again, in case the settings you depend on changed.
+- A website allows 256 streams open at once. One more gets `503` with `Retry-After: 30`:
+  poll `/data/v2/readings` and try the stream again later.
+- A wrong parameter or an unknown station is an ordinary JSON error (`400` or `404`), and
+  no stream starts.
+
+In a web page, the browser's `EventSource` does the reconnecting for you:
+
+```js
+const url = "/data/v2/readings/stream?stations=2&metrics=out_temp,wind_speed&units=metric";
+const live = new EventSource(url);
+live.onmessage = (e) => {
+  const reading = JSON.parse(e.data);
+  console.log(reading.station, reading.time, reading.values.out_temp);
+};
+live.onerror = () => {
+  // The browser tries again by itself. Poll /data/v2/readings meanwhile if you like.
+};
+```
 
 ### History
 
@@ -273,11 +382,31 @@ curl "https://backyard.example.com/data/v2/stations/2/forecast?span=hourly"
 ```
 
 `span` is `daily` (the default) or `hourly`. The answer is `station`, `updated` (when the
-forecast was fetched), `units`, and a list of `periods`. Each period has `time`,
+forecast was fetched), `units`, and a list of `periods`. Each period has `date`, `time`,
 `high_temp`, `low_temp`, `temp`, `feels_like_high`, `feels_like_low`, `pop` (chance of
 precipitation, %), `precipitation`, `ice`, `snow`, `wind_speed`, `wind_gust`, `wind_dir`,
 `weather` (words), `weather_code` and `icon`. Anything the forecast provider did not give
 is `null`.
+
+**Use `date` to label days.** `date` is the period's calendar day where the station is,
+like `2026-12-15`. `time` is when the period starts, in UTC, and in UTC a day can start
+on the day before or after. So for a daily forecast, show the day from `date`, not from
+`time`.
+
+**Asking for less.** A small screen often needs only part of the forecast:
+
+```sh
+curl "https://backyard.example.com/data/v2/stations/2/forecast?days=7&fields=date,high_temp,low_temp,pop,weather_code"
+```
+
+| Parameter | Meaning |
+|---|---|
+| `days` | only the first N days, 1 to 10 (daily forecast) |
+| `hours` | only the first N hours, 1 to 24 (with `span=hourly`) |
+| `fields` | only these keys in each period, and only their units in `units` |
+
+If the forecast has fewer periods than you asked for, you get what there is. An unknown
+name in `fields` is a `400` that lists the valid ones.
 
 ### Alerts
 
@@ -336,7 +465,7 @@ An error has a status and a short message meant for a person:
 |---|---|
 | `400` | A parameter is wrong: an unknown unit or metric, a bad time, a range that is too long. The message says what to use instead, such as `speed cannot be degC. Use one of: mph, km/h, m/s, kn.` |
 | `404` | No such station on this website, or a station id that is not a number |
-| `503` | The database cannot be reached, or the website is not set up yet |
+| `503` | The database cannot be reached, the website is not set up yet, or too many live streams are open (see [Live readings](#live-readings)) |
 
 The management API uses the same error shape.
 
@@ -346,12 +475,14 @@ The management API uses the same error shape.
   `Cache-Control: no-cache`. Poll as often as you like and send the `ETag` back as
   `If-None-Match`: until there is a new reading you get a short `304 Not Modified` instead
   of the whole answer.
-- **Stations** (`/stations`, `/stations/{id}`) can be kept for 15 seconds.
+- **The site and stations** (`/site`, `/stations`, `/stations/{id}`) can be kept for 15
+  seconds.
 - **History** reaching up to now is `no-cache`; history entirely in the past, the forecast,
   alerts and almanac can be kept for 60 seconds.
 - **The catalogue** can be kept for a day.
+- **The live stream** has no `ETag` and is never cached.
 
-Every JSON answer has an `ETag`, and `If-None-Match` works on all of them. Answers in
+Every other JSON answer has an `ETag`, and `If-None-Match` works on all of them. Answers in
 different units never share a cache entry.
 
 ## gRPC
@@ -366,6 +497,7 @@ connect by IP address, set the authority to the website's name (in `grpcurl`,
 
 | Call | JSON equivalent |
 |---|---|
+| `GetSite` | `GET /data/v2/site` |
 | `ListStations` | `GET /data/v2/stations` |
 | `GetStation` | `GET /data/v2/stations/{id}` |
 | `GetReading` | `GET /data/v2/stations/{id}/reading` |
@@ -375,7 +507,7 @@ connect by IP address, set the authority to the website's name (in `grpcurl`,
 | `GetAlerts` | `GET /data/v2/stations/{id}/alerts` |
 | `GetAlmanac` | `GET /data/v2/stations/{id}/almanac` |
 | `GetCatalog` | `GET /data/v2/metrics` |
-| `WatchReadings` | none: the current reading of each station, then each new one as it arrives |
+| `WatchReadings` | `GET /data/v2/readings/stream`: the current reading of each station, then each new one as it arrives |
 
 Differences from JSON:
 
@@ -384,6 +516,8 @@ Differences from JSON:
   `INVALID_ARGUMENT`.
 - **Values** are a `Values` message with one optional field per metric, named as in JSON
   (`out_temp`, `snow_depth`). An unset field is JSON's `null`.
+- **Forecast** periods have `date` as a `YYYY-MM-DD` string, unset when JSON's is `null`.
+  `days`, `hours` and `fields` are JSON only; `GetForecast` always sends the whole forecast.
 - **History** lists cannot hold an empty slot, so an empty point holds `0` and its position
   is listed in that metric's `missing` list.
 - **Errors** are gRPC status codes with the same message: `INVALID_ARGUMENT` for 400,

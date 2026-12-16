@@ -153,6 +153,15 @@
             },
             "style": "form",
             "explode": false
+          },
+          {
+            "name": "units_map",
+            "in": "query",
+            "description": "`false` leaves each reading's `units` object out. The unit codes follow from the\nunit parameters, so a client that sent them may not need them back. Default `true`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -194,6 +203,296 @@
           },
           "404": {
             "description": "No such station on this website, or a station id that is not a number.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cannot be reached, or the website is not set up yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/v2/readings/stream": {
+      "get": {
+        "tags": [
+          "readings"
+        ],
+        "summary": "Every reading of several stations as it arrives, as Server-Sent Events.",
+        "description": "The stream opens with each station's current reading, then sends one more each time a station reports. Each reading is one `data:` line holding the same object as an entry of `GET /data/v2/readings` (the `Reading` schema), and a `: keepalive` comment comes whenever 15 seconds pass without an event. The stream ends when the website's settings change; reconnect, then read `GET /data/v2/site` again. A station with nothing new sends nothing, and a slow client skips to the newest reading rather than falling behind.",
+        "operationId": "readings_stream",
+        "parameters": [
+          {
+            "name": "stations",
+            "in": "query",
+            "description": "Station ids, comma-separated, at most 100. Without it, every station the website\ncan see.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "style": "form",
+            "explode": false
+          },
+          {
+            "name": "units",
+            "in": "query",
+            "description": "A preset. Without one, the website's own choice; the overrides below go on top.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UnitPreset"
+            }
+          },
+          {
+            "name": "temperature",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/TemperatureUnit"
+            }
+          },
+          {
+            "name": "speed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SpeedUnit"
+            }
+          },
+          {
+            "name": "pressure",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PressureUnit"
+            }
+          },
+          {
+            "name": "rain",
+            "in": "query",
+            "description": "Rain amounts and evapotranspiration; rain rate follows as in/h or mm/h.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/RainUnit"
+            }
+          },
+          {
+            "name": "snow",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SnowUnit"
+            }
+          },
+          {
+            "name": "distance",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/DistanceUnit"
+            }
+          },
+          {
+            "name": "metrics",
+            "in": "query",
+            "description": "Only these metrics, comma-separated. Without it, every metric the station has.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/MetricName"
+              }
+            },
+            "style": "form",
+            "explode": false
+          },
+          {
+            "name": "units_map",
+            "in": "query",
+            "description": "`false` leaves each reading's `units` object out. The unit codes follow from the\nunit parameters, so a client that sent them may not need them back. Default `true`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One `data: {…}` event per reading, each a `Reading`, and a `: keepalive` comment at most 15 seconds after the last chunk. Ends on a settings change.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-cache"
+              },
+              "X-Accel-Buffering": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no"
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is wrong. The message says what to use instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such station on this website, or a station id that is not a number.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many live streams are open on this website (retry after `Retry-After` seconds, polling `GET /data/v2/readings` meanwhile), or the website is not set up yet.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "30, when too many streams are open"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/v2/site": {
+      "get": {
+        "tags": [
+          "stations"
+        ],
+        "summary": "What this website is and which station plays each role.",
+        "description": "The bootstrap call for a display: the title, the primary station's location and time zone with the UTC offset in effect now, the station id of the weather, snow and air-quality roles, and the radar setting. The radar token is public, as on the website's own pages. A portal has no roles: every one is `null`, and the client lists `GET /data/v2/stations` instead.",
+        "operationId": "site",
+        "parameters": [
+          {
+            "name": "units",
+            "in": "query",
+            "description": "A preset. Without one, the website's own choice; the overrides below go on top.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UnitPreset"
+            }
+          },
+          {
+            "name": "temperature",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/TemperatureUnit"
+            }
+          },
+          {
+            "name": "speed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SpeedUnit"
+            }
+          },
+          {
+            "name": "pressure",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PressureUnit"
+            }
+          },
+          {
+            "name": "rain",
+            "in": "query",
+            "description": "Rain amounts and evapotranspiration; rain rate follows as in/h or mm/h.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/RainUnit"
+            }
+          },
+          {
+            "name": "snow",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SnowUnit"
+            }
+          },
+          {
+            "name": "distance",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/DistanceUnit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "public, max-age=15"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Send it back as If-None-Match for a 304 until this changes"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Site"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The request's `If-None-Match` names the current `ETag`."
+          },
+          "400": {
+            "description": "A parameter is wrong. The message says what to use instead.",
             "content": {
               "application/json": {
                 "schema": {
@@ -708,6 +1007,44 @@
             }
           },
           {
+            "name": "days",
+            "in": "query",
+            "description": "Only the first this many days, 1 to 10. For the daily forecast only.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 10,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "hours",
+            "in": "query",
+            "description": "Only the first this many hours, 1 to 24. For `span=hourly` only.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 24,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "description": "Only these period keys, and their units, are sent. Without it, every key is.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/ForecastField"
+              }
+            },
+            "style": "form",
+            "explode": false
+          },
+          {
             "name": "units",
             "in": "query",
             "description": "A preset. Without one, the website's own choice; the overrides below go on top.",
@@ -1124,6 +1461,15 @@
             },
             "style": "form",
             "explode": false
+          },
+          {
+            "name": "units_map",
+            "in": "query",
+            "description": "`false` leaves each reading's `units` object out. The unit codes follow from the\nunit parameters, so a client that sent them may not need them back. Default `true`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -1421,6 +1767,29 @@
             "description": "When the forecast was fetched."
           }
         }
+      },
+      "ForecastField": {
+        "type": "string",
+        "description": "A key of each forecast period.",
+        "enum": [
+          "date",
+          "time",
+          "high_temp",
+          "low_temp",
+          "temp",
+          "feels_like_high",
+          "feels_like_low",
+          "pop",
+          "precipitation",
+          "ice",
+          "snow",
+          "wind_speed",
+          "wind_gust",
+          "wind_dir",
+          "weather",
+          "weather_code",
+          "icon"
+        ]
       },
       "History": {
         "type": "object",
@@ -1823,6 +2192,7 @@
         "type": "object",
         "description": "One day or hour. Anything the forecast provider did not give is `null`.",
         "required": [
+          "date",
           "time",
           "high_temp",
           "low_temp",
@@ -1841,6 +2211,14 @@
           "icon"
         ],
         "properties": {
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The period's calendar date where the forecast is, as the provider wrote it."
+          },
           "feels_like_high": {
             "type": [
               "number",
@@ -1966,6 +2344,23 @@
           "mmHg"
         ]
       },
+      "Radar": {
+        "type": "object",
+        "description": "The website's radar setting.",
+        "required": [
+          "enabled",
+          "token"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "token": {
+            "type": "string",
+            "description": "The radar tile provider's token. Public: the website's own pages send it."
+          }
+        }
+      },
       "RainUnit": {
         "type": "string",
         "description": "The unit for every rain value, on top of the preset.",
@@ -1975,34 +2370,48 @@
         ]
       },
       "Reading": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/Values"
+        "type": "object",
+        "description": "One station's reading as served.",
+        "required": [
+          "station",
+          "time",
+          "values"
+        ],
+        "properties": {
+          "station": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The station's id."
           },
-          {
-            "type": "object",
-            "required": [
-              "station",
-              "time"
+          "time": {
+            "type": [
+              "string",
+              "null"
             ],
-            "properties": {
-              "station": {
-                "type": "integer",
-                "format": "int64",
-                "description": "The station's id."
-              },
-              "time": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "format": "date-time",
-                "description": "`null` when the station has not reported for 24 hours."
-              }
+            "format": "date-time",
+            "description": "`null` when the station has not reported for 24 hours."
+          },
+          "units": {
+            "type": "object",
+            "description": "Each value's unit code, keyed as `values` is. `GET /data/v2/metrics` gives each\ncode's label. Left out with `units_map=false`.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "values": {
+            "type": "object",
+            "description": "By metric name; `null` when the station reports the metric but has no current value.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ServedValue"
+            },
+            "propertyNames": {
+              "type": "string"
             }
           }
-        ],
-        "description": "One station's reading as served."
+        }
       },
       "Readings": {
         "type": "object",
@@ -2044,6 +2453,41 @@
             "type": "number",
             "format": "double",
             "description": "The wind's direction at the time, degrees; on wind records only."
+          }
+        }
+      },
+      "Roles": {
+        "type": "object",
+        "description": "The station id playing each role; `null` when the website has none for it.",
+        "required": [
+          "weather",
+          "snow",
+          "air_quality"
+        ],
+        "properties": {
+          "air_quality": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The air-quality station, when the website shows air quality."
+          },
+          "snow": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The snow station, when the website shows snow."
+          },
+          "weather": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The website's primary station."
           }
         }
       },
@@ -2151,6 +2595,66 @@
           "null"
         ],
         "description": "A number in the unit `units` names for it, text, an RFC 3339 time, or null for no value."
+      },
+      "Site": {
+        "type": "object",
+        "description": "What this website is and which station plays each role.",
+        "required": [
+          "title",
+          "location",
+          "timezone",
+          "utc_offset_minutes",
+          "stations",
+          "radar"
+        ],
+        "properties": {
+          "location": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Location",
+                "description": "The primary station's; `null` when it has none, and on a portal."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "radar": {
+            "$ref": "#/components/schemas/Radar"
+          },
+          "stations": {
+            "$ref": "#/components/schemas/Roles"
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The primary station's IANA zone, such as `America/Denver`; `null` when not set."
+          },
+          "title": {
+            "type": "string",
+            "description": "The website's page title, or its name."
+          },
+          "units": {
+            "type": "object",
+            "description": "`altitude`'s unit code. Left out when there is no location.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "utc_offset_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`timezone`'s offset from UTC in effect now; `null` without a zone this server knows."
+          }
+        }
       },
       "SiteLink": {
         "type": "object",
@@ -2361,36 +2865,6 @@
           "canada",
           "metric_ms"
         ]
-      },
-      "Values": {
-        "type": "object",
-        "description": "Values by metric name, and each one's unit code.",
-        "required": [
-          "units",
-          "values"
-        ],
-        "properties": {
-          "units": {
-            "type": "object",
-            "description": "Each value's unit code, keyed as `values` is. `GET /data/v2/metrics` gives each\ncode's label.",
-            "additionalProperties": {
-              "type": "string"
-            },
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "values": {
-            "type": "object",
-            "description": "By metric name; `null` when the station reports the metric but has no current value.",
-            "additionalProperties": {
-              "$ref": "#/components/schemas/ServedValue"
-            },
-            "propertyNames": {
-              "type": "string"
-            }
-          }
-        }
       }
     }
   },
