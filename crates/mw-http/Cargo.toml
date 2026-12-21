@@ -39,6 +39,10 @@ tokio.workspace = true
 socket2.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
+# The Traffic page's recorder (A-TRAFFIC-1): a response body's end and its trailers, and
+# the reverse lookups that name a visitor.
+http-body.workspace = true
+hickory-resolver.workspace = true
 
 # `tonic`, `hyper` and `hyper-util` are deliberately **not** listed, even though §1.2's
 # responsibility line for this crate says "axum + tonic" and the `only-mw-http-binds-a-socket`
@@ -56,3 +60,5 @@ mw-types.workspace = true
 # a socket.
 tower.workspace = true
 tokio.workspace = true
+# A streaming body, for the Traffic record's open-then-finished test.
+tokio-stream.workspace = true

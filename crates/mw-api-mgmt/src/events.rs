@@ -52,7 +52,7 @@ use tokio_stream::{Stream, StreamExt as _};
 
 use crate::admin::ConfigAdmin;
 use crate::display::Vocabulary;
-use crate::host::{LogEntry, LogSink, LogSource, Readings, Stream as LogStream};
+use crate::host::{LogEntry, LogSink, LogSource, Readings, Stream as LogStream, TrafficSource};
 use crate::runtime::ComponentView;
 
 /// The channels a connection may subscribe to.
@@ -70,6 +70,13 @@ pub enum Channel {
     Logs,
     /// The latest reading per station, for the Home tiles and §0.7 step 3.
     Readings,
+    /// Requests to the public listener, for `System → Traffic`.
+    ///
+    /// **Not retained for resume.** A busy website would otherwise fill [`REPLAY`] with
+    /// requests and evict the log and component frames a reconnecting browser needs. A
+    /// connection that subscribes gets the record's own ring as a snapshot instead, on
+    /// every open, resume or not.
+    Traffic,
 }
 
 impl Channel {
@@ -78,6 +85,7 @@ impl Channel {
             "components" => Some(Channel::Components),
             "logs" => Some(Channel::Logs),
             "readings" => Some(Channel::Readings),
+            "traffic" => Some(Channel::Traffic),
             _ => None,
         }
     }
@@ -192,6 +200,47 @@ struct ComponentRemoved {
     id: String,
 }
 
+/// The `traffic` frames. One SSE event type with a `kind`, like `component`.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum TrafficFrame<'a> {
+    Snapshot {
+        entries: &'a [crate::host::TrafficEntry],
+    },
+    Request {
+        entry: &'a crate::host::TrafficEntry,
+    },
+    Finished {
+        id: u64,
+        duration_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        grpc_status: Option<u32>,
+    },
+    Named {
+        ip: &'a str,
+        host: &'a str,
+    },
+}
+
+impl TrafficFrame<'_> {
+    fn of(event: &crate::host::TrafficEvent) -> TrafficFrame<'_> {
+        use crate::host::TrafficEvent as E;
+        match event {
+            E::Request(entry) => TrafficFrame::Request { entry },
+            E::Finished {
+                id,
+                duration_ms,
+                grpc_status,
+            } => TrafficFrame::Finished {
+                id: *id,
+                duration_ms: *duration_ms,
+                grpc_status: *grpc_status,
+            },
+            E::Named { ip, host } => TrafficFrame::Named { ip, host },
+        }
+    }
+}
+
 /// The hub: the broadcast, the replay ring, and the per-connection subscriptions.
 pub struct Hub {
     tx: broadcast::Sender<Arc<Frame>>,
@@ -273,6 +322,22 @@ impl Hub {
         }
         // An error here means nobody is connected, which is the ordinary case.
         let _ = self.tx.send(frame);
+    }
+
+    /// Broadcast a frame that is **not** kept for resume and carries no id. See
+    /// [`Channel::Traffic`].
+    fn send_unretained(&self, event: &'static str, channel: Channel, data: String) {
+        let _ = self.tx.send(Arc::new(Frame {
+            id: None,
+            event,
+            data,
+            channel,
+        }));
+    }
+
+    /// Whether any open connection wants `channel`, so nothing is serialised for nobody.
+    fn wanted(&self, channel: Channel) -> bool {
+        self.lock_subs().values().any(|c| c.contains(&channel))
     }
 
     fn lock_replay(&self) -> std::sync::MutexGuard<'_, VecDeque<Arc<Frame>>> {
@@ -358,6 +423,7 @@ fn channel_name(c: &Channel) -> &'static str {
         Channel::Components => "components",
         Channel::Logs => "logs",
         Channel::Readings => "readings",
+        Channel::Traffic => "traffic",
     }
 }
 
@@ -396,6 +462,8 @@ pub struct Sources {
     pub logs: Arc<dyn LogSource>,
     /// The latest reading per station.
     pub readings: Arc<dyn Readings>,
+    /// The public listener's request record. `None` in a build with no listener.
+    pub traffic: Option<Arc<dyn TrafficSource>>,
 }
 
 impl std::fmt::Debug for Sources {
@@ -538,11 +606,12 @@ pub async fn observe(
     // as seen and miss the change it was created to notice.
     let mut component_changes = sources.control.changes();
     let mut reading_changes = sources.readings.changes();
+    let mut traffic = sources.traffic.as_ref().map(|t| t.follow());
 
     // `None` from either is a build that does not publish that kind of change -- a test
     // double, or a node with no spool. The stream then serves the snapshot and the
     // `caught_up` boundary and does not follow, which is visible rather than silent.
-    if component_changes.is_none() && reading_changes.is_none() {
+    if component_changes.is_none() && reading_changes.is_none() && traffic.is_none() {
         tracing::info!(
             "nothing publishes live changes in this build, so the management UI's stream \
              serves its backfill and then stays quiet"
@@ -556,6 +625,7 @@ pub async fn observe(
         enum Woke {
             Components,
             Readings,
+            Traffic(Box<crate::host::TrafficEvent>),
             Stop,
         }
         // `select!` over two optional receivers. The `pending` arms are what let one of
@@ -577,6 +647,22 @@ pub async fn observe(
                 }
             } => {
                 if result { Woke::Readings } else { Woke::Stop }
+            }
+            event = async {
+                match traffic.as_mut() {
+                    Some(events) => events.next().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match event {
+                    Some(event) => Woke::Traffic(Box::new(event)),
+                    // The record went away, which is a listener being torn down; the rest
+                    // of the stream carries on without it.
+                    None => {
+                        traffic = None;
+                        continue;
+                    }
+                }
             }
         };
 
@@ -644,6 +730,13 @@ pub async fn observe(
                         id,
                     }) {
                         hub.publish("component", Channel::Components, data);
+                    }
+                }
+            }
+            Woke::Traffic(event) => {
+                if hub.wanted(Channel::Traffic) {
+                    if let Ok(data) = serde_json::to_string(&TrafficFrame::of(&event)) {
+                        hub.send_unretained("traffic", Channel::Traffic, data);
                     }
                 }
             }
@@ -732,6 +825,8 @@ pub struct Live {
     pub logs: Arc<dyn LogSource>,
     /// The latest reading per station, for the backfill.
     pub readings: Arc<dyn Readings>,
+    /// The public request record, for the Traffic snapshot.
+    pub traffic: Option<Arc<dyn TrafficSource>>,
 }
 
 impl std::fmt::Debug for Live {
@@ -837,6 +932,22 @@ pub fn connect(
         }
         (None, _) => {
             prologue.extend(backfill(live, control, rendering, &request));
+        }
+    }
+
+    // Every open, resume or not: traffic frames are not in the replay ring (see
+    // `Channel::Traffic`), so the snapshot is the only way a reconnect catches up.
+    if request.channels.contains(&Channel::Traffic) {
+        if let Some(source) = &live.traffic {
+            let entries = source.recent();
+            if let Ok(data) = serde_json::to_string(&TrafficFrame::Snapshot { entries: &entries }) {
+                prologue.push(Frame {
+                    id: None,
+                    event: "traffic",
+                    data,
+                    channel: Channel::Traffic,
+                });
+            }
         }
     }
 
@@ -1023,6 +1134,76 @@ mod tests {
             &BTreeSet::from([Channel::Components, Channel::Logs]),
         );
         assert_eq!(with_logs.len(), 3);
+    }
+
+    /// Traffic frames go out live but never into the resume ring, and only while someone
+    /// is subscribed.
+    #[test]
+    fn traffic_is_unretained_and_only_wanted_when_subscribed() {
+        let hub = Hub::new();
+        assert!(!hub.wanted(Channel::Traffic));
+        hub.lock_subs().insert(
+            "a".into(),
+            BTreeSet::from([Channel::Components, Channel::Traffic]),
+        );
+        assert!(hub.wanted(Channel::Traffic));
+
+        let mut rx = hub.tx.subscribe();
+        hub.send_unretained("traffic", Channel::Traffic, "{}".into());
+        let frame = rx.try_recv().expect("broadcast");
+        assert_eq!(frame.id, None);
+        assert_eq!(frame.channel, Channel::Traffic);
+        assert!(hub.lock_replay().is_empty(), "not kept for resume");
+        assert!(Channel::parse_list("components,traffic").is_ok());
+    }
+
+    #[test]
+    fn traffic_frames_have_the_shape_the_page_reads() {
+        use crate::host::{TrafficEntry, TrafficEvent, TrafficKind};
+        let entry = TrafficEntry {
+            id: 7,
+            ts: chrono::DateTime::from_timestamp(1_766_300_000, 0).expect("a time"),
+            ip: "198.51.100.7".into(),
+            via: Some("10.42.0.17".into()),
+            host: None,
+            kind: TrafficKind::Grpc,
+            method: "POST".into(),
+            path: "/modernweather.data.v2.WeatherData/GetSite".into(),
+            status: 200,
+            grpc_status: None,
+            duration_ms: None,
+            site: None,
+            user_agent: None,
+        };
+        let json = |f: TrafficFrame<'_>| serde_json::to_value(f).expect("serialises");
+        let request = json(TrafficFrame::of(&TrafficEvent::Request(entry.clone())));
+        assert_eq!(request["kind"], "request");
+        assert_eq!(request["entry"]["kind"], "grpc");
+        assert_eq!(request["entry"]["via"], "10.42.0.17");
+        assert!(request["entry"].get("duration_ms").is_none());
+
+        let snapshot = json(TrafficFrame::Snapshot { entries: &[entry] });
+        assert_eq!(snapshot["kind"], "snapshot");
+        assert_eq!(snapshot["entries"][0]["id"], 7);
+
+        let finished = json(TrafficFrame::of(&TrafficEvent::Finished {
+            id: 7,
+            duration_ms: 12,
+            grpc_status: Some(0),
+        }));
+        assert_eq!(
+            finished,
+            serde_json::json!({"kind": "finished", "id": 7, "duration_ms": 12, "grpc_status": 0})
+        );
+
+        let named = json(TrafficFrame::of(&TrafficEvent::Named {
+            ip: "198.51.100.7".into(),
+            host: "wx-bot.example.net".into(),
+        }));
+        assert_eq!(
+            named,
+            serde_json::json!({"kind": "named", "ip": "198.51.100.7", "host": "wx-bot.example.net"})
+        );
     }
 
     #[test]

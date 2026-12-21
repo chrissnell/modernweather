@@ -64,5 +64,21 @@ export interface CaughtUpFrame {
   readonly ts: string;
 }
 
-export const CHANNELS = ['components', 'logs', 'readings'] as const;
+export const CHANNELS = ['components', 'logs', 'readings', 'traffic'] as const;
 export type Channel = (typeof CHANNELS)[number];
+
+/**
+ * `System → Traffic`: requests to the public listener. A snapshot of the server's ring on
+ * every open (these frames are not kept for resume), then one frame per request, a
+ * `finished` when a stream closes, and a `named` when an address's lookup answers.
+ */
+export type TrafficFrame =
+  | { readonly kind: 'snapshot'; readonly entries: Schemas['TrafficEntry'][] }
+  | { readonly kind: 'request'; readonly entry: Schemas['TrafficEntry'] }
+  | {
+      readonly kind: 'finished';
+      readonly id: number;
+      readonly duration_ms: number;
+      readonly grpc_status?: number;
+    }
+  | { readonly kind: 'named'; readonly ip: string; readonly host: string };

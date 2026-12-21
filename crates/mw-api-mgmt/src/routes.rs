@@ -393,6 +393,8 @@ fn configured(state: Arc<Mgmt>) -> Router {
         ListenerView,
         LogEntry,
         LogField,
+        crate::host::TrafficEntry,
+        crate::host::TrafficKind,
         LogLevelInput,
         LogLevelsView,
         LogsView,
@@ -1498,7 +1500,7 @@ async fn get_serial_ports(State(s): State<Arc<Mgmt>>) -> Reply<SerialPortsView> 
 /// What `GET /api/v1/events` accepts.
 #[derive(Debug, Clone, serde::Deserialize)]
 struct EventsQuery {
-    /// `components`, `logs`, `readings`, comma-separated. Absent is `components`.
+    /// `components`, `logs`, `readings`, `traffic`, comma-separated. Absent is `components`.
     #[serde(default)]
     channels: Option<String>,
     /// Which log ring to backfill and follow: `app`, `access` or both.
@@ -1527,7 +1529,7 @@ struct EventsQuery {
     tag = "events",
     params(
         ("channels" = Option<String>, Query,
-         description = "Comma-separated: components, logs, readings. Default components."),
+         description = "Comma-separated: components, logs, readings, traffic. Default components."),
         ("log_stream" = Option<String>, Query, description = "app, access, or both."),
         ("last_event_id" = Option<String>, Query, description = "Resume point; see also Last-Event-ID."),
     ),

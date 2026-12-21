@@ -410,7 +410,7 @@
           {
             "name": "channels",
             "in": "query",
-            "description": "Comma-separated: components, logs, readings. Default components.",
+            "description": "Comma-separated: components, logs, readings, traffic. Default components.",
             "required": false,
             "schema": {
               "type": "string"
@@ -5358,6 +5358,109 @@
             "description": "This build's version."
           }
         }
+      },
+      "TrafficEntry": {
+        "type": "object",
+        "description": "One request to the public listener, for `System → Traffic`.",
+        "required": [
+          "id",
+          "ts",
+          "ip",
+          "kind",
+          "method",
+          "path",
+          "status"
+        ],
+        "properties": {
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long it took; absent while a stream is still open.",
+            "minimum": 0
+          },
+          "grpc_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "gRPC's own status, where there is one.",
+            "minimum": 0
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The visitor's name, once the reverse lookup has answered."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Increasing; what a `finished` patch names.",
+            "minimum": 0
+          },
+          "ip": {
+            "type": "string",
+            "description": "The visitor's address, after a private proxy's forwarding header."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TrafficKind",
+            "description": "What kind of request."
+          },
+          "method": {
+            "type": "string",
+            "description": "The HTTP method."
+          },
+          "path": {
+            "type": "string",
+            "description": "The path, never the query string."
+          },
+          "site": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The host name the request was addressed to."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The HTTP status.",
+            "minimum": 0
+          },
+          "ts": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it arrived."
+          },
+          "user_agent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client's `User-Agent`, truncated."
+          },
+          "via": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The proxy it came through, when that is not the visitor."
+          }
+        }
+      },
+      "TrafficKind": {
+        "type": "string",
+        "description": "What kind of public request a [`TrafficEntry`] was.",
+        "enum": [
+          "web",
+          "rest",
+          "grpc"
+        ]
       },
       "TransportInput": {
         "type": "object",

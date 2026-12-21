@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import {
+  TRAFFIC_CAP,
+  applyTraffic,
+  matchesTraffic,
+  tone,
+  type TrafficEntry
+} from '../../src/lib/sse/traffic';
+
+function row(id: number, over: Partial<TrafficEntry> = {}): TrafficEntry {
+  return {
+    id,
+    ts: '2026-12-21T14:02:11Z',
+    ip: '198.51.100.7',
+    kind: 'rest',
+    method: 'GET',
+    path: '/data/v2/site',
+    status: 200,
+    duration_ms: 4,
+    ...over
+  };
+}
+
+describe('applyTraffic', () => {
+  it('a snapshot replaces what was held', () => {
+    const next = applyTraffic([row(1)], { kind: 'snapshot', entries: [row(5), row(6)] });
+    expect(next.map((r) => r.id)).toEqual([5, 6]);
+  });
+
+  it('a request appends, capped from the front', () => {
+    let rows: TrafficEntry[] = [];
+    for (let i = 1; i <= TRAFFIC_CAP + 3; i++) rows = applyTraffic(rows, { kind: 'request', entry: row(i) });
+    expect(rows).toHaveLength(TRAFFIC_CAP);
+    expect(rows[0].id).toBe(4);
+  });
+
+  it('a finish patches its row by id and keeps an earlier gRPC status', () => {
+    const open = row(9, { kind: 'grpc', duration_ms: undefined, grpc_status: 5 });
+    const next = applyTraffic([row(8), open], { kind: 'finished', id: 9, duration_ms: 1200 });
+    expect(next[1].duration_ms).toBe(1200);
+    expect(next[1].grpc_status).toBe(5);
+    const held = [row(8)];
+    expect(applyTraffic(held, { kind: 'finished', id: 99, duration_ms: 1 })).toBe(held);
+  });
+
+  it('a name lands on every row from that address', () => {
+    const rows = [row(1), row(2, { ip: '203.0.113.9' }), row(3)];
+    const next = applyTraffic(rows, { kind: 'named', ip: '198.51.100.7', host: 'wx-bot.example.net' });
+    expect(next.map((r) => r.host)).toEqual(['wx-bot.example.net', undefined, 'wx-bot.example.net']);
+    // Nothing to change returns the same array, so nothing re-renders.
+    expect(applyTraffic(next, { kind: 'named', ip: '198.51.100.7', host: 'wx-bot.example.net' })).toBe(next);
+  });
+});
+
+describe('matchesTraffic', () => {
+  const all = new Set(['web', 'rest', 'grpc'] as const);
+  it('filters by type', () => {
+    expect(matchesTraffic(row(1), { kinds: new Set(['web']), search: '' })).toBe(false);
+    expect(matchesTraffic(row(1), { kinds: all, search: '' })).toBe(true);
+  });
+  it('searches path, address and name, ignoring case', () => {
+    const r = row(1, { host: 'Crawl-66.googlebot.com' });
+    expect(matchesTraffic(r, { kinds: all, search: 'googlebot' })).toBe(true);
+    expect(matchesTraffic(r, { kinds: all, search: '198.51' })).toBe(true);
+    expect(matchesTraffic(r, { kinds: all, search: '/DATA' })).toBe(true);
+    expect(matchesTraffic(r, { kinds: all, search: 'forecast' })).toBe(false);
+  });
+});
+
+describe('tone', () => {
+  it('is traffic-light by result, and neutral while open', () => {
+    expect(tone(row(1))).toBe('success');
+    expect(tone(row(1, { status: 404 }))).toBe('warning');
+    expect(tone(row(1, { status: 503 }))).toBe('danger');
+    expect(tone(row(1, { kind: 'grpc', grpc_status: 14 }))).toBe('danger');
+    expect(tone(row(1, { duration_ms: undefined }))).toBe('neutral');
+  });
+});

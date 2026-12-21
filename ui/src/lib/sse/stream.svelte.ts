@@ -2,7 +2,8 @@ import { api } from '../api/client';
 import type { Schemas } from '../api/client';
 import { append, matches, type Row, type ViewFilter } from './buffer';
 import { delayFor, initial, reduce, type StreamEvent, type StreamState } from './machine';
-import type { Channel, ComponentFrame, GapFrame, ReadingFrame } from './wire';
+import { applyTraffic, type TrafficEntry } from './traffic';
+import type { Channel, ComponentFrame, GapFrame, ReadingFrame, TrafficFrame } from './wire';
 
 /**
  * The one live connection, and §5.6's "no page polls" as code.
@@ -30,6 +31,9 @@ export class Stream {
 
   /** The capped log buffer (§6.3 gap G8). */
   rows = $state<Row[]>([]);
+
+  /** `System → Traffic`'s rows, oldest first. Replaced by each open's snapshot. */
+  traffic = $state<TrafficEntry[]>([]);
 
   /** Whether the daemon restarted under us -- §5.2: an intended restart is not an error. */
   sawRestart = $state(false);
@@ -78,15 +82,22 @@ export class Stream {
    * and re-establish the connection. The exception is gaining `logs`: the ring's backfill
    * is only sent when a connection opens, so the activity view reconnects without
    * resuming, at the cost of a fresh components snapshot and a brief `backfilling` phase.
+   * Gaining `traffic` reopens too, because its snapshot is also sent only on open; it may
+   * resume, since traffic frames are never replayed.
    */
   async setChannels(channels: Channel[]): Promise<void> {
     const same =
       channels.length === this.#channels.length && channels.every((c) => this.#channels.includes(c));
     if (same) return;
     const addsLogs = channels.includes('logs') && !this.#channels.includes('logs');
+    const addsTraffic = channels.includes('traffic') && !this.#channels.includes('traffic');
     this.#channels = channels;
     if (addsLogs) {
       this.#apply({ kind: 'forget' });
+      this.#reopen();
+      return;
+    }
+    if (addsTraffic) {
       this.#reopen();
       return;
     }
@@ -197,6 +208,10 @@ export class Stream {
       this.#seen(ev.lastEventId);
       const entry = JSON.parse(ev.data) as Schemas['LogEntry'];
       this.rows = append(this.rows, [{ kind: 'entry', ts: entry.ts, entry }]);
+    });
+
+    source.addEventListener('traffic', (e) => {
+      this.traffic = applyTraffic(this.traffic, JSON.parse((e as MessageEvent).data) as TrafficFrame);
     });
 
     source.addEventListener('gap', (e) => {

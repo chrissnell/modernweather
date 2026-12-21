@@ -38,6 +38,7 @@ mod recover;
 mod scrape;
 mod signals;
 mod spool;
+mod traffic;
 mod view;
 
 use std::process::ExitCode;

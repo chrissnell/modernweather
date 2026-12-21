@@ -21,6 +21,7 @@ export const nav: readonly NavItem[] = [
 
 export const systemNav: readonly NavItem[] = [
   { href: '/system/activity', label: 'Activity log', section: 'system' },
+  { href: '/system/traffic', label: 'Traffic', section: 'system' },
   { href: '/system/diagnostics', label: 'Diagnostics', section: 'system' },
   { href: '/system/machine', label: 'This machine', section: 'system' },
   { href: '/system/administrator', label: 'Administrator', section: 'system' },

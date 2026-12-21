@@ -2122,6 +2122,67 @@ export interface components {
       version: string;
     };
     /**
+     * One request to the public listener, for `System → Traffic`.
+     */
+    TrafficEntry: {
+      /**
+       * How long it took; absent while a stream is still open.
+       */
+      duration_ms?: (number | null);
+      /**
+       * gRPC's own status, where there is one.
+       */
+      grpc_status?: (number | null);
+      /**
+       * The visitor's name, once the reverse lookup has answered.
+       */
+      host?: (string | null);
+      /**
+       * Increasing; what a `finished` patch names.
+       */
+      id: number;
+      /**
+       * The visitor's address, after a private proxy's forwarding header.
+       */
+      ip: string;
+      /**
+       * What kind of request.
+       */
+      kind: components["schemas"]["TrafficKind"];
+      /**
+       * The HTTP method.
+       */
+      method: string;
+      /**
+       * The path, never the query string.
+       */
+      path: string;
+      /**
+       * The host name the request was addressed to.
+       */
+      site?: (string | null);
+      /**
+       * The HTTP status.
+       */
+      status: number;
+      /**
+       * When it arrived.
+       */
+      ts: string;
+      /**
+       * The client's `User-Agent`, truncated.
+       */
+      user_agent?: (string | null);
+      /**
+       * The proxy it came through, when that is not the visitor.
+       */
+      via?: (string | null);
+    };
+    /**
+     * What kind of public request a [`TrafficEntry`] was.
+     */
+    TrafficKind: "web" | "rest" | "grpc";
+    /**
      * How a station is reached, as a form submits it.
      */
     TransportInput: {
