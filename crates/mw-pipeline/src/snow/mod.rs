@@ -73,7 +73,7 @@ pub mod threshold;
 pub mod totals;
 pub mod units;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -135,6 +135,19 @@ pub const RATE_LAG: Duration = Duration::from_secs(1800);
 ///
 /// `bucket BETWEEN past_ts - interval '2 minutes' AND past_ts + interval '2 minutes'`.
 pub const RATE_TOLERANCE: Duration = Duration::from_secs(120);
+
+/// How recently the walk must have counted snowfall for the rate to be anything but zero.
+///
+/// The rate's half-hour delta has no noise floor of its own, and a sonic gauge drifts a
+/// centimetre in half an hour on a clear night. The walk's thresholds are the noise floor
+/// the totals already trust, and once a storm has cleared them every new high counts at
+/// once, so a storm in progress has an increment in every hour of it.
+///
+/// Not Go's: `calculate_current_snowfall_rate` reports the delta whatever the walk made of
+/// it. The cost is a rate of zero until a storm clears the thresholds, up to an inch in.
+/// The gate needs increments that are current, so a gauge whose derivation is failing or
+/// has never run gets the delta ungated, as Go would serve it.
+pub const RATE_COUNTED_WITHIN: Duration = Duration::from_secs(3600);
 
 /// How old a sample must be before what the walk made of it is final.
 ///
@@ -522,6 +535,7 @@ fn depth_spec(gauges: Arc<[Gauge]>) -> Result<ComponentSpec, SnowPlanError> {
                     store,
                     clock: Arc::new(SystemClock),
                     attempted: Mutex::default(),
+                    failing: Mutex::default(),
                 })
             }
         }),
@@ -590,6 +604,8 @@ struct Depth {
     /// paces it to once per [`DERIVE_EVERY`]. In memory only: a stored instant would have to
     /// be trusted against the clock, and one in the future would stop the derivation.
     attempted: Mutex<HashMap<StationKey, DateTime<Utc>>>,
+    /// The gauges whose last derivation failed, whose increments may be behind the clock.
+    failing: Mutex<HashSet<StationKey>>,
 }
 
 impl std::fmt::Debug for Depth {
@@ -669,10 +685,18 @@ impl Depth {
         let derived = self.derive(gauge, now).await;
         // Summed even when the derivation failed: the increments already stored are still
         // the counted snowfall, and the windows over them move with the clock.
-        let (snowfall, failed) = match (derived, self.snowfall(gauge, now).await) {
-            (Ok(()), Ok(snowfall)) => (snowfall, None),
-            (Err(e), Ok(snowfall)) => (snowfall, Some(e)),
-            (Ok(()), Err(e)) | (Err(e), Err(_)) => (SnowPatch::NOTHING, Some(e)),
+        let (snowfall, falling, failed) = match (derived, self.snowfall(gauge, now).await) {
+            (Ok(()), Ok((snowfall, falling))) => (snowfall, falling, None),
+            (Err(e), Ok((snowfall, _))) => (snowfall, None, Some(e)),
+            (Ok(()), Err(e)) | (Err(e), Err(_)) => (SnowPatch::NOTHING, None, Some(e)),
+        };
+        // Zero when the walk has counted nothing recently: a rise the totals call noise is
+        // not snowfall here either. Ungated when the increments are not current
+        // ([`RATE_COUNTED_WITHIN`]).
+        let falling = falling.filter(|_| !self.is_failing(&gauge.key));
+        let fall_rate = match falling {
+            Some(false) => fall_rate.map(|_| 0.0),
+            Some(true) | None => fall_rate,
         };
         Ok((
             SnowPatch {
@@ -692,6 +716,26 @@ impl Depth {
         if !self.due(&gauge.key, now) {
             return Ok(());
         }
+        let result = self.derive_pass(gauge, now).await;
+        if let Ok(mut failing) = self.failing.lock() {
+            if result.is_ok() {
+                failing.remove(&gauge.key);
+            } else {
+                failing.insert(gauge.key.clone());
+            }
+        }
+        result
+    }
+
+    /// Whether this gauge's last derivation failed.
+    fn is_failing(&self, station: &StationKey) -> bool {
+        self.failing
+            .lock()
+            .map_or(true, |failing| failing.contains(station))
+    }
+
+    /// One derivation pass: [`Self::derive`] once it is due.
+    async fn derive_pass(&self, gauge: &Gauge, now: DateTime<Utc>) -> Result<(), StoreError> {
         let stored = self.cache.walk_checkpoint(&gauge.key).await?;
         let (checkpoint, walk) = match stored {
             Some(c) => (
@@ -814,17 +858,23 @@ impl Depth {
         !recent
     }
 
-    /// The five snowfall totals, from the counted increments.
+    /// The five snowfall totals, from the counted increments, and whether any was counted
+    /// within [`RATE_COUNTED_WITHIN`] — `None` for a gauge never derived, which has no
+    /// increments to say.
     ///
     /// `NOTHING` for a gauge whose increments have never been derived, which leaves the
     /// stored totals alone and writes no row for a gauge that has never reported. Once they
     /// have been, every total is known, and a window nothing fell in is a zero.
-    async fn snowfall(&self, gauge: &Gauge, now: DateTime<Utc>) -> Result<SnowPatch, StoreError> {
+    async fn snowfall(
+        &self,
+        gauge: &Gauge,
+        now: DateTime<Utc>,
+    ) -> Result<(SnowPatch, Option<bool>), StoreError> {
         let (Some(midnight), Some(season)) = (
             units::local_midnight(now, gauge.zone),
             units::season_start(now, gauge.zone),
         ) else {
-            return Ok(SnowPatch::NOTHING);
+            return Ok((SnowPatch::NOTHING, None));
         };
         // The operator's correction for snow that fell before the gauge measured it, and
         // only if it belongs to this season ([`SeasonAdjustment::within`]).
@@ -835,10 +885,13 @@ impl Depth {
         if self.cache.walk_checkpoint(&gauge.key).await?.is_none() {
             // Never derived, so nothing is known -- except the correction, which does not
             // depend on the sensor (the deployed-late case it exists for).
-            return Ok(SnowPatch {
-                season: added_in.map(units::serving_from_inches),
-                ..SnowPatch::NOTHING
-            });
+            return Ok((
+                SnowPatch {
+                    season: added_in.map(units::serving_from_inches),
+                    ..SnowPatch::NOTHING
+                },
+                None,
+            ));
         }
         let h72 = now - chrono::Duration::hours(72);
         let rows = self
@@ -858,7 +911,10 @@ impl Depth {
             // The same rounding as the other four, so the five cannot disagree by a tenth.
             None => units::serving_inches(season_mm),
         };
-        Ok(SnowPatch {
+        let recent = now
+            - chrono::Duration::from_std(RATE_COUNTED_WITHIN).unwrap_or(chrono::Duration::hours(1));
+        let falling = counted.iter().any(|&(at, _)| at >= recent);
+        let patch = SnowPatch {
             today: Some(units::serving_inches(totals::since(&counted, midnight))),
             last24: Some(units::serving_inches(totals::since(
                 &counted,
@@ -868,7 +924,8 @@ impl Depth {
             storm: Some(units::serving_inches(totals::storm(&counted, now))),
             season: Some(season_in),
             ..SnowPatch::NOTHING
-        })
+        };
+        Ok((patch, Some(falling)))
     }
 }
 
@@ -923,6 +980,8 @@ async fn banded(
 ///
 /// Positive-only, which is Go's: `if snowfall_30min <= 0 then return 0`. A decreasing depth
 /// is settling, not negative snowfall, and the rate is a rate **of snowfall**.
+///
+/// The caller zeroes it unless the walk counted snowfall within [`RATE_COUNTED_WITHIN`].
 fn rate(minutes: &[MeanBucket], now: DateTime<Utc>) -> Option<f32> {
     let fresh_from = now - RATE_FRESH;
     let current = minutes

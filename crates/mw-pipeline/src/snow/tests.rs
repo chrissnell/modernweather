@@ -629,6 +629,7 @@ fn depth_body(series: Series, cache: Arc<Cache>) -> Depth {
         store: Arc::new(series) as Arc<dyn ReadingStore>,
         clock: Arc::new(TestClock::new(now())),
         attempted: Mutex::default(),
+        failing: Mutex::default(),
     }
 }
 
@@ -875,6 +876,85 @@ mod driven {
         assert_eq!(patch.season, Some(2.4));
     }
 
+    /// A gauge drifting upward on a clear night has a rate of zero: the walk counted
+    /// nothing, so the half-hour delta is noise. Suncrest, 2026-12-21: 126 to 135 mm in
+    /// twenty-five minutes with no snow, served as 0.2"/hr.
+    #[tokio::test]
+    async fn a_drifting_gauge_with_nothing_counted_has_a_rate_of_zero() {
+        let minutes = buckets(
+            now() - chrono::Duration::minutes(59),
+            chrono::Duration::minutes(1),
+            &(0..60)
+                .map(|i| Some(126.0 + f64::from(i) * 0.2))
+                .collect::<Vec<_>>(),
+        );
+        assert!(
+            rate(&minutes, now()).is_some_and(|r| r > 0.0),
+            "the delta alone reads as snowfall"
+        );
+        let cache = Arc::new(Cache::default());
+        cache.counted(now(), &[(now() - chrono::Duration::hours(2), 30.0)]);
+        let series = Series::default().with(BucketLevel::Minute, minutes);
+        depth_body(series, Arc::clone(&cache))
+            .tick(&cx())
+            .await
+            .expect("a successful occurrence");
+
+        let patch = cache.only_patch();
+        assert_eq!(
+            patch.fall_rate,
+            Some(0.0),
+            "nothing counted in the last hour"
+        );
+        assert_eq!(patch.last24, Some(1.2), "and the totals are untouched");
+    }
+
+    /// Snowfall the walk counted within the hour lets the half-hour delta through.
+    #[tokio::test]
+    async fn a_rate_with_snowfall_counted_in_the_last_hour_is_the_delta() {
+        let minutes = buckets(
+            now() - chrono::Duration::minutes(59),
+            chrono::Duration::minutes(1),
+            &(0..60)
+                .map(|i| Some(if i < 30 { 200.0 } else { 254.0 }))
+                .collect::<Vec<_>>(),
+        );
+        let expected = rate(&minutes, now());
+        assert!(expected.is_some_and(|r| r > 0.0));
+        let cache = Arc::new(Cache::default());
+        cache.counted(now(), &[(now() - chrono::Duration::minutes(20), 54.0)]);
+        let series = Series::default().with(BucketLevel::Minute, minutes);
+        depth_body(series, Arc::clone(&cache))
+            .tick(&cx())
+            .await
+            .expect("a successful occurrence");
+
+        assert_eq!(cache.only_patch().fall_rate, expected);
+    }
+
+    /// The gate's window is the last hour: an increment 59 minutes ago opens it and one 61
+    /// minutes ago does not. A gauge never derived has no increments to say either way.
+    #[tokio::test]
+    async fn the_rate_gate_is_snowfall_counted_in_the_last_hour() {
+        let falling = |ago: i64| async move {
+            let cache = Arc::new(Cache::default());
+            cache.counted(now(), &[(now() - chrono::Duration::minutes(ago), 20.0)]);
+            depth_body(Series::default(), cache)
+                .snowfall(&gauge("snowgauge"), now())
+                .await
+                .expect("a successful read")
+                .1
+        };
+        assert_eq!(falling(59).await, Some(true));
+        assert_eq!(falling(61).await, Some(false));
+        let never = depth_body(Series::default(), Arc::new(Cache::default()))
+            .snowfall(&gauge("snowgauge"), now())
+            .await
+            .expect("a successful read")
+            .1;
+        assert_eq!(never, None);
+    }
+
     fn depth_for(gauge: Gauge, series: Series, cache: &Arc<Cache>, clock: &TestClock) -> Depth {
         Depth {
             gauges: Arc::from(vec![gauge]),
@@ -882,6 +962,7 @@ mod driven {
             store: Arc::new(series) as Arc<dyn ReadingStore>,
             clock: Arc::new(clock.clone()),
             attempted: Mutex::default(),
+            failing: Mutex::default(),
         }
     }
 
@@ -1345,6 +1426,7 @@ mod driven {
             store: Arc::clone(&store) as Arc<dyn ReadingStore>,
             clock: Arc::new(TestClock::new(now())),
             attempted: Mutex::default(),
+            failing: Mutex::default(),
         };
         body.tick(&cx()).await.expect("a successful occurrence");
         let asked = store.asked();
@@ -1385,6 +1467,7 @@ mod driven {
             store: Arc::clone(&store) as Arc<dyn ReadingStore>,
             clock: Arc::new(clock.clone()),
             attempted: Mutex::default(),
+            failing: Mutex::default(),
         };
         let depth_reads = || {
             store
@@ -1419,6 +1502,7 @@ mod driven {
             store: Arc::clone(&store) as Arc<dyn ReadingStore>,
             clock: Arc::new(TestClock::new(now())),
             attempted: Mutex::default(),
+            failing: Mutex::default(),
         };
         body.tick(&cx()).await.expect("a successful occurrence");
         let asked = store.asked();
@@ -1790,6 +1874,7 @@ mod driven {
                 .map(|i| Some(if i < 30 { 200.0 } else { 254.0 }))
                 .collect::<Vec<_>>(),
         );
+        let minutes_for_rate = minutes.clone();
         let series = Series {
             broken_readings: true,
             ..Series::default()
@@ -1815,7 +1900,12 @@ mod driven {
 
         let patch = cache.only_patch();
         assert_eq!(patch.depth, Some(10.0));
-        assert!(patch.fall_rate.is_some());
+        assert_eq!(
+            patch.fall_rate,
+            rate(&minutes_for_rate, now()),
+            "ungated: there are no current increments to gate it on"
+        );
+        assert!(patch.fall_rate.is_some_and(|r| r > 0.0));
         assert!(patch.source_through.is_some());
         assert_eq!(patch.last24, None, "never derived, so no total is claimed");
         assert_eq!(cache.derivations(), 0);
@@ -1921,6 +2011,7 @@ mod driven {
             .snowfall(&gauge, now())
             .await
             .expect("a successful read")
+            .0
     }
 
     /// **It stops at the season boundary**, which is the whole reason the amount carries an
@@ -2005,7 +2096,8 @@ mod driven {
         let patch = depth_body(Series::default(), empty)
             .snowfall(&corrected, now())
             .await
-            .expect("a successful read");
+            .expect("a successful read")
+            .0;
         assert_eq!(
             patch,
             SnowPatch {
@@ -2193,7 +2285,8 @@ mod driven {
         let patch = depth_body(Series::default(), fresh)
             .snowfall(&gauge("snowgauge"), now())
             .await
-            .expect("a successful read");
+            .expect("a successful read")
+            .0;
         assert_eq!(patch, SnowPatch::NOTHING);
     }
 }
