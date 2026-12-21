@@ -2,14 +2,14 @@ import { test, expect } from './fixtures';
 
 /**
  * `System → Traffic`: a request to the public listener shows up live, under the visitor's
- * forwarded address, and the type filter hides it.
+ * forwarded address and the app's version, and the type and client filters hide it.
  *
  * Sent from 127.0.0.1, which is a private peer, so its `CF-Connecting-IP` is believed --
  * the same path a request through a Cloudflare Tunnel takes.
  */
 const PUBLIC = `http://127.0.0.1:${Number(process.env.MW_E2E_PUBLIC_PORT ?? 8080)}`;
 
-test('a public request appears live and the type filter hides it', async ({ signedIn, page }) => {
+test('a public request appears live with its client, and the filters hide it', async ({ signedIn, page }) => {
   void signedIn;
   await page.goto('/system/traffic');
   await expect(page.getByRole('heading', { name: 'Traffic', level: 1 })).toBeVisible();
@@ -25,7 +25,10 @@ test('a public request appears live and the type filter hides it', async ({ sign
       async () => {
         try {
           const res = await page.request.get(`${PUBLIC}${probe}?key=secret`, {
-            headers: { 'CF-Connecting-IP': '198.51.100.7' }
+            headers: {
+              'CF-Connecting-IP': '198.51.100.7',
+              'User-Agent': 'SuncrestWeather/1.10.0.4'
+            }
           });
           return res.status();
         } catch {
@@ -41,8 +44,14 @@ test('a public request appears live and the type filter hides it', async ({ sign
   await expect(row).toBeVisible();
   await expect(row).toContainText('198.51.100.7');
   await expect(row).toContainText('404');
+  await expect(row).toContainText('SuncrestWeather 1.10.0 (build 4)');
   // The query string is never recorded.
   await expect(list).not.toContainText('secret');
+
+  await page.getByRole('button', { name: 'App', exact: true }).click();
+  await expect(row).toHaveCount(0);
+  await page.getByRole('button', { name: 'App', exact: true }).click();
+  await expect(row).toBeVisible();
 
   await page.getByRole('button', { name: 'Website' }).click();
   await expect(row).toHaveCount(0);

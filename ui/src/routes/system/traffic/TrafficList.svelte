@@ -6,7 +6,7 @@
   import { tick } from 'svelte';
   import { system as copy } from '$lib/copy';
   import { clock } from '$lib/format';
-  import { tone, type TrafficEntry } from '$lib/sse/traffic';
+  import { client, tone, type TrafficEntry } from '$lib/sse/traffic';
 
   interface Props {
     rows: TrafficEntry[];
@@ -40,13 +40,18 @@
     return s < 60 ? copy.traffic.took.s(s) : copy.traffic.took.min(Math.round(s / 60));
   }
 
+  /** The client in words; an app's build goes after its version, where a cut loses it first. */
+  function who(r: TrafficEntry): { kind: string; name: string; build?: string } {
+    const c = client(r.user_agent);
+    if (!c) return { kind: 'other', name: copy.traffic.noClient };
+    if (c.kind === 'app' && c.version && c.build) {
+      return { kind: 'app', name: `${c.name} ${c.version}`, build: copy.traffic.build(c.build) };
+    }
+    return c;
+  }
+
   function detail(r: TrafficEntry): string {
-    return [
-      r.host ? `${r.host} (${r.ip})` : r.ip,
-      r.via ? copy.traffic.via(r.via) : null,
-      r.site,
-      r.user_agent
-    ]
+    return [r.host ? `${r.host} (${r.ip})` : r.ip, r.via ? copy.traffic.via(r.via) : null, r.site]
       .filter(Boolean)
       .join('\n');
   }
@@ -66,15 +71,20 @@
     <span>{copy.traffic.columns.ts}</span>
     <span>{copy.traffic.columns.from}</span>
     <span>{copy.traffic.columns.kind}</span>
+    <span>{copy.traffic.columns.client}</span>
     <span>{copy.traffic.columns.path}</span>
     <span>{copy.traffic.columns.result}</span>
     <span class="num">{copy.traffic.columns.took}</span>
   </div>
   {#each rows as r (r.id)}
+    {@const c = who(r)}
     <div class="row">
       <span class="ts">{clock(r.ts)}</span>
       <span class="from" title={detail(r)}>{r.host ?? r.ip}</span>
       <span class="kind">{copy.traffic.kinds[r.kind]}</span>
+      <span class="client c-{c.kind}" title={r.user_agent ?? undefined}
+        >{c.name}{#if c.build}{" "}<span class="build">{c.build}</span>{/if}</span
+      >
       <span class="path" title={r.path}>
         {#if r.kind !== 'grpc'}<span class="method">{r.method}</span>{/if}{r.path}
       </span>
@@ -97,7 +107,7 @@
   }
   .row {
     display: grid;
-    grid-template-columns: 6.5rem minmax(7rem, 16rem) 6.5rem minmax(0, 1fr) 7rem 4.5rem;
+    grid-template-columns: 6.5rem minmax(7rem, 1fr) 6rem minmax(8rem, 1.6fr) minmax(0, 2fr) 6rem 4.5rem;
     gap: 0 var(--space-3);
     padding: 2px var(--space-3);
   }
@@ -126,11 +136,25 @@
     white-space: nowrap;
   }
   .from,
+  .client,
   .path {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .client {
+    color: var(--ink-2);
+  }
+  .c-app {
+    color: var(--ink);
+  }
+  .build {
+    color: var(--ink-3);
+  }
+  .c-bot,
+  .c-other {
+    color: var(--ink-3);
   }
   .method {
     margin-right: 0.5em;
@@ -167,7 +191,8 @@
       grid-column: 3;
       grid-row: 1;
     }
-    .path {
+    .path,
+    .client {
       grid-column: 1 / -1;
     }
   }

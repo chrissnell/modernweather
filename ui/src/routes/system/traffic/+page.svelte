@@ -9,6 +9,7 @@
   import { isStale } from '$lib/sse/machine';
   import {
     matchesTraffic,
+    type ClientKind,
     TRAFFIC_CAP,
     type TrafficEntry,
     type TrafficKind
@@ -17,8 +18,15 @@
   import TrafficList from './TrafficList.svelte';
 
   const KINDS: TrafficKind[] = ['web', 'rest', 'grpc'];
+  const CLIENTS: ClientKind[] = ['browser', 'app', 'bot', 'other'];
 
   let shown = $state<Record<TrafficKind, boolean>>({ web: true, rest: true, grpc: true });
+  let clients = $state<Record<ClientKind, boolean>>({
+    browser: true,
+    app: true,
+    bot: true,
+    other: true
+  });
   let search = $state('');
   let paused = $state(false);
   let follow = $state(true);
@@ -26,6 +34,7 @@
 
   const filter = $derived({
     kinds: new Set(KINDS.filter((k) => shown[k])),
+    clients: new Set(CLIENTS.filter((c) => clients[c])),
     search
   });
   // Pause freezes the list, not the connection: rows keep arriving and resuming shows them.
@@ -55,6 +64,18 @@
         onclick={() => (shown[k] = !shown[k])}
       >
         {copy.traffic.kinds[k]}
+      </button>
+    {/each}
+  </div>
+  <div class="kinds" role="group" aria-label={copy.traffic.columns.client}>
+    {#each CLIENTS as c (c)}
+      <button
+        class="btn btn-sm chip"
+        type="button"
+        aria-pressed={clients[c]}
+        onclick={() => (clients[c] = !clients[c])}
+      >
+        {copy.traffic.clients[c]}
       </button>
     {/each}
   </div>

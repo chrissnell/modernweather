@@ -46,11 +46,14 @@ export type TrafficKind = TrafficEntry['kind'];
 
 export interface TrafficFilter {
   readonly kinds: ReadonlySet<TrafficKind>;
+  /** Who sent it; a request with no User-Agent counts as `other`. */
+  readonly clients: ReadonlySet<ClientKind>;
   readonly search: string;
 }
 
 export function matchesTraffic(row: TrafficEntry, filter: TrafficFilter): boolean {
   if (!filter.kinds.has(row.kind)) return false;
+  if (!filter.clients.has(client(row.user_agent)?.kind ?? 'other')) return false;
   const q = filter.search.trim().toLowerCase();
   if (!q) return true;
   return [row.path, row.ip, row.host ?? '', row.user_agent ?? '', row.site ?? ''].some((s) =>
@@ -65,4 +68,66 @@ export function tone(row: TrafficEntry): 'success' | 'warning' | 'danger' | 'neu
   if (row.status >= 500) return 'danger';
   if (row.status >= 400) return 'warning';
   return 'success';
+}
+
+export type ClientKind = 'browser' | 'app' | 'bot' | 'other';
+
+export interface Client {
+  kind: ClientKind;
+  /** Short words for the row, e.g. "Safari, iPhone" or "SuncrestWeather 1.10.0 (build 4)". */
+  name: string;
+  /** The app's version and build, when `kind` is `app`. */
+  version?: string;
+  build?: string;
+}
+
+// The iOS and watch apps send one token, "Name/version.build" (ClientIdentity.swift in
+// RemoteWeather-iOS), on REST and gRPC alike: a single word and a four-part number.
+const APP = /^([A-Za-z][A-Za-z0-9]*)\/(\d+\.\d+\.\d+)\.(\d+)$/;
+const BOT = /([A-Za-z][\w-]*(?:bot|crawler|spider|crawl))\b/i;
+const BROWSERS: [RegExp, string][] = [
+  [/\bEdgi?A?\//, 'Edge'],
+  [/\b(?:OPR|Opera)\//, 'Opera'],
+  [/\b(?:Firefox|FxiOS)\//, 'Firefox'],
+  [/\bSamsungBrowser\//, 'Samsung Internet'],
+  [/\b(?:Chrome|CriOS)\//, 'Chrome'],
+  [/\bVersion\/[\d.]+.*\bSafari\//, 'Safari']
+];
+const DEVICES: [RegExp, string][] = [
+  [/\biPhone\b/, 'iPhone'],
+  [/\biPad\b/, 'iPad'],
+  [/\bAndroid\b/, 'Android'],
+  [/\bCrOS\b/, 'ChromeOS'],
+  [/\bWindows\b/, 'Windows'],
+  [/\bMacintosh\b/, 'Mac'],
+  [/\bLinux\b/, 'Linux']
+];
+
+/** Who sent a request, read from its User-Agent. `null` when it sent none. */
+export function client(userAgent: string | null | undefined): Client | null {
+  const ua = userAgent?.trim();
+  if (!ua) return null;
+  const app = APP.exec(ua);
+  if (app) {
+    return { kind: 'app', name: app[1], version: app[2], build: app[3] };
+  }
+  const bot = BOT.exec(ua);
+  if (bot) return { kind: 'bot', name: bot[1] };
+  if (ua.startsWith('Mozilla/')) {
+    const browser = BROWSERS.find(([re]) => re.test(ua))?.[1];
+    const device = DEVICES.find(([re]) => re.test(ua))?.[1];
+    if (browser || device) {
+      return {
+        kind: 'browser',
+        name: [browser, device].filter(Boolean).join(', ')
+      };
+    }
+  }
+  // Anything else by its first word, e.g. "curl 8.5.0".
+  const [word] = ua.split(/\s/, 1);
+  const slash = word.indexOf('/');
+  return {
+    kind: 'other',
+    name: slash > 0 ? `${word.slice(0, slash)} ${word.slice(slash + 1)}` : word
+  };
 }
