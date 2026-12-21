@@ -63,8 +63,10 @@ impl TrafficSource for Traffic {
 
     fn follow(&self) -> Pin<Box<dyn Stream<Item = TrafficEvent> + Send>> {
         // A lag is the hub falling behind a burst of requests. The rows it missed are
-        // still in the ring, so the next page open shows them; the live view skips them
-        // rather than stalling.
-        Box::pin(BroadcastStream::new(self.0.subscribe()).filter_map(|e| e.ok().map(event)))
+        // still in the ring, so it is answered with a resync: every page re-reads the ring.
+        Box::pin(BroadcastStream::new(self.0.subscribe()).map(|e| match e {
+            Ok(e) => event(e),
+            Err(_) => TrafficEvent::Resync,
+        }))
     }
 }

@@ -1595,3 +1595,91 @@ async fn no_response_carries_a_credential() {
 
     terminate(&mut child).await;
 }
+
+/// Read an open SSE response until `done` holds for everything read so far.
+async fn read_until(socket: &mut TcpStream, seen: &mut String, done: impl Fn(&str) -> bool) {
+    let mut buf = [0u8; 8192];
+    while !done(seen) {
+        let n = tokio::time::timeout(PATIENCE, socket.read(&mut buf))
+            .await
+            .unwrap_or_else(|_| panic!("the stream went quiet; it said:\n{seen}"))
+            .expect("the stream is readable");
+        assert!(n > 0, "the server closed the stream; it said:\n{seen}");
+        seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+}
+
+/// `System → Traffic` end to end: a browser subscribed to `traffic` gets the record's
+/// snapshot on open, then a request to the **public** port live, under the visitor address
+/// a private proxy forwarded and without its query string. A request to the management API
+/// is never recorded.
+#[tokio::test]
+async fn the_traffic_channel_shows_public_requests_and_not_management_ones() {
+    let scratch = Scratch::new("traffic");
+    let config = scratch.path("config.db");
+    let notify = scratch.path("notify.sock");
+    let (http, grpc, mgmt) = free_ports().await;
+    configure(&config, http, grpc, mgmt).await;
+    let socket = notify_socket(&notify);
+    let mut child = spawn(&config, &notify);
+    wait_ready(&socket).await;
+
+    let mut events = TcpStream::connect(("127.0.0.1", mgmt))
+        .await
+        .expect("the management API is listening");
+    let head = format!(
+        "GET /api/v1/events?channels=components,traffic HTTP/1.1\r\nHost: localhost\r\n\
+         Accept: text/event-stream\r\nCookie: {}\r\nX-MW-Request: 1\r\n\r\n",
+        session_cookie()
+    );
+    events
+        .write_all(head.as_bytes())
+        .await
+        .expect("the stream request is written");
+    let mut seen = String::new();
+    read_until(&mut events, &mut seen, |s| s.contains("event: caught_up")).await;
+    assert!(seen.contains("event: traffic"), "{seen}");
+    assert!(seen.contains(r#""kind":"snapshot""#), "{seen}");
+
+    // Management traffic, which must not appear.
+    let (status, _) = request(mgmt, "GET", "/api/v1/system/info", None).await;
+    assert_eq!(status, 200);
+
+    // A public request through a "proxy" on loopback.
+    let mut public = TcpStream::connect(("127.0.0.1", http))
+        .await
+        .expect("the public listener is listening");
+    public
+        .write_all(
+            b"GET /traffic-probe?key=secret HTTP/1.1\r\nHost: localhost\r\n\
+              CF-Connecting-IP: 198.51.100.7\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .expect("the public request is written");
+    let mut response = String::new();
+    tokio::time::timeout(PATIENCE, public.read_to_string(&mut response))
+        .await
+        .expect("the public response arrived")
+        .expect("the public response is read");
+
+    read_until(&mut events, &mut seen, |s| s.contains("/traffic-probe")).await;
+    let row = seen
+        .lines()
+        .find(|l| l.contains("/traffic-probe"))
+        .expect("the request's frame");
+    assert!(row.contains(r#""kind":"request""#), "{row}");
+    assert!(row.contains(r#""ip":"198.51.100.7""#), "{row}");
+    assert!(row.contains(r#""via":"127.0.0.1""#), "{row}");
+    assert!(row.contains(r#""kind":"web""#), "{row}");
+    assert!(
+        !seen.contains("secret"),
+        "the query string was recorded: {seen}"
+    );
+    assert!(
+        !seen.contains("/api/v1/system/info"),
+        "a management request was recorded: {seen}"
+    );
+
+    drop(events);
+    terminate(&mut child).await;
+}

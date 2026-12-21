@@ -471,6 +471,7 @@
           "events"
         ],
         "summary": "§5.1's in-stream channel change, so a route change does not drop the connection.",
+        "description": "Gaining `logs` or `traffic` this way starts mid-stream: their backfill and snapshot are\nsent only when a connection opens, so a client that wants them reopens instead.",
         "operationId": "post_event_channels",
         "parameters": [
           {

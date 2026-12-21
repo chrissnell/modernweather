@@ -1585,6 +1585,9 @@ async fn get_events(
 }
 
 /// §5.1's in-stream channel change, so a route change does not drop the connection.
+///
+/// Gaining `logs` or `traffic` this way starts mid-stream: their backfill and snapshot are
+/// sent only when a connection opens, so a client that wants them reopens instead.
 #[utoipa::path(
     post,
     path = "/api/v1/events/{stream_id}/channels",

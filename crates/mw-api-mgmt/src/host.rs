@@ -190,6 +190,8 @@ pub enum TrafficEvent {
         /// Its name.
         host: String,
     },
+    /// The follower fell behind and missed events: resend the whole record.
+    Resync,
 }
 
 /// The public listener's request record, as this crate needs it.

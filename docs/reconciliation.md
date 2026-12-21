@@ -4457,7 +4457,8 @@ the thread. Separately, recording when a streaming response ends, and reading gR
 *What was chosen.* `hickory-resolver` 0.26 with its default features (`system-config`,
 `tokio`), used only by `mw_http::traffic::SystemLookup`: one attempt, 2 s timeout, at most
 32 lookups in flight, run as a process-level future beside `observe`. And `http-body` 1,
-which axum and hyper already compile in, used only by `mw_http::traffic::Tracked`.
+which axum and hyper already compile in, used only in `mw_http::traffic`, to wrap a
+response body (`Tracked`) and read its length hint.
 
 *What that leaves.* A machine with no `/etc/resolv.conf` records requests without names and
 says so once at start.

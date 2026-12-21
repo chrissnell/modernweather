@@ -12,6 +12,15 @@ export function applyTraffic(rows: TrafficEntry[], frame: TrafficFrame): Traffic
     case 'snapshot':
       return frame.entries.slice(-TRAFFIC_CAP);
     case 'request': {
+      // The server subscribes before it takes the snapshot, so a request in both arrives
+      // twice. Rows are keyed by id, and a repeated key breaks the list: keep one. Not
+      // only the last row -- a row is written when its response ends, so ids are not in order.
+      const i = rows.findLastIndex((r) => r.id === frame.entry.id);
+      if (i >= 0) {
+        const next = rows.slice();
+        next[i] = frame.entry;
+        return next;
+      }
       const next = [...rows, frame.entry];
       return next.length > TRAFFIC_CAP ? next.slice(next.length - TRAFFIC_CAP) : next;
     }

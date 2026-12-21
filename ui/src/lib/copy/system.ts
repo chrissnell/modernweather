@@ -87,6 +87,26 @@ export const system = {
     resume: 'Resume',
     autoscroll: 'Follow',
     open: 'open',
+    ok: 'OK',
+    /** gRPC's own result codes, in words. Anything else reads as "Error (code n)". */
+    grpcResults: {
+      1: 'Cancelled',
+      3: 'Bad request',
+      4: 'Timed out',
+      5: 'Not found',
+      7: 'Not allowed',
+      8: 'Too busy',
+      12: 'Not supported',
+      13: 'Server error',
+      14: 'Unavailable',
+      16: 'Not signed in'
+    } as Record<number, string>,
+    grpcError: (code: number) => `Error (code ${code})`,
+    took: {
+      ms: (n: number) => `${n} ms`,
+      s: (n: number) => `${n.toFixed(1)} s`,
+      min: (n: number) => `${n} min`
+    },
     via: (proxy: string) => `Came through ${proxy}`,
     empty: 'No one has visited since the app started.',
     emptyFiltered: 'Nothing matches these filters.',

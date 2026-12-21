@@ -47,6 +47,7 @@ use std::sync::{Arc, Mutex};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use mw_component::ComponentControl;
 use tokio::sync::broadcast;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt as _};
 
@@ -223,9 +224,11 @@ enum TrafficFrame<'a> {
 }
 
 impl TrafficFrame<'_> {
-    fn of(event: &crate::host::TrafficEvent) -> TrafficFrame<'_> {
+    /// `None` for [`crate::host::TrafficEvent::Resync`], which is answered with a snapshot.
+    fn of(event: &crate::host::TrafficEvent) -> Option<TrafficFrame<'_>> {
         use crate::host::TrafficEvent as E;
-        match event {
+        Some(match event {
+            E::Resync => return None,
             E::Request(entry) => TrafficFrame::Request { entry },
             E::Finished {
                 id,
@@ -237,13 +240,33 @@ impl TrafficFrame<'_> {
                 grpc_status: *grpc_status,
             },
             E::Named { ip, host } => TrafficFrame::Named { ip, host },
-        }
+        })
     }
 }
+
+/// The whole record as one `traffic` frame: what every open, and every catch-up after a
+/// lag, sends.
+fn traffic_snapshot(source: &dyn TrafficSource) -> Option<Frame> {
+    let entries = source.recent();
+    let data = serde_json::to_string(&TrafficFrame::Snapshot { entries: &entries }).ok()?;
+    Some(Frame {
+        id: None,
+        event: "traffic",
+        data,
+        channel: Channel::Traffic,
+    })
+}
+
+/// How many traffic frames a connection may fall behind before it is resent the snapshot.
+const TRAFFIC_BACKLOG: usize = 512;
 
 /// The hub: the broadcast, the replay ring, and the per-connection subscriptions.
 pub struct Hub {
     tx: broadcast::Sender<Arc<Frame>>,
+    /// Traffic's own broadcast. **Separate so a busy website cannot crowd [`Hub::tx`]**: on
+    /// one shared channel, every connection's receiver carries the site's request rate
+    /// whether it subscribed or not, and a slow one lags and loses component frames.
+    traffic_tx: broadcast::Sender<Arc<Frame>>,
     replay: Mutex<VecDeque<Arc<Frame>>>,
     next_id: AtomicU64,
     /// How many frames the replay ring has evicted, for the `gap` a resume reports.
@@ -291,8 +314,10 @@ impl Hub {
         // one connection, which [`connect`] turns into a `gap` -- the same record an
         // operator would see from a ring overflow, and the same sentence.
         let (tx, _) = broadcast::channel(1_024);
+        let (traffic_tx, _) = broadcast::channel(TRAFFIC_BACKLOG);
         Arc::new(Hub {
             tx,
+            traffic_tx,
             replay: Mutex::new(VecDeque::with_capacity(REPLAY.min(256))),
             next_id: AtomicU64::new(1),
             evicted: AtomicU64::new(0),
@@ -324,15 +349,10 @@ impl Hub {
         let _ = self.tx.send(frame);
     }
 
-    /// Broadcast a frame that is **not** kept for resume and carries no id. See
-    /// [`Channel::Traffic`].
-    fn send_unretained(&self, event: &'static str, channel: Channel, data: String) {
-        let _ = self.tx.send(Arc::new(Frame {
-            id: None,
-            event,
-            data,
-            channel,
-        }));
+    /// Broadcast a traffic frame: **not** kept for resume, no id, and on traffic's own
+    /// channel. See [`Channel::Traffic`].
+    fn send_traffic(&self, frame: Frame) {
+        let _ = self.traffic_tx.send(Arc::new(frame));
     }
 
     /// Whether any open connection wants `channel`, so nothing is serialised for nobody.
@@ -734,10 +754,21 @@ pub async fn observe(
                 }
             }
             Woke::Traffic(event) => {
-                if hub.wanted(Channel::Traffic) {
-                    if let Ok(data) = serde_json::to_string(&TrafficFrame::of(&event)) {
-                        hub.send_unretained("traffic", Channel::Traffic, data);
-                    }
+                if !hub.wanted(Channel::Traffic) {
+                    continue;
+                }
+                let frame = match TrafficFrame::of(&event) {
+                    Some(frame) => serde_json::to_string(&frame).ok().map(|data| Frame {
+                        id: None,
+                        event: "traffic",
+                        data,
+                        channel: Channel::Traffic,
+                    }),
+                    // This loop fell behind the record: what it missed is in the ring.
+                    None => sources.traffic.as_deref().and_then(traffic_snapshot),
+                };
+                if let Some(frame) = frame {
+                    hub.send_traffic(frame);
                 }
             }
             Woke::Readings => {
@@ -880,6 +911,9 @@ pub fn connect(
     // the cost is that a frame already reflected in the snapshot may arrive again, which
     // is a delta applied twice over the same value and therefore a no-op.
     let live_rx = hub.tx.subscribe();
+    // Before the snapshot too, for the same reason. A request in both arrives twice; the
+    // client keys rows by id and keeps one.
+    let traffic_rx = hub.traffic_tx.subscribe();
     // An opaque, per-connection id. Not a secret and not a UUID: it names one open
     // connection to the client that opened it, so the one property it needs is that two
     // live connections never collide. `issued` only ever goes up, which is what gives
@@ -938,16 +972,8 @@ pub fn connect(
     // Every open, resume or not: traffic frames are not in the replay ring (see
     // `Channel::Traffic`), so the snapshot is the only way a reconnect catches up.
     if request.channels.contains(&Channel::Traffic) {
-        if let Some(source) = &live.traffic {
-            let entries = source.recent();
-            if let Ok(data) = serde_json::to_string(&TrafficFrame::Snapshot { entries: &entries }) {
-                prologue.push(Frame {
-                    id: None,
-                    event: "traffic",
-                    data,
-                    channel: Channel::Traffic,
-                });
-            }
+        if let Some(frame) = live.traffic.as_deref().and_then(traffic_snapshot) {
+            prologue.push(frame);
         }
     }
 
@@ -962,7 +988,14 @@ pub fn connect(
         channel: Channel::Components,
     });
 
-    let live = BroadcastStream::new(live_rx);
+    let traffic_source = live.traffic.clone();
+    enum Tail {
+        Hub(Result<Arc<Frame>, BroadcastStreamRecvError>),
+        Traffic(Result<Arc<Frame>, BroadcastStreamRecvError>),
+    }
+    let live = BroadcastStream::new(live_rx)
+        .map(Tail::Hub)
+        .merge(BroadcastStream::new(traffic_rx).map(Tail::Traffic));
     let hub_for_filter = Arc::clone(&hub);
     let hub_for_filter2 = Arc::clone(&hub);
     let id_for_filter = stream_id;
@@ -975,20 +1008,27 @@ pub fn connect(
             // Hold the guard inside the stream so the subscription outlives exactly the
             // connection.
             let _ = &guard;
+            let wants = |c: Channel| hub_for_filter2.channels_for(&id_for_filter).contains(&c);
             match item {
-                Ok(frame) => {
-                    let wanted = hub_for_filter2.channels_for(&id_for_filter);
-                    if wanted.contains(&frame.channel) {
-                        Some(Ok(frame.to_event()))
-                    } else {
-                        None
-                    }
+                Tail::Hub(Ok(frame)) | Tail::Traffic(Ok(frame)) => {
+                    wants(frame.channel).then(|| Ok(frame.to_event()))
                 }
                 // §5.4 again, from the other direction: this browser could not keep up. The
                 // same record and the same sentence as a ring overflow, because to the
                 // operator it is the same fact.
-                Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(n)) => {
+                Tail::Hub(Err(BroadcastStreamRecvError::Lagged(n))) => {
                     Some(Ok(gap_frame("live", n).to_event()))
+                }
+                // Behind on traffic only: the record still holds what was missed, so the
+                // catch-up is a fresh snapshot rather than a gap in somebody's log.
+                Tail::Traffic(Err(BroadcastStreamRecvError::Lagged(_))) => {
+                    if !wants(Channel::Traffic) {
+                        return None;
+                    }
+                    traffic_source
+                        .as_deref()
+                        .and_then(traffic_snapshot)
+                        .map(|f| Ok(f.to_event()))
                 }
             }
         });
@@ -1148,12 +1188,22 @@ mod tests {
         );
         assert!(hub.wanted(Channel::Traffic));
 
-        let mut rx = hub.tx.subscribe();
-        hub.send_unretained("traffic", Channel::Traffic, "{}".into());
+        let mut main = hub.tx.subscribe();
+        let mut rx = hub.traffic_tx.subscribe();
+        hub.send_traffic(Frame {
+            id: None,
+            event: "traffic",
+            data: "{}".into(),
+            channel: Channel::Traffic,
+        });
         let frame = rx.try_recv().expect("broadcast");
         assert_eq!(frame.id, None);
         assert_eq!(frame.channel, Channel::Traffic);
         assert!(hub.lock_replay().is_empty(), "not kept for resume");
+        assert!(
+            main.try_recv().is_err(),
+            "not on the shared channel every connection reads"
+        );
         assert!(Channel::parse_list("components,traffic").is_ok());
     }
 
@@ -1175,14 +1225,41 @@ mod tests {
             site: None,
             user_agent: None,
         };
-        let json = |f: TrafficFrame<'_>| serde_json::to_value(f).expect("serialises");
+        let json = |f: Option<TrafficFrame<'_>>| {
+            serde_json::to_value(f.expect("a frame")).expect("serialises")
+        };
+        assert!(
+            TrafficFrame::of(&TrafficEvent::Resync).is_none(),
+            "answered with a snapshot"
+        );
         let request = json(TrafficFrame::of(&TrafficEvent::Request(entry.clone())));
         assert_eq!(request["kind"], "request");
         assert_eq!(request["entry"]["kind"], "grpc");
         assert_eq!(request["entry"]["via"], "10.42.0.17");
         assert!(request["entry"].get("duration_ms").is_none());
 
-        let snapshot = json(TrafficFrame::Snapshot { entries: &[entry] });
+        let snapshot = json(Some(TrafficFrame::Snapshot {
+            entries: std::slice::from_ref(&entry),
+        }));
+
+        struct One(TrafficEntry);
+        impl TrafficSource for One {
+            fn recent(&self) -> Vec<TrafficEntry> {
+                vec![self.0.clone()]
+            }
+            fn follow(
+                &self,
+            ) -> std::pin::Pin<Box<dyn tokio_stream::Stream<Item = TrafficEvent> + Send>>
+            {
+                Box::pin(tokio_stream::empty())
+            }
+        }
+        let frame = traffic_snapshot(&One(entry)).expect("a snapshot frame");
+        assert_eq!(
+            (frame.event, frame.channel, frame.id),
+            ("traffic", Channel::Traffic, None)
+        );
+        assert!(frame.data.contains(r#""kind":"snapshot""#));
         assert_eq!(snapshot["kind"], "snapshot");
         assert_eq!(snapshot["entries"][0]["id"], 7);
 

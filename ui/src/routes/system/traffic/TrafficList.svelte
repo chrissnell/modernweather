@@ -27,16 +27,17 @@
 
   function result(r: TrafficEntry): string {
     if (r.kind === 'grpc' && r.grpc_status != null) {
-      return r.grpc_status === 0 ? 'OK' : `gRPC ${r.grpc_status}`;
+      if (r.grpc_status === 0) return copy.traffic.ok;
+      return copy.traffic.grpcResults[r.grpc_status] ?? copy.traffic.grpcError(r.grpc_status);
     }
     return String(r.status);
   }
 
   function took(r: TrafficEntry): string {
     if (r.duration_ms == null) return copy.traffic.open;
-    if (r.duration_ms < 1_000) return `${r.duration_ms} ms`;
+    if (r.duration_ms < 1_000) return copy.traffic.took.ms(r.duration_ms);
     const s = r.duration_ms / 1_000;
-    return s < 60 ? `${s.toFixed(1)} s` : `${Math.round(s / 60)} min`;
+    return s < 60 ? copy.traffic.took.s(s) : copy.traffic.took.min(Math.round(s / 60));
   }
 
   function detail(r: TrafficEntry): string {
@@ -96,7 +97,7 @@
   }
   .row {
     display: grid;
-    grid-template-columns: 6.5rem minmax(7rem, 16rem) 6.5rem minmax(0, 1fr) 4.5rem 4.5rem;
+    grid-template-columns: 6.5rem minmax(7rem, 16rem) 6.5rem minmax(0, 1fr) 7rem 4.5rem;
     gap: 0 var(--space-3);
     padding: 2px var(--space-3);
   }
@@ -161,6 +162,10 @@
     .kind,
     .took {
       display: none;
+    }
+    .result {
+      grid-column: 3;
+      grid-row: 1;
     }
     .path {
       grid-column: 1 / -1;

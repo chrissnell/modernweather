@@ -34,6 +34,14 @@ describe('applyTraffic', () => {
     expect(rows[0].id).toBe(4);
   });
 
+  it('a request already held is not added twice', () => {
+    // The snapshot and the live tail overlap; ids arrive out of order.
+    const held = [row(7), row(5)];
+    const next = applyTraffic(held, { kind: 'request', entry: row(7, { status: 404 }) });
+    expect(next.map((r) => r.id)).toEqual([7, 5]);
+    expect(next[0].status).toBe(404);
+  });
+
   it('a finish patches its row by id and keeps an earlier gRPC status', () => {
     const open = row(9, { kind: 'grpc', duration_ms: undefined, grpc_status: 5 });
     const next = applyTraffic([row(8), open], { kind: 'finished', id: 9, duration_ms: 1200 });

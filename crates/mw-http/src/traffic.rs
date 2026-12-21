@@ -64,6 +64,21 @@ const NAME_CACHE: usize = 4_096;
 /// The longest `User-Agent` kept.
 const USER_AGENT_MAX: usize = 200;
 
+/// The longest path kept. A URI may be ~64 KB and anyone can send one; 500 of those in the
+/// ring, copied into every snapshot, is memory a small host does not have.
+const PATH_MAX: usize = 512;
+
+/// The longest `Host` kept: the longest a DNS name can be.
+const SITE_MAX: usize = 253;
+
+/// At most `max` characters of `s`, with an ellipsis when it was cut.
+fn clip(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        None => s.to_string(),
+        Some((end, _)) => format!("{}…", &s[..end]),
+    }
+}
+
 /// The response extension a mounted table stamps: which component answered.
 #[derive(Debug, Clone)]
 pub(crate) struct RouteOwner(pub(crate) Arc<str>);
@@ -137,6 +152,17 @@ pub enum Event {
 pub trait ReverseLookup: Send + Sync {
     /// The name for `ip`, or `None`.
     fn reverse(&self, ip: IpAddr) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>>;
+}
+
+/// No resolver: every address is nameless. What runs where the system has no resolver
+/// configuration, so addresses still leave the pending set and are cached as misses.
+#[derive(Debug, Clone, Copy)]
+pub struct NoLookup;
+
+impl ReverseLookup for NoLookup {
+    fn reverse(&self, _ip: IpAddr) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
+        Box::pin(std::future::ready(None))
+    }
 }
 
 /// The system's resolver, as configured in `/etc/resolv.conf`.
@@ -243,6 +269,16 @@ impl Recorder {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// A cached name for `ip`, without queueing anything.
+    fn cached_name(&self, ip: IpAddr) -> Option<Arc<str>> {
+        let names = lock(&self.names);
+        names
+            .cache
+            .get(&ip)
+            .filter(|c| c.until > Instant::now())
+            .and_then(|c| c.host.clone())
+    }
+
     /// A cached name for `ip`, or queue a lookup for it.
     fn name_for(&self, ip: IpAddr) -> Option<Arc<str>> {
         if is_private(ip) {
@@ -297,14 +333,13 @@ impl Recorder {
                 names.cache.retain(|_, c| c.until > now);
             }
             if names.cache.len() >= NAME_CACHE {
-                if let Some(oldest) = names
-                    .cache
-                    .iter()
-                    .min_by_key(|(_, c)| c.until)
-                    .map(|(ip, _)| *ip)
-                {
-                    names.cache.remove(&oldest);
-                }
+                // Still full of live entries: drop the oldest tenth in one pass, so the
+                // scan happens once per few hundred inserts rather than on every one.
+                let mut untils: Vec<Instant> = names.cache.values().map(|c| c.until).collect();
+                let cut = NAME_CACHE / 10;
+                let (_, cutoff, _) = untils.select_nth_unstable(cut);
+                let cutoff = *cutoff;
+                names.cache.retain(|_, c| c.until > cutoff);
             }
             let ttl = if host.is_some() { NAME_TTL } else { MISS_TTL };
             names.cache.insert(
@@ -413,8 +448,25 @@ pub fn is_private(ip: IpAddr) -> bool {
     }
 }
 
+/// An address as a proxy writes one: bare, `a.b.c.d:port`, `[v6]` or `[v6]:port`, and an
+/// IPv4-mapped IPv6 address as plain IPv4.
+fn parse_ip(s: &str) -> Option<IpAddr> {
+    let s = s.trim();
+    let ip = s.parse::<IpAddr>().ok().or_else(|| {
+        if let Some(rest) = s.strip_prefix('[') {
+            return rest.split(']').next()?.parse().ok();
+        }
+        // One colon is `v4:port`; more is a bare IPv6 address, which already failed.
+        let (host, port) = s.rsplit_once(':')?;
+        (!host.contains(':') && port.parse::<u16>().is_ok())
+            .then(|| host.parse().ok())
+            .flatten()
+    })?;
+    Some(ip.to_canonical())
+}
+
 fn header_ip(headers: &HeaderMap, name: &str) -> Option<IpAddr> {
-    headers.get(name)?.to_str().ok()?.trim().parse().ok()
+    parse_ip(headers.get(name)?.to_str().ok()?)
 }
 
 /// The visitor's address: the peer, unless the peer is private and names one.
@@ -422,8 +474,17 @@ fn header_ip(headers: &HeaderMap, name: &str) -> Option<IpAddr> {
 /// `CF-Connecting-IP` (Cloudflare, tunnel included), then `True-Client-IP`, then the
 /// right-most public entry of `X-Forwarded-For` (the one the nearest proxy of ours saw,
 /// which a client cannot forge by prepending), then `X-Real-IP`. From a public peer every
-/// one of these is ignored, so a visitor cannot choose its own address.
+/// one of these is ignored.
+///
+/// **Only as honest as the proxy in front.** Cloudflare overwrites `CF-Connecting-IP`, so
+/// behind it the address is the visitor's. Behind a proxy that passes those headers through
+/// untouched (an nginx or Traefik ingress with no Cloudflare), a visitor can send its own
+/// `CF-Connecting-IP` and be shown as anyone. That is acceptable for a display; it is why
+/// nothing else may read this address.
 pub fn client_addr(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    // A dual-stack socket reports IPv4 visitors as `::ffff:a.b.c.d`; shown and looked up as
+    // IPv4, or no IPv4 visitor would ever be named.
+    let peer = peer.to_canonical();
     if !is_private(peer) {
         return peer;
     }
@@ -435,7 +496,7 @@ pub fn client_addr(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
                 .iter()
                 .filter_map(|v| v.to_str().ok())
                 .flat_map(|v| v.split(','))
-                .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+                .filter_map(parse_ip)
                 .rfind(|ip| !is_private(*ip))
         })
         .or_else(|| header_ip(headers, "x-real-ip"))
@@ -525,7 +586,7 @@ where
     }
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
-        let peer = peer_of(&req);
+        let peer = peer_of(&req).map(|p| p.to_canonical());
         let headers = req.headers();
         let seen = Seen {
             start: Instant::now(),
@@ -533,10 +594,10 @@ where
             peer,
             ip: peer.map(|p| client_addr(p, headers)),
             method: req.method().as_str().to_string(),
-            path: req.uri().path().to_string(),
+            path: clip(req.uri().path(), PATH_MAX),
             site: {
                 let host = crate::host::of_request(req.uri(), headers);
-                (!host.is_empty()).then_some(host)
+                (!host.is_empty()).then(|| clip(&host, SITE_MAX))
             },
             user_agent: headers
                 .get(header::USER_AGENT)
@@ -652,6 +713,11 @@ impl Drop for Tracked {
                 .finish(done.entry.id, ms, done.entry.grpc_status);
         } else {
             done.entry.duration_ms = Some(ms);
+            // A slow download can outlast the lookup it queued at the headers, and that
+            // name's patch went out before this row existed.
+            if done.entry.host.is_none() {
+                done.entry.host = done.recorder.cached_name(done.entry.ip);
+            }
             done.recorder.push(done.entry);
         }
     }
@@ -855,6 +921,141 @@ mod tests {
         );
     }
 
+    #[test]
+    fn forwarded_addresses_with_ports_and_mapped_ipv4_parse() {
+        assert_eq!(parse_ip("198.51.100.8:4431"), Some(ip("198.51.100.8")));
+        assert_eq!(parse_ip("[2001:db8::7]:443"), Some(ip("2001:db8::7")));
+        assert_eq!(parse_ip("[2001:db8::7]"), Some(ip("2001:db8::7")));
+        assert_eq!(parse_ip(" 2001:db8::7 "), Some(ip("2001:db8::7")));
+        assert_eq!(parse_ip("::ffff:198.51.100.8"), Some(ip("198.51.100.8")));
+        assert_eq!(parse_ip("unknown"), None);
+        let h = headers(&[("x-forwarded-for", "198.51.100.8:5000, 10.0.0.5")]);
+        assert_eq!(client_addr(ip("10.42.0.17"), &h), ip("198.51.100.8"));
+    }
+
+    #[test]
+    fn a_dual_stack_peer_is_shown_as_ipv4() {
+        assert_eq!(
+            client_addr(ip("::ffff:203.0.113.9"), &HeaderMap::new()),
+            ip("203.0.113.9")
+        );
+        // And a mapped private peer is still a private peer.
+        let h = headers(&[("cf-connecting-ip", "198.51.100.7")]);
+        assert_eq!(client_addr(ip("::ffff:10.42.0.17"), &h), ip("198.51.100.7"));
+    }
+
+    #[test]
+    fn long_values_are_clipped() {
+        assert_eq!(clip("abc", 3), "abc");
+        assert_eq!(clip("abcd", 3), "abc…");
+        assert_eq!(clip("ééé", 2), "éé…");
+    }
+
+    #[tokio::test]
+    async fn no_resolver_still_clears_the_pending_set() {
+        let r = Recorder::new();
+        let a = ip("198.51.100.9");
+        let _ = r.name_for(a);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let run = Arc::clone(&r).resolve(NoLookup, async {
+            let _ = stopped.await;
+        });
+        let check = async {
+            for _ in 0..100 {
+                if lock(&r.names).pending.is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            let _ = stop.send(());
+        };
+        tokio::join!(run, check);
+        assert!(lock(&r.names).pending.is_empty());
+        assert!(lock(&r.names).cache.contains_key(&a), "cached as a miss");
+    }
+
+    struct Counting {
+        now: std::sync::atomic::AtomicUsize,
+        most: Arc<std::sync::atomic::AtomicUsize>,
+        stuck: IpAddr,
+    }
+
+    impl ReverseLookup for Counting {
+        fn reverse(&self, ip: IpAddr) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
+            Box::pin(async move {
+                let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+                self.most.fetch_max(n, Ordering::SeqCst);
+                if ip == self.stuck {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                self.now.fetch_sub(1, Ordering::SeqCst);
+                Some(format!("h{ip}"))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn lookups_are_capped_in_flight_and_a_stuck_one_times_out() {
+        let r = Recorder::new();
+        let stuck = ip("203.0.113.250");
+        let addrs: Vec<IpAddr> = (0..100u8)
+            .map(|i| IpAddr::from([198, 51, 100, i]))
+            .collect();
+        let _ = r.name_for(stuck);
+        for a in &addrs {
+            let _ = r.name_for(*a);
+        }
+        let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let lookup = Counting {
+            now: Default::default(),
+            most: Arc::clone(&most),
+            stuck,
+        };
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let run = Arc::clone(&r).resolve(lookup, async {
+            let _ = stopped.await;
+        });
+        let check = async {
+            let deadline = Instant::now() + LOOKUP_TIMEOUT + Duration::from_secs(3);
+            while Instant::now() < deadline && !lock(&r.names).pending.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let _ = stop.send(());
+        };
+        tokio::join!(run, check);
+        let most = most.load(Ordering::SeqCst);
+        assert!(
+            (2..=LOOKUPS_IN_FLIGHT).contains(&most),
+            "{most} in flight at once"
+        );
+        let names = lock(&r.names);
+        assert!(
+            names.pending.is_empty(),
+            "the stuck lookup timed out and left"
+        );
+        assert!(addrs
+            .iter()
+            .all(|a| names.cache.get(a).and_then(|c| c.host.clone()).is_some()));
+        assert!(
+            names.cache.get(&stuck).is_some_and(|c| c.host.is_none()),
+            "cached as a miss"
+        );
+    }
+
+    #[test]
+    fn a_full_name_cache_evicts_a_tenth_at_once() {
+        let r = Recorder::new();
+        for i in 0..NAME_CACHE as u32 {
+            r.named(IpAddr::from(i.to_be_bytes()), Some("x".into()));
+        }
+        assert_eq!(lock(&r.names).cache.len(), NAME_CACHE);
+        r.named(ip("203.0.113.1"), Some("y".into()));
+        let len = lock(&r.names).cache.len();
+        assert!(len <= NAME_CACHE - NAME_CACHE / 10 + 1, "{len}");
+        assert!(lock(&r.names).cache.contains_key(&ip("203.0.113.1")));
+    }
+
     mod through_the_mount {
         use super::*;
         use crate::{HostTable, Mount, RouteTable};
@@ -944,6 +1145,141 @@ mod tests {
 
         async fn drain(res: Response<Body>) {
             let _ = axum::body::to_bytes(res.into_body(), 1 << 16).await;
+        }
+
+        /// A body that sends one data frame, then gRPC's trailers.
+        struct WithTrailers(u8);
+
+        impl http_body::Body for WithTrailers {
+            type Data = Bytes;
+            type Error = Infallible;
+            fn poll_frame(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+                self.0 += 1;
+                Poll::Ready(match self.0 {
+                    1 => Some(Ok(Frame::data(Bytes::from_static(b"\0\0\0\0\0")))),
+                    2 => {
+                        let mut t = HeaderMap::new();
+                        t.insert("grpc-status", http::HeaderValue::from_static("14"));
+                        Some(Ok(Frame::trailers(t)))
+                    }
+                    _ => None,
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn grpc_status_is_read_from_the_trailers() {
+            let router = axum::Router::new().route(
+                "/modernweather.data.v2.WeatherData/GetSite",
+                post(|| async {
+                    Response::builder()
+                        .header(header::CONTENT_TYPE, "application/grpc")
+                        .body(Body::new(WithTrailers(0)))
+                        .expect("a legal response")
+                }),
+            );
+            let m = Mount::new(
+                vec![table(
+                    "api:data",
+                    "/modernweather.data.v2.WeatherData/GetSite",
+                    router,
+                )],
+                HostTable::default(),
+            )
+            .expect("mounts")
+            .0;
+            drain(
+                call(
+                    &m,
+                    "POST",
+                    "/modernweather.data.v2.WeatherData/GetSite",
+                    true,
+                )
+                .await,
+            )
+            .await;
+            let rows = m.traffic().recent();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].kind, Kind::Grpc);
+            assert_eq!(rows[0].grpc_status, Some(14));
+            assert!(rows[0].duration_ms.is_some());
+        }
+
+        #[tokio::test]
+        async fn the_catch_all_and_a_website_table_are_website_traffic() {
+            let site = RouteTable::new(
+                ComponentId::new("web:site:1").expect("a legal id"),
+                RouteManifest::new(
+                    Scope::Site(mw_types::WebsiteId::new(1)),
+                    vec![RouteEntry::exact("/", Methods::READ)],
+                ),
+                axum::Router::new().route("/", get(|| async { "home" })),
+            );
+            let assets = table(
+                "web:static",
+                "/",
+                axum::Router::new().fallback(|| async { "asset" }),
+            )
+            .catch_all();
+            let data = table(
+                "api:data",
+                "/data/v2/site",
+                axum::Router::new().route("/data/v2/site", get(|| async { "{}" })),
+            );
+            let hosts =
+                HostTable::new([("wx.example.com".to_string(), mw_types::WebsiteId::new(1))]);
+            let m = Mount::new(vec![site, assets, data], hosts)
+                .expect("mounts")
+                .0;
+            drain(call(&m, "GET", "/", false).await).await;
+            drain(call(&m, "GET", "/style.css", false).await).await;
+            // Through the website's router, falling back to the shared one.
+            drain(call(&m, "GET", "/data/v2/site", false).await).await;
+            let kinds: Vec<(Kind, String)> = m
+                .traffic()
+                .recent()
+                .into_iter()
+                .map(|e| (e.kind, e.path))
+                .collect();
+            assert_eq!(
+                kinds,
+                vec![
+                    (Kind::Web, "/".to_string()),
+                    (Kind::Web, "/style.css".to_string()),
+                    (Kind::Rest, "/data/v2/site".to_string()),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_long_path_is_clipped() {
+            let m = mount();
+            let long = format!("/{}", "a".repeat(5_000));
+            drain(call(&m, "GET", &long, false).await).await;
+            let path = &m.traffic().recent()[0].path;
+            assert_eq!(path.chars().count(), PATH_MAX + 1);
+            assert!(path.ends_with('…'));
+        }
+
+        #[tokio::test]
+        async fn a_name_found_during_a_slow_download_still_lands_on_its_row() {
+            let m = mount();
+            let res = call(&m, "GET", "/data/v2/site", false).await;
+            // The lookup queued at the headers answers before the body is done.
+            m.traffic()
+                .named(ip("198.51.100.7"), Some("wx-bot.example.net".into()));
+            assert!(
+                m.traffic().recent().is_empty(),
+                "not written until the body ends"
+            );
+            drain(res).await;
+            assert_eq!(
+                m.traffic().recent()[0].host.as_deref(),
+                Some("wx-bot.example.net")
+            );
         }
 
         #[tokio::test]

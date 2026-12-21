@@ -139,4 +139,13 @@
   .cap {
     margin-top: var(--space-2);
   }
+  @media (max-width: 720px) {
+    .search {
+      flex-basis: 100%;
+      max-width: none;
+    }
+    .toggles {
+      margin-left: 0;
+    }
+  }
 </style>

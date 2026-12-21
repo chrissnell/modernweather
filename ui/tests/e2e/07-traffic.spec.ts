@@ -17,11 +17,24 @@ test('a public request appears live and the type filter hides it', async ({ sign
   await expect(indicator).toHaveText(/^Live$/, { timeout: 30_000 });
 
   // A path nothing claims: the listener's own 404, which the page counts as website traffic.
+  // The daemon's public listener is on its default port; wait for it rather than assume
+  // it is up as soon as the management stream is.
   const probe = '/e2e-traffic-probe';
-  const res = await page.request.get(`${PUBLIC}${probe}?key=secret`, {
-    headers: { 'CF-Connecting-IP': '198.51.100.7' }
-  });
-  expect(res.status()).toBe(404);
+  await expect
+    .poll(
+      async () => {
+        try {
+          const res = await page.request.get(`${PUBLIC}${probe}?key=secret`, {
+            headers: { 'CF-Connecting-IP': '198.51.100.7' }
+          });
+          return res.status();
+        } catch {
+          return 0;
+        }
+      },
+      { timeout: 30_000 }
+    )
+    .toBe(404);
 
   const list = page.getByRole('log', { name: 'Traffic' });
   const row = list.locator('.row', { hasText: probe });
