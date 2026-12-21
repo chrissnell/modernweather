@@ -72,6 +72,7 @@ pub mod mount;
 pub mod sni;
 pub mod socket;
 mod table;
+pub mod traffic;
 
 pub use component::{register, ListenerConfig, ID};
 pub use host::{matches_one_label, normalise, HostTable};

@@ -2133,10 +2133,17 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
         // readings yet" rather than showing a figure from nowhere.
         None => Arc::new(crate::live::NoReadings),
     };
+    // `System → Traffic`: the public listener's request record. The mount owns it, so a
+    // save that re-mounts the tables keeps the history.
+    let recorder = cfg.mount.as_ref().map(|m| m.traffic());
+    let traffic = recorder.as_ref().map(|r| {
+        Arc::new(crate::traffic::Traffic(Arc::clone(r))) as Arc<dyn mw_api_mgmt::TrafficSource>
+    });
     let live = Arc::new(mw_api_mgmt::Live {
         hub: Arc::clone(&hub),
         logs: Arc::clone(&rings),
         readings: Arc::clone(&latest),
+        traffic: traffic.clone(),
     });
     let fleet = crate::live::FleetNumbers::new(
         fanout.as_ref().map(|f| Arc::clone(&f.spool)),
@@ -2175,6 +2182,7 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
         control: Arc::clone(&control),
         logs: Arc::clone(&rings),
         readings: Arc::clone(&latest),
+        traffic,
     };
     admin.install_router(mgmt_router.clone());
     cfg.set_management(mw_http::Management {
@@ -2212,7 +2220,28 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
     // no table is a component that reaches `Running` while its paths 404.
     assert_route_tables_match_the_plan(&cfg, plan.specs())?;
 
-    let (report, (), (), ()) = tokio::join!(
+    // The Traffic page's reverse lookups, through the system resolver. A machine with no
+    // resolver configuration still records requests; its rows just stay unnamed.
+    let lookup = match mw_http::traffic::SystemLookup::new() {
+        Ok(lookup) => Some(lookup),
+        Err(e) => {
+            warn!(error = %e, "no DNS resolver configuration, so the Traffic page shows addresses without names");
+            None
+        }
+    };
+    let resolve_names = {
+        let shutdown = shutdown.clone();
+        async move {
+            match (recorder, lookup) {
+                (Some(recorder), Some(lookup)) => {
+                    recorder.resolve(lookup, shutdown.cancelled()).await;
+                }
+                _ => shutdown.cancelled().await,
+            }
+        }
+    };
+
+    let (report, (), (), (), ()) = tokio::join!(
         supervisor.run(plan),
         notify::run(readiness, &obs, &shutdown),
         signals.wait(&shutdown),
@@ -2222,6 +2251,7 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
             let shutdown = shutdown.clone();
             async move { shutdown.cancelled().await }
         }),
+        resolve_names,
     );
     // The spool is `main`'s too, and closing it is just dropping it: every cursor is
     // released with the component that held it, and every append was `fsync`ed before its

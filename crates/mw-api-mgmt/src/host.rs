@@ -118,6 +118,94 @@ impl Stream {
     }
 }
 
+/// What kind of public request a [`TrafficEntry`] was.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum TrafficKind {
+    /// A page, an asset, or a path nothing claimed.
+    Web,
+    /// The REST data APIs.
+    Rest,
+    /// A gRPC read service.
+    Grpc,
+}
+
+/// One request to the public listener, for `System → Traffic`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct TrafficEntry {
+    /// Increasing; what a `finished` patch names.
+    pub id: u64,
+    /// When it arrived.
+    pub ts: chrono::DateTime<chrono::Utc>,
+    /// The visitor's address, after a private proxy's forwarding header.
+    pub ip: String,
+    /// The proxy it came through, when that is not the visitor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// The visitor's name, once the reverse lookup has answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// What kind of request.
+    pub kind: TrafficKind,
+    /// The HTTP method.
+    pub method: String,
+    /// The path, never the query string.
+    pub path: String,
+    /// The HTTP status.
+    pub status: u16,
+    /// gRPC's own status, where there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grpc_status: Option<u32>,
+    /// How long it took; absent while a stream is still open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// The host name the request was addressed to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// The client's `User-Agent`, truncated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+}
+
+/// A change to the Traffic record.
+#[derive(Debug, Clone)]
+pub enum TrafficEvent {
+    /// A new row.
+    Request(TrafficEntry),
+    /// A streaming response ended.
+    Finished {
+        /// The row.
+        id: u64,
+        /// How long it was open.
+        duration_ms: u64,
+        /// gRPC's status from the trailers.
+        grpc_status: Option<u32>,
+    },
+    /// An address now has a name.
+    Named {
+        /// The address.
+        ip: String,
+        /// Its name.
+        host: String,
+    },
+    /// The follower fell behind and missed events: resend the whole record.
+    Resync,
+}
+
+/// The public listener's request record, as this crate needs it.
+///
+/// A trait for the reason the module gives: the record is `mw-http`'s, and the binary
+/// hands it over.
+pub trait TrafficSource: Send + Sync + 'static {
+    /// The retained requests, oldest first.
+    fn recent(&self) -> Vec<TrafficEntry>;
+
+    /// Every change from now on. Called once, by the hub.
+    fn follow(&self) -> std::pin::Pin<Box<dyn tokio_stream::Stream<Item = TrafficEvent> + Send>>;
+}
+
 /// Something that wants every log entry as it is recorded.
 ///
 /// The live half of §5.7's `subscribe()`. The rings' own crate may not name a runtime

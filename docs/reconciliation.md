@@ -4440,3 +4440,25 @@ Linux a 60 s limit on unacknowledged data. Accepted connections inherit both on 
 
 *What that leaves.* macOS copies only the keepalive switch to accepted connections, so a
 development server there finds a vanished client as slowly as before.
+
+### A-TRAFFIC-1 — D-32 gains `hickory-resolver` and `http-body`, for `System → Traffic`
+
+*Proposed by docs/superpowers/plans/2026-12-21-public-traffic-view.md, 2026-12-21.*
+
+*What was found.* The Traffic page names each visitor with a reverse (PTR) lookup. `std`
+resolves names to addresses but not back, and `unsafe_code` rules out calling `getnameinfo`
+directly. A blocking `getnameinfo` wrapper was considered and rejected: each lookup holds a
+blocking-pool thread until the system resolver gives up, often 10 s or more for an address
+whose DNS server does not answer, and a timeout around it stops the wait without freeing
+the thread. Separately, recording when a streaming response ends, and reading gRPC's
+`grpc-status` from its trailers, means wrapping the response body, which needs the
+`http_body::Body` trait.
+
+*What was chosen.* `hickory-resolver` 0.26 with its default features (`system-config`,
+`tokio`), used only by `mw_http::traffic::SystemLookup`: one attempt, 2 s timeout, at most
+32 lookups in flight, run as a process-level future beside `observe`. And `http-body` 1,
+which axum and hyper already compile in, used only in `mw_http::traffic`, to wrap a
+response body (`Tracked`) and read its length hint.
+
+*What that leaves.* A machine with no `/etc/resolv.conf` records requests without names and
+says so once at start.

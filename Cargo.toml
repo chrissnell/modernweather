@@ -97,6 +97,11 @@ axum = "0.8"
 http = "1"
 hyper = "1"
 hyper-util = { version = "0.1", features = ["server", "server-auto", "tokio"] }
+# The Traffic page (A-TRAFFIC-1): `http-body` to see a response body end and read gRPC's
+# trailers without consuming them (already in the tree through axum and hyper), and
+# `hickory-resolver` for the reverse lookups, which are async so a timeout ends a lookup.
+http-body = "1"
+hickory-resolver = "0.26"
 # `tls-ring`: the uplink dials its collector over mTLS (W7 §8.2's `[[uplink]]`), and
 # `tonic`'s client TLS lives behind that feature. **A feature, not a substitution**: it
 # resolves to `tokio-rustls` over `rustls`'s `ring` provider, which is exactly what A-W8-3

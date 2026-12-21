@@ -109,6 +109,7 @@ pub use guard::{Current, Guard, Peer};
 pub use host::{
     EnrolmentToken, EnrolmentView, Fleet, FleetView, LatestReading, LogEntry, LogField, LogSink,
     LogSource, LogsView, Machine, PeerView, SerialPort, SerialPortsView, SpoolView, Stream,
+    TrafficEntry, TrafficEvent, TrafficKind, TrafficSource,
 };
 pub use routes::{router, ApiDoc, Mgmt};
 pub use view::{ConfigView, Credential, Named};

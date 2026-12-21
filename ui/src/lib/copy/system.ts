@@ -5,6 +5,11 @@ export const system = {
     title: 'System',
     sections: [
       { href: '/system/activity', label: 'Activity', summary: 'What has been happening.' },
+      {
+        href: '/system/traffic',
+        label: 'Traffic',
+        summary: 'Who is using your website and data, as it happens.'
+      },
       { href: '/system/diagnostics', label: 'Diagnostics', summary: 'Everything running now.' },
       { href: '/system/machine', label: 'This machine', summary: 'Version, uptime, serial ports.' },
       {
@@ -63,6 +68,49 @@ export const system = {
       stop: 'Stop',
       captureNote: 'This changes what is recorded, not only what is shown. More detail fills the log faster.'
     }
+  },
+  traffic: {
+    title: 'Traffic',
+    blurb:
+      'Visits to your website and requests for your weather data, newest at the bottom. Names appear a moment after the address when they can be found.',
+    columns: {
+      ts: 'Time',
+      from: 'From',
+      kind: 'Type',
+      path: 'Asked for',
+      result: 'Result',
+      took: 'Took'
+    },
+    kinds: { web: 'Website', rest: 'Data (REST)', grpc: 'Data (gRPC)' },
+    search: 'Search addresses, names and paths',
+    pause: 'Pause',
+    resume: 'Resume',
+    autoscroll: 'Follow',
+    open: 'open',
+    ok: 'OK',
+    /** gRPC's own result codes, in words. Anything else reads as "Error (code n)". */
+    grpcResults: {
+      1: 'Cancelled',
+      3: 'Bad request',
+      4: 'Timed out',
+      5: 'Not found',
+      7: 'Not allowed',
+      8: 'Too busy',
+      12: 'Not supported',
+      13: 'Server error',
+      14: 'Unavailable',
+      16: 'Not signed in'
+    } as Record<number, string>,
+    grpcError: (code: number) => `Error (code ${code})`,
+    took: {
+      ms: (n: number) => `${n} ms`,
+      s: (n: number) => `${n.toFixed(1)} s`,
+      min: (n: number) => `${n} min`
+    },
+    via: (proxy: string) => `Came through ${proxy}`,
+    empty: 'No one has visited since the app started.',
+    emptyFiltered: 'Nothing matches these filters.',
+    cap: (n: number) => `Showing the newest ${n} requests.`
   },
   diagnostics: {
     title: 'Diagnostics',

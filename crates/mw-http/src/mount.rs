@@ -48,6 +48,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::host::HostTable;
 use crate::table::RouteTable;
+use crate::traffic::{Recorder, RouteOwner, TrafficLayer};
 
 /// Go's `http.NotFound` body, which is the one 404 this listener gives.
 ///
@@ -191,6 +192,9 @@ impl Mounted {
 #[derive(Debug, Clone)]
 pub struct Mount {
     inner: Arc<ArcSwap<Mounted>>,
+    /// The Traffic page's record. Outlives every swap: a save that re-mounts the tables is
+    /// not a reason to forget who was visiting.
+    traffic: Arc<Recorder>,
 }
 
 impl Mount {
@@ -203,6 +207,7 @@ impl Mount {
         Ok((
             Self {
                 inner: Arc::new(ArcSwap::from_pointee(mounted)),
+                traffic: Recorder::new(),
             },
             report,
         ))
@@ -247,6 +252,8 @@ impl Mount {
             .fallback_service(Dispatch {
                 inner: Arc::clone(&self.inner),
             })
+            // Innermost, so it sees the body before compression hides its length.
+            .layer(TrafficLayer(Arc::clone(&self.traffic)))
             .layer(
                 CompressionLayer::new()
                     .gzip(true)
@@ -258,6 +265,11 @@ impl Mount {
                 header::VARY,
                 HeaderValue::from_static("Accept-Encoding"),
             ))
+    }
+
+    /// The record of public requests, for the management UI's Traffic page.
+    pub fn traffic(&self) -> Arc<Recorder> {
+        Arc::clone(&self.traffic)
     }
 
     /// How many websites have their own router, for a log line and a test.
@@ -450,10 +462,10 @@ fn build(tables: Vec<RouteTable>, hosts: HostTable) -> Result<(Mounted, MountRep
     // then it is the only one that may.
     let mut shared = Router::new();
     for table in shared_tables {
-        shared = shared.merge(table.into_router());
+        shared = shared.merge(tagged(table));
     }
     shared = match catch_all {
-        Some(table) => shared.fallback_service(table.into_router().into_service::<Body>()),
+        Some(table) => shared.fallback_service(tagged(table).into_service::<Body>()),
         None => shared.fallback(|| async { not_found() }),
     };
 
@@ -464,9 +476,7 @@ fn build(tables: Vec<RouteTable>, hosts: HostTable) -> Result<(Mounted, MountRep
         .map(|(id, table)| {
             (
                 id,
-                table
-                    .into_router()
-                    .fallback_service(shared.clone().into_service::<Body>()),
+                tagged(table).fallback_service(shared.clone().into_service::<Body>()),
             )
         })
         .collect();
@@ -480,6 +490,24 @@ fn build(tables: Vec<RouteTable>, hosts: HostTable) -> Result<(Mounted, MountRep
         },
         report,
     ))
+}
+
+/// A table's router, stamping each response with the table's owner so the Traffic record
+/// can tell who answered (`crate::traffic`).
+///
+/// Applied before the table is merged or given a fallback, so a fallback added afterwards
+/// answers untagged -- which is what makes the listener's own 404 read as website traffic
+/// rather than as whichever table happened to be merged last.
+fn tagged(table: RouteTable) -> Router {
+    let owner: Arc<str> = Arc::from(table.owner().as_str());
+    table
+        .into_router()
+        .layer(tower::util::MapResponseLayer::new(
+            move |mut res: Response<Body>| {
+                res.extensions_mut().insert(RouteOwner(Arc::clone(&owner)));
+                res
+            },
+        ))
 }
 
 /// Picks the router for a request's `Host`.

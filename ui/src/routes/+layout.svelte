@@ -20,6 +20,7 @@
   import ApplyBannerReport from '$lib/fragments/ApplyBanner.svelte';
   import { session } from '$lib/live/session.svelte';
   import { stream } from '$lib/sse/stream.svelte';
+  import type { Channel } from '$lib/sse/wire';
   import { auth, common } from '$lib/copy';
   import type { Snippet } from 'svelte';
 
@@ -60,7 +61,7 @@
 
   // The stream is only useful once there is a session to authorise it, and §5.6's channel
   // set depends on the page: `components` everywhere, `readings` where a reading is shown,
-  // `logs` only on the activity view -- which is what keeps the log channel's volume off
+  // `logs` only on the activity view, `traffic` only on the traffic view -- which is what keeps the log channel's volume off
   // every other page's connection.
   // Deliberately not `$state`: this must not make the effect below re-run.
   let started = false;
@@ -68,9 +69,10 @@
   $effect(() => {
     if (!session.authenticated) return;
     const path = page.url.pathname;
-    const channels: ('components' | 'logs' | 'readings')[] = ['components'];
+    const channels: Channel[] = ['components'];
     if (path === '/' || path.startsWith('/stations')) channels.push('readings');
     if (path === '/system/activity') channels.push('logs');
+    if (path === '/system/traffic') channels.push('traffic');
     // `started` rather than reading the connection's phase. This effect used to gate on
     // `stream.state.phase === 'connecting' && !stream.streamId`: `state` is `$state`, so
     // the effect re-ran on every transition, while `streamId` is a plain field and could
