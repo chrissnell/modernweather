@@ -629,6 +629,7 @@ fn depth_body(series: Series, cache: Arc<Cache>) -> Depth {
         store: Arc::new(series) as Arc<dyn ReadingStore>,
         clock: Arc::new(TestClock::new(now())),
         attempted: Mutex::default(),
+        failing: Mutex::default(),
     }
 }
 
@@ -931,6 +932,29 @@ mod driven {
         assert_eq!(cache.only_patch().fall_rate, expected);
     }
 
+    /// The gate's window is the last hour: an increment 59 minutes ago opens it and one 61
+    /// minutes ago does not. A gauge never derived has no increments to say either way.
+    #[tokio::test]
+    async fn the_rate_gate_is_snowfall_counted_in_the_last_hour() {
+        let falling = |ago: i64| async move {
+            let cache = Arc::new(Cache::default());
+            cache.counted(now(), &[(now() - chrono::Duration::minutes(ago), 20.0)]);
+            depth_body(Series::default(), cache)
+                .snowfall(&gauge("snowgauge"), now())
+                .await
+                .expect("a successful read")
+                .1
+        };
+        assert_eq!(falling(59).await, Some(true));
+        assert_eq!(falling(61).await, Some(false));
+        let never = depth_body(Series::default(), Arc::new(Cache::default()))
+            .snowfall(&gauge("snowgauge"), now())
+            .await
+            .expect("a successful read")
+            .1;
+        assert_eq!(never, None);
+    }
+
     fn depth_for(gauge: Gauge, series: Series, cache: &Arc<Cache>, clock: &TestClock) -> Depth {
         Depth {
             gauges: Arc::from(vec![gauge]),
@@ -938,6 +962,7 @@ mod driven {
             store: Arc::new(series) as Arc<dyn ReadingStore>,
             clock: Arc::new(clock.clone()),
             attempted: Mutex::default(),
+            failing: Mutex::default(),
         }
     }
 
@@ -1401,6 +1426,7 @@ mod driven {
             store: Arc::clone(&store) as Arc<dyn ReadingStore>,
             clock: Arc::new(TestClock::new(now())),
             attempted: Mutex::default(),
+            failing: Mutex::default(),
         };
         body.tick(&cx()).await.expect("a successful occurrence");
         let asked = store.asked();
@@ -1441,6 +1467,7 @@ mod driven {
             store: Arc::clone(&store) as Arc<dyn ReadingStore>,
             clock: Arc::new(clock.clone()),
             attempted: Mutex::default(),
+            failing: Mutex::default(),
         };
         let depth_reads = || {
             store
@@ -1475,6 +1502,7 @@ mod driven {
             store: Arc::clone(&store) as Arc<dyn ReadingStore>,
             clock: Arc::new(TestClock::new(now())),
             attempted: Mutex::default(),
+            failing: Mutex::default(),
         };
         body.tick(&cx()).await.expect("a successful occurrence");
         let asked = store.asked();
@@ -1846,6 +1874,7 @@ mod driven {
                 .map(|i| Some(if i < 30 { 200.0 } else { 254.0 }))
                 .collect::<Vec<_>>(),
         );
+        let minutes_for_rate = minutes.clone();
         let series = Series {
             broken_readings: true,
             ..Series::default()
@@ -1871,7 +1900,12 @@ mod driven {
 
         let patch = cache.only_patch();
         assert_eq!(patch.depth, Some(10.0));
-        assert!(patch.fall_rate.is_some());
+        assert_eq!(
+            patch.fall_rate,
+            rate(&minutes_for_rate, now()),
+            "ungated: there are no current increments to gate it on"
+        );
+        assert!(patch.fall_rate.is_some_and(|r| r > 0.0));
         assert!(patch.source_through.is_some());
         assert_eq!(patch.last24, None, "never derived, so no total is claimed");
         assert_eq!(cache.derivations(), 0);
