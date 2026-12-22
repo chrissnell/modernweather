@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "The public website: askama templates, embedded assets, the inline config block."
+description = "The public website: the embedded station page, the portal, embedded assets."
 
 [lints]
 workspace = true
@@ -32,14 +32,6 @@ rust-embed = { workspace = true, features = ["debug-embed"] }
 arc-swap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# **Go's float digits**, for the `radar-config` block's two coordinates. `encoding/json`
-# formats a float with `strconv.AppendFloat(b, f, fmt, -1, 64)`, which is ryu and breaks a
-# shortest-representation tie round-half-to-even where Rust's `Display` breaks it
-# round-half-up -- so a byte diff against a recorded page needs ryu's digits and not
-# `Display`'s. `mw-api-legacy` has the same need for the frozen surface and the two crates
-# are in the same layer, so neither may name the other; `ci/layers.toml`'s `go-number-digits`
-# rule names both and `crates/modernweather/tests/go_numbers.rs` asserts they agree.
-ryu.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

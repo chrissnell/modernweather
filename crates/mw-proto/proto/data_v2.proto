@@ -1,4 +1,4 @@
-// The weather data API, version 2, as a gRPC service for native apps.
+// The weather data API, version 2, as a gRPC service for native apps and the station page.
 //
 // The same resources as the JSON API at /data/v2, answered from the same query layer, in
 // the units the request or the website chooses. `Unit` and `Values` are generated from the
@@ -14,18 +14,40 @@ package modernweather.data.v2;
 import "google/protobuf/timestamp.proto";
 import "data_v2_values.proto";
 
+// Every unary method only reads. NO_SIDE_EFFECTS changes nothing on the wire for gRPC; it
+// lets a Connect client send the call as a GET, which a cache in front can keep.
 service WeatherData {
   // What this website is and which station plays each role.
-  rpc GetSite(GetSiteRequest) returns (Site);
-  rpc ListStations(ListStationsRequest) returns (ListStationsResponse);
-  rpc GetStation(GetStationRequest) returns (Station);
-  rpc GetReading(GetReadingRequest) returns (Reading);
-  rpc GetReadings(GetReadingsRequest) returns (GetReadingsResponse);
-  rpc GetHistory(GetHistoryRequest) returns (History);
-  rpc GetForecast(GetForecastRequest) returns (Forecast);
-  rpc GetAlerts(GetAlertsRequest) returns (GetAlertsResponse);
-  rpc GetAlmanac(GetAlmanacRequest) returns (Almanac);
-  rpc GetCatalog(GetCatalogRequest) returns (Catalog);
+  rpc GetSite(GetSiteRequest) returns (Site) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListStations(ListStationsRequest) returns (ListStationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetStation(GetStationRequest) returns (Station) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetReading(GetReadingRequest) returns (Reading) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetReadings(GetReadingsRequest) returns (GetReadingsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetHistory(GetHistoryRequest) returns (History) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetForecast(GetForecastRequest) returns (Forecast) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetAlerts(GetAlertsRequest) returns (GetAlertsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetAlmanac(GetAlmanacRequest) returns (Almanac) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetCatalog(GetCatalogRequest) returns (Catalog) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 
   // The current reading of each station at once, then every new one as it arrives.
   rpc WatchReadings(WatchReadingsRequest) returns (stream Reading);

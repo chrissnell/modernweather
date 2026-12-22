@@ -45,7 +45,7 @@ pub struct SiteView {
     /// `website.name`, which is the page's `StationName` -- the *website's* name, not the
     /// station's. Faithful to `handlers.go:896`.
     pub name: String,
-    /// `website.page_title`. Reaches no rendered byte: `weather-station.html.tmpl` has no
+    /// `website.page_title`. Reaches no rendered byte: the Go station template had no
     /// `{{ .PageTitle }}` action and `portal.html.tmpl` has none at all, so the Go handler
     /// passes it and both templates ignore it. Kept because the field is what makes that
     /// checkable rather than remembered.
@@ -105,8 +105,7 @@ impl SiteView {
 /// rather than through `serde` for one reason: `encoding/json` escapes `<`, `>` and `&` as
 /// `\u003c`, `\u003e` and `\u0026` and `serde_json` does not,
 /// `</script>` inside a `<script type="application/json">` block would otherwise terminate
-/// it. The inline block gets the same escaping from [`crate::gojs::js_string`], which is
-/// stricter still.
+/// it. Strings go through [`crate::gojs::js_string`], which is stricter still.
 pub fn config_json(site: &SiteView) -> String {
     let mut out = String::with_capacity(256);
     out.push('{');
@@ -151,7 +150,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// The `localhost` website of `ci/conformance/rust-seed/01-config.sql`, which is what
-    /// W1 captured `html-weather-station` and `asset-weather-app-js` against.
+    /// W1 captured the website fixtures against.
     pub(crate) fn suncrest() -> SiteView {
         SiteView {
             id: WebsiteId::new(1),
@@ -212,42 +211,7 @@ pub(crate) mod tests {
         assert_eq!(parsed.as_object().expect("an object").len(), 9);
     }
 
-    /// **D-79**'s two deliveries must not disagree, and the only way to be sure is to
-    /// compare their **bytes**.
-    ///
-    /// M4-3's code review found this comparing two `serde_json::Value`s, which cannot see
-    /// key order, whitespace or escaping -- the three properties
-    /// [`push_str_field`]'s own documentation says the shared escaping exists to guarantee.
-    /// The two constructions are genuinely independent (the template interpolates
-    /// `page.rs`'s `*_js` fields; this function builds the document by hand), so a
-    /// divergence in any of the three is exactly what can happen, and a parsed comparison
-    /// would have passed through it.
-    #[test]
-    fn the_endpoint_and_the_inline_block_are_byte_identical() {
-        for site in [suncrest(), hostile(), portal_site()] {
-            let page = crate::page::weather_station(&site, "0.1.0").expect("renders");
-            assert_eq!(
-                inline_block(&page),
-                config_json(&site),
-                "website {}: the inline block and `/config.json` differ",
-                site.id
-            );
-        }
-    }
-
-    /// The `mw-config` payload, lifted out of a rendered page.
-    fn inline_block(page: &str) -> String {
-        let start = page
-            .find(r#"<script id="mw-config" type="application/json">"#)
-            .expect("the inline block is in the page");
-        let body = &page[start..];
-        let open = body.find('\n').expect("the payload is on its own line") + 1;
-        let close = body.find("</script>").expect("the block closes");
-        body[open..close].trim().to_string()
-    }
-
-    /// A website whose every string is hostile, so the byte comparison above has something
-    /// to disagree about.
+    /// A website whose every string is hostile.
     fn hostile() -> SiteView {
         SiteView {
             name: "Bob's \"</script><script>alert(1)</script>\" & Co +1".into(),
@@ -258,8 +222,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A `</script>` in a station name must not terminate the block, which is the whole
-    /// reason the escaping is Go's rather than `serde_json`'s.
+    /// A `</script>` in a station name stays escaped, as Go wrote it, rather than
+    /// `serde_json`'s plain `<`.
     #[test]
     fn a_closing_script_tag_in_a_name_cannot_terminate_the_block() {
         let mut hostile = suncrest();
@@ -269,19 +233,18 @@ pub(crate) mod tests {
         assert!(json.contains(r"\u003c"), "{json}");
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("still valid JSON");
         assert_eq!(parsed["stationName"], "</script><script>alert(1)</script>");
+    }
 
-        let page = crate::page::weather_station(&hostile, "0.1.0").expect("renders");
-        let start = page
-            .find(r#"<script id="mw-config" type="application/json">"#)
-            .expect("the inline block");
-        let close = page[start..]
-            .find("</script>")
-            .expect("the block still closes");
-        let payload = &page[start..start + close];
-        assert!(
-            !payload.contains("<script>"),
-            "nothing in the payload opens a tag: {payload}"
-        );
+    /// Every hostile string survives as valid JSON with its value intact.
+    #[test]
+    fn hostile_strings_round_trip_as_json() {
+        let site = hostile();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&config_json(&site)).expect("valid JSON");
+        assert_eq!(parsed["stationName"], site.name.as_str());
+        assert_eq!(parsed["pullFromDevice"], site.primary_station_name.as_str());
+        assert_eq!(parsed["snowDevice"], site.snow_device.as_str());
+        assert_eq!(parsed["airQualityDevice"], site.air_quality_device.as_str());
     }
 
     #[test]

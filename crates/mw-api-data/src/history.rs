@@ -891,17 +891,23 @@ fn merge<'a>(
     out
 }
 
+/// How long a cache may keep a history: revalidated while the range still reaches now, a
+/// minute once it is past.
+pub fn cache(plan: &Plan) -> &'static str {
+    if plan.reaches_tail() {
+        "no-cache"
+    } else {
+        reply::MINUTE
+    }
+}
+
 pub async fn handle(ask: &Ask<'_>, raw: &str) -> Result<Response<Body>, ApiError> {
     let station = ask.h.station(ask.website, raw)?;
     let choice = params::units(&ask.query, ask.website.units)?;
     let req = Request::parse(&ask.query)?;
     let plan = plan(ask.h, station, &req, Utc::now())?;
     let body = read(ask.h, &plan, &choice).await?;
-    let cache = if plan.reaches_tail() {
-        "no-cache"
-    } else {
-        reply::MINUTE
-    };
+    let cache = cache(&plan);
     let mut tag = Tag::new();
     tag.add(ask.website.id.get()).add(choice.key());
     Ok(reply::json(&body, cache, tag, ask.headers))

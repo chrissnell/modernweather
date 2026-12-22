@@ -138,6 +138,24 @@ pub fn main(args: &[String]) -> Result<(), String> {
         }
     }
 
+    // The station page, under the same rule: `cargo xtask web` builds it once, natively.
+    match crate::web::stale(&root) {
+        Ok(None) => println!("web: the station page is current"),
+        Ok(Some(source)) => {
+            return Err(format!(
+                "the station page is stale: {} is newer than web/build/index.html.\n  \
+                 Run `cargo xtask web` (D-58).",
+                source.display()
+            ))
+        }
+        Err(e) => {
+            return Err(format!(
+                "{e}.\n  `cargo xtask dist` embeds the station page, so it has to exist \
+                 first. Run `cargo xtask web` -- once, natively, before the matrix (D-58)."
+            ))
+        }
+    }
+
     let builder = builder_for(&triple);
     println!(
         "building {} for {triple} with {}",

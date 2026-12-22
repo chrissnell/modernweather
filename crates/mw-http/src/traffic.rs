@@ -517,11 +517,15 @@ fn classify(owner: Option<&str>, grpc: bool) -> Option<Kind> {
     }
 }
 
-fn is_grpc(headers: &HeaderMap) -> bool {
+/// gRPC, gRPC-web (`application/grpc-web…`), or Connect, which names itself in a header on
+/// a `POST` and with `connect=v1` in the query of a `GET`.
+fn is_grpc(headers: &HeaderMap, query: Option<&str>) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.starts_with("application/grpc"))
+        || headers.contains_key("connect-protocol-version")
+        || query.is_some_and(|q| q.split('&').any(|p| p == "connect=v1"))
 }
 
 fn grpc_status(headers: &HeaderMap) -> Option<u32> {
@@ -603,7 +607,7 @@ where
                 .get(header::USER_AGENT)
                 .and_then(|v| v.to_str().ok())
                 .map(|ua| ua.chars().take(USER_AGENT_MAX).collect()),
-            grpc: is_grpc(headers),
+            grpc: is_grpc(headers, req.uri().query()),
         };
         let recorder = Arc::clone(&self.recorder);
         let fut = self.inner.call(req);
@@ -1356,5 +1360,31 @@ mod tests {
             drain(m.router().oneshot(req).await.expect("infallible")).await;
             assert!(m.traffic().recent().is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod browser_protocols {
+    use super::*;
+
+    #[test]
+    fn grpc_web_and_connect_count_as_grpc() {
+        let with = |name: &'static str, value: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(name, header::HeaderValue::from_static(value));
+            h
+        };
+        assert!(is_grpc(&with("content-type", "application/grpc"), None));
+        assert!(is_grpc(
+            &with("content-type", "application/grpc-web+proto"),
+            None
+        ));
+        assert!(is_grpc(&with("connect-protocol-version", "1"), None));
+        assert!(is_grpc(
+            &HeaderMap::new(),
+            Some("connect=v1&encoding=proto")
+        ));
+        assert!(!is_grpc(&HeaderMap::new(), Some("connect=v2")));
+        assert!(!is_grpc(&with("content-type", "application/json"), None));
     }
 }

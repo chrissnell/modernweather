@@ -8,7 +8,6 @@
 /css/normalize.css	200	text/css; charset=utf-8
 /css/portal-responsive.css	200	text/css; charset=utf-8
 /css/portal.css	200	text/css; charset=utf-8
-/css/weather.css	200	text/css; charset=utf-8
 /favicon-96x96.png	200	image/png
 /favicon.ico	200	image/vnd.microsoft.icon
 /favicon.svg	200	image/svg+xml
@@ -52,18 +51,6 @@
 /js/portal-map.js	200	text/javascript; charset=utf-8
 /js/portal-utils.js	200	text/javascript; charset=utf-8
 /js/portal-utils.test.js	200	text/javascript; charset=utf-8
-/js/weather-alerts.js	200	text/javascript; charset=utf-8
-/js/weather-alerts.test.js	200	text/javascript; charset=utf-8
-/js/weather-app.js	200	text/javascript; charset=utf-8
-/js/weather-charts.js	200	text/javascript; charset=utf-8
-/js/weather-charts.test.js	200	text/javascript; charset=utf-8
-/js/weather-data-service.js	200	text/javascript; charset=utf-8
-/js/weather-data-service.test.js	200	text/javascript; charset=utf-8
-/js/weather-dom.js	200	text/javascript; charset=utf-8
-/js/weather-forecast-band.js	200	text/javascript; charset=utf-8
-/js/weather-forecast-band.test.js	200	text/javascript; charset=utf-8
-/js/weather-radar.js	200	text/javascript; charset=utf-8
-/js/weather-radar.test.js	200	text/javascript; charset=utf-8
 /js/weather-utils.js	200	text/javascript; charset=utf-8
 /js/weather-utils.test.js	200	text/javascript; charset=utf-8
 /nonexistent-asset	404	text/plain; charset=utf-8

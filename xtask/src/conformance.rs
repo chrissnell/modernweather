@@ -166,7 +166,7 @@ const DEVIATIONS: [(&str, &[&str]); 1] = [(
 /// editing one file** -- the same objection [`PENDING`]'s own documentation raises about the
 /// `pending` field, and it applies with more force here, because moving a fixture out of
 /// `frozen` is what stops it gating at all. The `cargo test` pin on the class *totals* does
-/// not close it: a compensating move keeps 42/19/9 exact.
+/// not close it: a compensating move keeps 42/15/13 exact.
 ///
 /// So the gate carries the roster and [`judge_direct`] asserts every reported fixture's
 /// class against it. A reclassification is then a line in this file, next to the policy it
@@ -222,14 +222,23 @@ const FROZEN: [&str; 42] = [
 /// `/alerts`, `/api/remote-stations` and `format=msgpack` -- the three subjects
 /// `docs/reconciliation.md` §6.3 does not carry forward, which **D-69** disposes of by
 /// deleting them rather than by porting them.
-const RETIRED: [&str; 9] = [
+///
+/// And the old station page with the three files only it loaded: the page is now the
+/// Svelte app in `web/`, reading the data API, so `/` is no longer Go's bytes and
+/// `/js/weather-app.js`, `/js/weather-charts.js` and `/css/weather.css` are gone. The
+/// portal, its assets and the static pages stay `coupled`.
+const RETIRED: [&str; 13] = [
     "alerts-active",
     "alerts-empty",
     "alerts-invalid-station-id",
     "alerts-missing-station-id",
     "api-remote-stations-forbidden",
     "api-remote-stations-populated",
+    "asset-static-css",
+    "asset-static-js",
+    "asset-weather-app-js",
     "forecast-msgpack",
+    "html-weather-station",
     "latest-msgpack",
     "snow-msgpack",
 ];
@@ -241,8 +250,9 @@ const RETIRED: [&str; 9] = [
 /// of them `mw-web`'s -- excused because no landed item served them. M4-3 ported the three
 /// templates to `askama` with a `GoHtmlEscaper`, embedded the assets with a hard-coded mime
 /// table, and made the acceptance test a byte diff against those same recorded bodies; all
-/// nineteen `coupled` fixtures pass, which is Milestone 4's done-criterion, and the list
-/// emptying is how this gate says so.
+/// nineteen `coupled` fixtures passed, which was Milestone 4's done-criterion, and the list
+/// emptying is how this gate says so. (Four of the nineteen were retired with the old
+/// station page; see [`RETIRED`].)
 ///
 /// **Coupled-class only, for whatever lands here next.** Every entry was a website page or
 /// an embedded asset. A `frozen` fixture must never appear here: that class is the five
@@ -915,14 +925,14 @@ pub fn judge_control(
              expected at least {min_broken}.\n  \
              Something stopped asserting. This is a count of responses the proxy BROKE and \
              not of fixtures that failed, because {} fixtures fail whatever the proxy does \
-             -- nine are retired and thirteen are not implemented yet -- so a floor on the \
+             -- the thirteen retired ones -- so a floor on the \
              failure count would be cleared by a proxy that mangled nothing.",
             direct.passed, direct.failed
         ));
     }
     // **And a floor on the FROZEN half.** The total floor is strong today only by accident:
     // six coupled fixtures pass directly, so most of the 20 must be frozen. Once M4-3 lands
-    // all 19 coupled pass, and 19 coupled + 1 frozen would clear a total of 20 while the
+    // every coupled fixture passes, and coupled + a few frozen would clear a total of 20 while the
     // control proved almost nothing about the five endpoints the iOS client calls. The
     // floor that matters is therefore per class, and it has to be stated now rather than
     // discovered when the total stops binding.
@@ -2411,14 +2421,14 @@ mod tests {
         }
     }
 
-    /// Today's green shape: every frozen fixture passing, the thirteen pending website
-    /// fixtures failing, the nine retired ones failing, and nothing else.
+    /// Today's green shape: every frozen and coupled fixture passing, the thirteen retired
+    /// ones failing, and nothing else.
     fn green() -> Summary {
         let failed: Vec<(&str, &str)> = PENDING.iter().map(|(n, _)| (*n, "coupled")).collect();
-        // 42 frozen, 19 coupled, 9 retired = 70. Since M4-3 emptied [`PENDING`] the second
-        // term is all nineteen, which is Milestone 4's done-criterion; the expression is
-        // left in terms of `PENDING` so that a future excuse needs no edit here.
-        classified(42, 19 - PENDING.len(), 9, &failed)
+        // 42 frozen, 15 coupled, 13 retired = 70. [`PENDING`] is empty, so the second term
+        // is all fifteen; the expression is left in terms of `PENDING` so that a future
+        // excuse needs no edit here.
+        classified(42, 15 - PENDING.len(), 13, &failed)
     }
 
     /// The shape `contract/conformance` really prints, which is what the parser has to read
@@ -2515,7 +2525,7 @@ deviations applied: DEV-10
     }
 
     /// **The classification is pinned against the fixture files themselves**, in both
-    /// directions. The counts this module's tests are built on -- 42 frozen, 19 coupled, 9
+    /// directions. The counts this module's tests are built on -- 42 frozen, 15 coupled, 13
     /// retired -- are a property of `contract/fixtures/`, and the PENDING list is a claim
     /// about which of them no landed item implements.
     #[test]
@@ -2589,7 +2599,7 @@ deviations applied: DEV-10
             names.push(name);
         }
         assert_eq!(FROZEN.len(), 42);
-        assert_eq!(RETIRED.len(), 9);
+        assert_eq!(RETIRED.len(), 13);
         assert_eq!(
             classes.get("frozen").copied().unwrap_or(0),
             42,
@@ -2597,13 +2607,14 @@ deviations applied: DEV-10
         );
         assert_eq!(
             classes.get("coupled").copied().unwrap_or(0),
-            19,
-            "/almanac, /api/stations, six HTML pages and seven assets"
+            15,
+            "/almanac, /api/stations, five HTML pages and four assets"
         );
         assert_eq!(
             classes.get("retired").copied().unwrap_or(0),
-            9,
-            "/alerts, /api/remote-stations and the three msgpack fixtures (D-69)"
+            13,
+            "/alerts, /api/remote-stations, the three msgpack fixtures (D-69) and the old \
+             station page with its three files"
         );
         assert_eq!(classes.values().sum::<usize>(), EXPECTED_FIXTURES);
 
@@ -3004,7 +3015,7 @@ deviations applied: DEV-10
         for (i, name) in FROZEN.iter().enumerate() {
             fixtures.push(verdict(name, "frozen", i < frozen_ok, false));
         }
-        for i in 0..19 {
+        for i in 0..15 {
             fixtures.push(verdict(
                 &format!("coupled-{i}"),
                 "coupled",
@@ -3047,20 +3058,19 @@ deviations applied: DEV-10
         }
     }
 
-    /// **The floor that will matter next.** `implementation-plan.md` M4-3 makes all 19
-    /// coupled fixtures pass, after which a proxy that breaks the website's responses and
+    /// **The floor that binds.** Every coupled fixture passes, so a proxy that breaks the website's responses and
     /// leaves the five frozen endpoints alone clears a total floor of 20 while asserting
     /// nothing about the contract deployed clients depend on. Stated now rather than
     /// discovered when the total stops binding.
     #[test]
     fn a_control_that_only_broke_the_websites_responses_is_rejected() {
-        // The post-M4-3 shape: 42 frozen and all 19 coupled served.
-        let direct = control_shape(42, 19);
-        // The proxy broke all 19 coupled and exactly one frozen: 20 broken, which clears
-        // the overall floor on its own.
+        // Today's shape: 42 frozen and all 15 coupled served.
+        let direct = control_shape(42, 15);
+        // The proxy broke all 15 coupled and five frozen: 20 broken, which clears the
+        // overall floor on its own and leaves the frozen floor of 15 far off.
         match judge_control(
             &direct,
-            &control_shape(41, 0),
+            &control_shape(37, 0),
             EXPECTED_FIXTURES,
             MIN_MANGLED_BROKEN,
             MIN_FROZEN_MANGLED_BROKEN,

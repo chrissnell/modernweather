@@ -1,0 +1,10 @@
+# protobuf-es from the schema the iOS app and the server share (staged by scripts/gen.mjs).
+# Output is not committed.
+version: v2
+plugins:
+  - local: protoc-gen-es
+    out: src/gen
+    opt:
+      - target=ts
+      # Vite loads the dev mock (and so these) in Node, which wants real file names.
+      - import_extension=ts

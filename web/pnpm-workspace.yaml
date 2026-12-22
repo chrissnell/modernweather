@@ -1,0 +1,5 @@
+# Packages whose install scripts run: esbuild (Vite's bundler) and buf (its binary, which
+# `pnpm gen` runs). Listed so `pnpm install` is non-interactive in CI.
+onlyBuiltDependencies:
+  - esbuild
+  - "@bufbuild/buf"

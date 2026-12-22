@@ -1,0 +1,43 @@
+{
+  "name": "modernweather-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "gen": "node scripts/gen.mjs",
+    "dev": "pnpm gen && vite",
+    "build": "pnpm gen && node -e \"for (const p of ['build/web', 'build/index.html']) require('fs').rmSync(p, { recursive: true, force: true })\" && vite build",
+    "check": "pnpm gen && svelte-check --tsconfig ./tsconfig.json",
+    "lint": "eslint .",
+    "test": "pnpm gen && vitest run",
+    "e2e": "pnpm gen && playwright test",
+    "dev:mock": "pnpm gen && MW_MOCK=${MW_MOCK:-full} vite"
+  },
+  "devDependencies": {
+    "@bufbuild/buf": "^1.76.0",
+    "@bufbuild/protoc-gen-es": "^2.17.0",
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@testing-library/svelte": "^5.4.2",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "eslint-plugin-svelte": "^3.24.1",
+    "globals": "^17.15.1",
+    "jsdom": "^31.3.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "^5.4.5",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
+    "@connectrpc/connect": "^2.4.2",
+    "@connectrpc/connect-web": "^2.4.2",
+    "@fontsource-variable/roboto-slab": "^5.3.1",
+    "maplibre-gl": "^6.23.1",
+    "uplot": "^1.6.32"
+  }
+}

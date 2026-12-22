@@ -8,15 +8,15 @@
 //! reading of it -- and it is the only way a claim like "this reproduces `html/template`"
 //! can be checked instead of believed.
 //!
-//! The table carries five context tags:
+//! The table carries five context tags; four are in use:
 //!
 //! | Tag | Go function | What it covers in the page |
 //! |---|---|---|
-//! | `text` | `htmlEscaper` | `<h1>{{ .StationName }}</h1>` |
-//! | `attr` | `attrEscaper` | `content="app-id={{ .AppleAppID }}"` |
-//! | `title` | `rcdataEscaper` | `<title>{{ .StationName }}</title>` |
-//! | `jsstr` | `jsStrEscaper` | `"token": "{{ .RadarToken }}"` inside the JSON block |
-//! | `jsval-f64`, `jsval-i64` | `jsValEscaper` | `"lat": {{ .Latitude }}` in the same block |
+//! | `text` | `htmlEscaper` | the HTML text context |
+//! | `attr` | `attrEscaper` | `content="app-id={{ apple_app_id }}"` in the station page's head |
+//! | `title` | `rcdataEscaper` | `<title>{{ name }} - Weather Station</title>` |
+//! | `jsstr` | `jsStrEscaper` | the strings in `/config.json` |
+//! | `jsval-*` | `jsValEscaper` | nothing now: the old page's coordinates left with it |
 //!
 //! **The first three must agree with each other**, which is the claim §7.1 makes implicitly
 //! by naming one escaper, and which [`one_escaper_covers_all_three_html_contexts`] turns
@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use mw_web::escape::escape;
-use mw_web::gojs::{js_integer, js_number, js_string};
+use mw_web::gojs::js_string;
 
 /// One row: a context tag, the input and the output Go produced.
 struct Row {
@@ -172,41 +172,7 @@ fn the_js_string_escaper_is_gos_js_template() {
     assert!(checked >= 128, "only {checked} JS-string rows were checked");
 }
 
-/// `jsValEscaper`, including the padding and Go's exponent spelling.
-#[test]
-fn the_js_value_escaper_is_gos_js_template() {
-    let mut floats = 0;
-    let mut integers = 0;
-    for row in golden() {
-        let expected = unhex(&row.output);
-        match row.context.as_str() {
-            "jsval-f64" => {
-                let bits = u64::from_str_radix(&row.input, 16).expect("a 64-bit pattern");
-                let value = f64::from_bits(bits);
-                assert_eq!(
-                    js_number(value).as_str(),
-                    expected,
-                    "jsval-f64: {value} -- Go writes {expected:?}"
-                );
-                floats += 1;
-            }
-            "jsval-i64" => {
-                let value: i64 = row.input.parse().expect("an integer");
-                assert_eq!(
-                    js_integer(value).as_str(),
-                    expected,
-                    "jsval-i64: {value} -- Go writes {expected:?}"
-                );
-                integers += 1;
-            }
-            _ => continue,
-        }
-    }
-    assert!(floats >= 15, "only {floats} float rows were checked");
-    assert!(integers >= 5, "only {integers} integer rows were checked");
-}
-
-/// The composition the template relies on: askama's escaper runs over a JS-escaped value,
+/// An HTML escaper over a JS-escaped value
 /// and must be a no-op. Over **every** row in the table, not over a curated few.
 #[test]
 fn the_html_escaper_is_a_no_op_over_every_js_escaped_value() {
@@ -221,41 +187,4 @@ fn the_html_escaper_is_a_no_op_over_every_js_escaped_value() {
             "the page's escaper changed a JS string: {escaped:?}"
         );
     }
-}
-
-/// **The one token the page's escaper would mangle.** Go writes `1e+21` for a magnitude
-/// outside `[1e-6, 1e21)`, and `&#43;` there is not JSON -- so the two coordinate fields are
-/// the crate's only escaping bypass.
-///
-/// This asserts the *hazard* and nothing more. The test that asserts the page is right is
-/// `byte_diff.rs`'s `an_exponent_coordinate_renders_as_gos_bytes`, which renders one: M4-3's
-/// code review found that this file's earlier version asserted only the hazard, so it passed
-/// while the page shipped the entity.
-#[test]
-fn an_exponent_is_the_one_token_the_html_escaper_would_mangle() {
-    let exponents: Vec<String> = golden()
-        .into_iter()
-        .filter(|r| r.context == "jsval-f64")
-        .map(|r| unhex(&r.output))
-        .filter(|token| token.contains("e+") || token.contains("e-"))
-        .collect();
-    assert!(
-        !exponents.is_empty(),
-        "the golden table must carry at least one exponent form, or this test says nothing"
-    );
-    let mut plus = 0;
-    for token in &exponents {
-        if token.contains("e+") {
-            assert_ne!(
-                escape(token),
-                *token,
-                "{token:?} is why the coordinates bypass the escaper"
-            );
-            plus += 1;
-        } else {
-            // A negative exponent has no `+`, so the escaper is already a no-op over it.
-            assert_eq!(escape(token), *token, "{token:?}");
-        }
-    }
-    assert!(plus > 0, "no `e+` token in the table");
 }

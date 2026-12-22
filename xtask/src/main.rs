@@ -37,6 +37,7 @@ mod registry;
 mod snapshot;
 mod ui;
 mod validate;
+mod web;
 
 use registry::Registry;
 use snapshot::Snapshot;
@@ -85,6 +86,8 @@ fn main() -> ExitCode {
         // Builds the bundle. Not a gate: it is what `dist` calls and what a person runs
         // before `gate-ui-bundle`.
         "ui" => ui::build(&root).map(|()| ExitCode::SUCCESS),
+        // The station page, likewise: what `dist` requires and CI runs before `cargo test`.
+        "web" => web::build(&root).map(|()| ExitCode::SUCCESS),
         // Not mapped to a code of its own: the gate's command has already decided what
         // its failure means, and collapsing that was C-W2-20.
         "gate" => gates::run(&owned),
@@ -214,6 +217,7 @@ fn usage() {
          \x20                    regeneration is a diff somebody reads.\n\
          \x20 coverage --check   compare line coverage against ci/coverage-floor.txt\n\
          \x20          --bump    raise the floor to the measured value\n\
+         \x20 web                build the station page (web/) that mw-web embeds\n\
          \x20 dist --target <t>  build and package one release artefact\n\
          \x20                    [--version <v>] [--out <dir>]\n\
          \x20 targets            the release matrix from ci/release.toml, as JSON for a\n\

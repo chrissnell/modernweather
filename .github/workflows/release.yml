@@ -168,7 +168,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
+          cache-dependency-path: |
+            ui/pnpm-lock.yaml
+            web/pnpm-lock.yaml
       - name: Build the bundle
         working-directory: ui
         run: |
@@ -179,6 +181,18 @@ jobs:
           name: ui-bundle
           path: ui/build
           # The matrix needs it and nothing else does; it is reproducible from the tag.
+          retention-days: 1
+          if-no-files-found: error
+      # The station page, under the same rule.
+      - name: Build the station page
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-page
+          path: web/build
           retention-days: 1
           if-no-files-found: error
 
@@ -209,8 +223,12 @@ jobs:
       # one (D-58). A restored artefact has the checkout's mtimes, which are the clone's
       # rather than the commit's, so the bundle is touched to make the ordering explicit
       # instead of accidental.
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-page
+          path: web/build
       - name: Mark the restored bundle as current
-        run: find ui/build -exec touch {} +
+        run: find ui/build web/build -exec touch {} +
       - name: Explain the no-op
         if: needs.config.outputs.daemon_present != 'true'
         run: |

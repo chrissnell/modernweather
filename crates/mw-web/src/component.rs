@@ -226,7 +226,7 @@ pub fn site_manifest(site: &SiteView) -> RouteManifest {
 /// `/latest` -- two components that are not in conflict at all, because a fallback cannot
 /// shadow anything.
 ///
-/// What that costs is stated rather than hidden: a component claiming `/css/weather.css`
+/// What that costs is stated rather than hidden: a component claiming `/css/portal.css`
 /// would not be a plan error, and would simply win. That is the same "the narrower route
 /// wins" behaviour `conflicts_with`'s own documentation describes for a literal beside a
 /// parameter, and the asset tree is the one table for which it is always the right answer.
@@ -284,7 +284,15 @@ async fn root(State(state): State<Arc<SiteState>>) -> Response<Body> {
             "No device configured for this website",
         );
     }
-    html(&rendered.root, "text/html")
+    let mut response = html(&rendered.root, "text/html");
+    if !rendered.site.is_portal {
+        // The station page names this release's hashed `/web/` files, so a browser must ask
+        // again rather than keep last release's page pointing at files that are gone.
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    }
+    response
 }
 
 async fn config_json(State(state): State<Arc<SiteState>>) -> Response<Body> {
@@ -322,9 +330,9 @@ async fn asset(uri: Uri, headers: HeaderMap) -> Response<Body> {
 ///
 /// **`text/html` with no charset for `/` and `/portal`**, and `text/html; charset=utf-8`
 /// for `/privacy` and `/support`. That asymmetry is in the Go handlers --
-/// `ServeWeatherWebsiteTemplate` and `ServePortal` set the first, `ServePrivacy` and
-/// `ServeSupport` the second -- and `contract/fixtures/html-weather-station` and
-/// `html-privacy` assert both, so it is reproduced rather than tidied.
+/// `ServePortal` sets the first, `ServePrivacy` and `ServeSupport` the second -- and
+/// `contract/fixtures/html-portal` and `html-privacy` assert both, so it is reproduced
+/// rather than tidied. The station page took the portal's.
 fn html(body: &[u8], content_type: &'static str) -> Response<Body> {
     Response::builder()
         .status(StatusCode::OK)

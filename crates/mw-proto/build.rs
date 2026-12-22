@@ -68,6 +68,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ".collector.v1.Envelope.origin",
             ".collector.v1.Envelope.path",
         ])
+        // Ordered maps, so a message encodes to the same bytes every time: a Connect `GET`'s
+        // `ETag` is a hash of them, and a `HashMap` would give a new tag per request.
+        .btree_map([".modernweather.data.v2"])
         .compile_fds(descriptors)?;
     Ok(())
 }

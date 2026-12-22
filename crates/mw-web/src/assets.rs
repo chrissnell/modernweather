@@ -17,12 +17,12 @@
 //!
 //! # The mime table is a `const`, not `mime_guess` (D-76)
 //!
-//! Two of the frozen content types are quirks a mime crate will get "right" and therefore
-//! wrong:
+//! One of the frozen content types is a quirk a mime crate will get "right" and therefore
+//! wrong. (There were two; `/js/weather-app.js`'s charset-less type left with the old
+//! station page.)
 //!
 //! | Path | Frozen `Content-Type` | Why a mime crate differs |
 //! |---|---|---|
-//! | `/js/weather-app.js` | `text/javascript` -- **no charset** | it came from a handler, not the file server |
 //! | `/site.webmanifest` | `text/plain; charset=utf-8` | Go's mime table has no entry for the extension, so `DetectContentType` sniffed it |
 //!
 //! Every entry in [`content_type`] was produced by **running** Go's
@@ -40,8 +40,9 @@
 //!
 //! `max-age` is deliberately not added anywhere else: the asset filenames are not
 //! content-hashed, so a long `max-age` means a browser keeps running the previous release's
-//! `weather-app.js` against the new server until the TTL expires, and `ETag` already saves
-//! the bytes.
+//! portal scripts against the new server until the TTL expires, and `ETag` already saves
+//! the bytes. The station page's files under `/web/` are hashed, and are immutable
+//! (`crate::station`).
 //!
 //! # DEV-3: a directory is a 404, and so is a miss
 //!
@@ -101,16 +102,8 @@ const FONT_CACHE: &str = "public, max-age=31536000, immutable";
 /// The frozen `Content-Type` for one asset path.
 ///
 /// `path` is the request path **without its leading slash**, which is how `rust-embed` keys
-/// the tree and how [`serve`] passes it -- `content_type("/js/weather-app.js")` would miss
-/// the one path-specific entry. The distinction matters because two of the entries are
-/// **path**-specific rather than extension-specific, and M4-3's code review found this doc
-/// saying "the full request path".
+/// the tree and how [`serve`] passes it.
 pub fn content_type(path: &str) -> &'static str {
-    // The one path whose content type came from a handler rather than from the file
-    // server, and therefore carries no charset (§7.2).
-    if path == "js/weather-app.js" {
-        return "text/javascript";
-    }
     let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext {
         "js" => "text/javascript; charset=utf-8",
@@ -142,6 +135,10 @@ pub fn serve(uri: &Uri, request_headers: &HeaderMap) -> Response<Body> {
     // are the two shapes that reach here.
     if path.is_empty() || path.ends_with('/') {
         return not_found();
+    }
+    // The station page's hashed files (`crate::station`).
+    if path.starts_with("web/") {
+        return crate::station::serve(path, request_headers).unwrap_or_else(not_found);
     }
     // A path with a `..` segment cannot escape the tree -- `rust-embed` is a map, not a
     // filesystem -- but it also cannot *match*, so it falls through to the 404 below. Said
@@ -213,7 +210,7 @@ fn not_found() -> Response<Body> {
 /// The first sixteen hex digits rather than all sixty-four: the validator only has to
 /// distinguish the finitely many byte sequences this binary can serve, and a 64-bit prefix
 /// of SHA-256 does that for any tree a human will ever build.
-fn etag(hash: &[u8; 32]) -> String {
+pub(crate) fn etag(hash: &[u8; 32]) -> String {
     let mut out = String::with_capacity(20);
     out.push('"');
     for byte in &hash[..8] {
@@ -224,7 +221,7 @@ fn etag(hash: &[u8; 32]) -> String {
 }
 
 /// Whether `If-None-Match` names this entity.
-fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+pub(crate) fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
     headers
         .get_all(header::IF_NONE_MATCH)
         .iter()
@@ -300,12 +297,11 @@ mod tests {
         }
     }
 
-    /// **D-76**'s two quirks, which are the whole reason the table is hand-written.
+    /// **D-76**'s remaining quirk, the reason the table is hand-written.
     #[test]
-    fn the_two_quirks_a_mime_crate_would_correct() {
-        assert_eq!(content_type("js/weather-app.js"), "text/javascript");
+    fn the_quirk_a_mime_crate_would_correct() {
         assert_eq!(
-            content_type("js/weather-charts.js"),
+            content_type("js/weather-utils.js"),
             "text/javascript; charset=utf-8"
         );
         assert_eq!(
@@ -316,7 +312,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_asset_is_served_with_its_frozen_content_type() {
-        let resp = get("/js/weather-charts.js");
+        let resp = get("/js/weather-utils.js");
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
             resp.headers()
@@ -326,7 +322,7 @@ mod tests {
         );
         assert!(resp.headers().get(header::CACHE_CONTROL).is_none());
         let bytes = body(resp).await;
-        assert!(String::from_utf8_lossy(&bytes).contains("WeatherCharts"));
+        assert!(String::from_utf8_lossy(&bytes).contains("WeatherUtils"));
     }
 
     #[tokio::test]
@@ -344,7 +340,7 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("font/ttf")
         );
-        for other in ["/favicon.ico", "/css/weather.css", "/site.webmanifest"] {
+        for other in ["/favicon.ico", "/css/portal.css", "/site.webmanifest"] {
             assert!(
                 get(other).headers().get(header::CACHE_CONTROL).is_none(),
                 "{other} must carry no caching headers at all"
@@ -379,7 +375,7 @@ mod tests {
     /// **DEV-1**: the two additive headers, and the `304` they buy.
     #[tokio::test]
     async fn a_conditional_get_gets_a_304() {
-        let first = get("/css/weather.css");
+        let first = get("/css/portal.css");
         let etag = first
             .headers()
             .get(header::ETAG)
@@ -394,7 +390,7 @@ mod tests {
             header::IF_NONE_MATCH,
             HeaderValue::from_str(&etag).expect("a legal value"),
         );
-        let again = serve(&"/css/weather.css".parse().expect("uri"), &headers);
+        let again = serve(&"/css/portal.css".parse().expect("uri"), &headers);
         assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
         assert!(body(again).await.is_empty());
 
@@ -402,7 +398,7 @@ mod tests {
         let mut stale = HeaderMap::new();
         stale.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"nope\""));
         assert_eq!(
-            serve(&"/css/weather.css".parse().expect("uri"), &stale).status(),
+            serve(&"/css/portal.css".parse().expect("uri"), &stale).status(),
             StatusCode::OK
         );
     }
@@ -422,31 +418,6 @@ mod tests {
         assert_eq!(
             http_date(1_709_164_800).as_deref(),
             Some("Thu, 29 Feb 2024 00:00:00 GMT")
-        );
-    }
-
-    /// `/js/weather-app.js` is a **static asset** now (**D-38**), and its first statement is
-    /// the one that reads the inline block.
-    #[tokio::test]
-    async fn weather_app_js_reads_the_inline_block_and_keeps_its_content_type() {
-        let resp = get("/js/weather-app.js");
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            resp.headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok()),
-            Some("text/javascript"),
-            "no charset: §7.2's frozen quirk"
-        );
-        let text = String::from_utf8(body(resp).await).expect("utf-8");
-        assert!(text.contains("document.getElementById('mw-config')"));
-        assert!(
-            text.contains("new URLSearchParams(window.location.search).get('debug') === '1'"),
-            "the tenth value is still computed client-side"
-        );
-        assert!(
-            !text.contains("{{"),
-            "no template action may survive the port"
         );
     }
 }
