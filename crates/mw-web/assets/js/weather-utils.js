@@ -25,7 +25,7 @@ const WeatherUtils = (function() {
     const FINER = { mm: 1, mm_per_hour: 1, hPa: 1, mmHg: 1 };
     const places = (unitCode, usPlaces) => (unitCode in FINER ? FINER[unitCode] : usPlaces);
 
-    // v2 units: labels come from the /data/v2/metrics catalogue.
+    // v2 units: labels come from the WeatherData unit catalogue.
     const labelFor = (catalogue, unitCode) => {
         if (!unitCode) return '';
         const entry = catalogue && catalogue.units && catalogue.units[unitCode];

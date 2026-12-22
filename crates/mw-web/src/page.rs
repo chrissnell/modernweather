@@ -4,7 +4,7 @@
 //! | Page | Here | Why |
 //! |---|---|---|
 //! | the station page | `web/build/index.html` + `templates/station-head.html` | the page is a Svelte app reading the data API; only its `<head>` differs per website |
-//! | `portal.html.tmpl` | `assets/portal.html` | **it consumes nothing** (**D-75**) |
+//! | `portal.html.tmpl` | `assets/portal.html` + the data client `web/` builds | **it consumes nothing** (**D-75**) |
 //! | `privacy.html` | `assets/privacy.html` | already static |
 //! | `support.html` | `assets/support.html` | already static |
 //!
@@ -96,9 +96,32 @@ pub fn fill(index: &str, site: &SiteView, version: &str) -> Result<String, Rende
         .replacen(HEAD_MARK, &head, 1))
 }
 
-/// The portal page, which consumes nothing (**D-75**).
+/// Where `assets/portal.html` links its data client.
+pub const PORTAL_DATA_MARK: &str = "<!--mw:portal-data-->";
+
+/// The portal page, which consumes nothing (**D-75**), with its data client linked: the
+/// same `WeatherData` reads the station page makes. A build made without `pnpm build` links
+/// nothing, and the page says it cannot load the weather.
 pub fn portal() -> &'static [u8] {
-    crate::assets::must_get("portal.html")
+    static PAGE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    PAGE.get_or_init(|| {
+        let page = std::str::from_utf8(crate::assets::must_get("portal.html"))
+            .expect("portal.html is UTF-8");
+        page.replacen(PORTAL_DATA_MARK, &portal_data_tag(), 1)
+            .into_bytes()
+    })
+}
+
+/// What [`PORTAL_DATA_MARK`] becomes: the client's `<script>`, or nothing on a build made
+/// without `pnpm build`.
+pub fn portal_data_tag() -> String {
+    tag_for(crate::station::portal_script().as_deref())
+}
+
+fn tag_for(script: Option<&str>) -> String {
+    script
+        .map(|src| format!("<script type=\"module\" src=\"{src}\"></script>"))
+        .unwrap_or_default()
 }
 
 /// `/privacy`, which the Go handler reads straight from the asset filesystem.
@@ -161,6 +184,27 @@ mod tests {
         };
         assert_eq!(index.matches(TITLE_MARK).count(), 1, "the dev title, once");
         assert_eq!(index.matches(HEAD_MARK).count(), 1, "the head mark, once");
+    }
+
+    #[test]
+    fn the_data_client_is_a_module_script_or_nothing() {
+        assert_eq!(
+            tag_for(Some("/web/portal-data-abc.js")),
+            "<script type=\"module\" src=\"/web/portal-data-abc.js\"></script>"
+        );
+        assert_eq!(tag_for(None), "");
+    }
+
+    /// The asset carries the mark once, and a built page links the client in its place.
+    #[test]
+    fn the_portal_carries_the_mark_and_links_a_built_client() {
+        let asset = std::str::from_utf8(crate::assets::must_get("portal.html")).expect("utf-8");
+        assert_eq!(asset.matches(PORTAL_DATA_MARK).count(), 1);
+        let served = std::str::from_utf8(portal()).expect("utf-8");
+        assert!(!served.contains(PORTAL_DATA_MARK));
+        if let Some(src) = crate::station::portal_script() {
+            assert!(served.contains(&format!("src=\"{src}\"")));
+        }
     }
 
     #[test]

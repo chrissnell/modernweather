@@ -53,7 +53,7 @@ class WeatherPortalApp {
         
         try {
             // Fetch all station data with weather
-            this.stations = await PortalDataService.fetchAllStationData();
+            this.stations = await window.PortalData.fetchAllStationData();
             
             // Update UI components
             if (window.PortalMap) {
