@@ -1,11 +1,11 @@
-# The PR gate: does it format, lint, compile, pass unit tests, and build the UI. One job on
-# purpose — every extra job pays its own checkout, toolchain and cache restore in billed
-# minutes. The required check is `gate`.
+# Pull request checks: does it format, lint, compile, pass unit tests, and build the UI. One
+# job on purpose — every extra job pays its own checkout, toolchain and cache restore. The
+# check is named `checks`.
 #
 # Everything slower (ThreadSanitizer, loom, coverage, conformance, the database and driver
 # harnesses, actionlint) is in full.yml and runs only on demand.
 
-name: PR gate
+name: Pull request checks
 
 on:
   pull_request:
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gate-${{ github.ref }}
+  group: pr-checks-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -26,8 +26,8 @@ env:
   RUST_STABLE: "1.96.0"
 
 jobs:
-  gate:
-    name: gate
+  checks:
+    name: checks
     # The owner's own pull requests, from branches of this repository, run on the owner's
     # build agents; every other pull request runs on GitHub's. This line is not the guard:
     # a pull request runs its own copy of this file and could change it. The agents refuse
@@ -112,7 +112,7 @@ jobs:
           pnpm run lint
           pnpm run test
           pnpm run build
-      - name: UI bundle and copy gates
+      - name: UI bundle and copy checks
         run: |
           cargo xtask gate ui-bundle
           cargo xtask gate ui-copy

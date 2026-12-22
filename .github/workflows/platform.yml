@@ -1,6 +1,6 @@
 # Cross-compilation and target validation.
 #
-# Separate from the PR gate on purpose, and on demand only: four `cross` builds pull four
+# Separate from the pull request checks on purpose, and on demand only: four `cross` builds pull four
 # Docker images and cost roughly ten minutes. Run it when a change touches Cargo.lock, the
 # toolchain pin, ci/release.toml or ci/spike/, and before a release. It is not a required
 # check. docs/release.md §1 records this.

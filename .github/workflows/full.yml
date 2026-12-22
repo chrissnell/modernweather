@@ -1,6 +1,6 @@
 # The heavy checks, run only on demand (Actions → "full checks" → Run workflow, or
 # `gh workflow run full.yml --ref <branch>`). They used to run on every PR and push to main
-# and cost more runner minutes than the project could afford; the PR gate in pr.yml now
+# and cost more runner minutes than the project could afford; the pull request checks in pr.yml now
 # covers compile, lint and unit tests only. Run this before a release, or on a PR that
 # touches concurrency, the database, the drivers or the frozen contract.
 
