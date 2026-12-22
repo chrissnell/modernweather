@@ -1152,7 +1152,11 @@ mod tests {
                 // only way to write a `cargo::` directive. Added by
                 // implementation-plan.md M3-2 with `crates/mw-proto/build.rs`; see that
                 // rule's reason in ci/layers.toml.
-                "crates/mw-proto/build.rs"
+                "crates/mw-proto/build.rs",
+                // The same channel, for the same reason: each names the built page it
+                // embeds, which `rust-embed` alone does not make cargo watch.
+                "crates/mw-web/build.rs",
+                "crates/mw-api-mgmt/build.rs"
             ],
             "the exempt set is the whole of this rule's narrowing, and widening it one \
              file at a time is the gradual version of the hole the mechanism closed"

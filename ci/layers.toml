@@ -483,6 +483,8 @@ only_paths = [
   "crates/modernweather/src/args.rs",
   "crates/mw-obs/src/stderr.rs",
   "crates/mw-proto/build.rs",
+  "crates/mw-web/build.rs",
+  "crates/mw-api-mgmt/build.rs",
 ]
 reason = """
 docs/service-architecture.md §5.1 allows these only on the binary's argument-parsing path,
@@ -517,6 +519,10 @@ alternative API to point at. `crates/mw-proto/build.rs` emits one directive per 
 parses so that an edit to `generated/proto/reading.proto` rebuilds the crate; without them
 the prost output would go stale against a gated input, which is the one thing
 docs/service-architecture.md §1.6 relies on when it declines to commit that output.
+`crates/mw-web/build.rs` and `crates/mw-api-mgmt/build.rs` are exempt for the same reason:
+each emits one directive naming the built page it embeds (`web/build`, `ui/build`), because
+`rust-embed` only tells cargo about files that existed at the last compile, and a page built
+after the crate would otherwise never reach the binary.
 
 One property of the narrowing worth knowing before it surprises somebody: the scan is a
 whitespace-squeezed substring match over the whole file, so it does not know what a comment
