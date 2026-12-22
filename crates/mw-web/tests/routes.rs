@@ -158,10 +158,18 @@ async fn a_rendered_page_is_text_html_with_no_charset() {
         "{:?}",
         &body[..40]
     );
-    assert!(
-        body.contains("Weather Station</title>"),
-        "the website's title"
-    );
+    // The built page carries `<title>Weather Station</title>` itself, and so does the
+    // not-built fallback, so only the website's name proves the head was filled in.
+    if mw_web::station::index().is_some() {
+        assert!(
+            body.contains("<title>Suncrest Live Weather - Weather Station</title>"),
+            "the website's title"
+        );
+        assert!(
+            !body.contains(mw_web::page::TITLE_MARK) && !body.contains(mw_web::page::HEAD_MARK),
+            "both marks are replaced"
+        );
+    }
 
     // And a portal serves the same bytes from `/` and `/portal` (**D-75**).
     let portal = portal();

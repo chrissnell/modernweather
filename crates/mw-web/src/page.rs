@@ -35,10 +35,15 @@ pub const HEAD_MARK: &str = "<!--mw:head-->";
 /// A sentence rather than an empty document, for `mw-api-mgmt`'s reason: `cargo build` must
 /// not need Node, and `cargo xtask dist` is what keeps a release from shipping this
 /// (**D-58**).
+///
+/// `rust-embed` tells cargo only about the files it found, so a `pnpm build` after a build
+/// that embedded just `.gitkeep` does not make cargo rebuild this crate. Hence the
+/// `cargo clean -p mw-web`.
 const NOT_BUILT: &str =
     "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Weather Station</title>\n\
 <p>This copy of modernweather was built without its station page. Run \
-<code>cargo xtask web</code>, then build the daemon again.</p>\n";
+<code>cargo xtask web</code> and <code>cargo clean -p mw-web</code>, then build the daemon \
+again.</p>\n";
 
 /// The website's part of the `<head>`.
 #[derive(Template)]

@@ -119,6 +119,25 @@ mod tests {
         );
     }
 
+    /// `rust-embed` tells cargo only about the files it found, so a crate compiled before
+    /// `pnpm build` keeps serving the not-built page after it. Catch that here rather than
+    /// in a browser.
+    #[test]
+    fn the_embedded_page_is_the_one_on_disk() {
+        let on_disk =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/build/index.html");
+        let Ok(on_disk) = std::fs::read_to_string(&on_disk) else {
+            assert!(index().is_none(), "a page is embedded but none is on disk");
+            return;
+        };
+        assert_eq!(
+            index(),
+            Some(on_disk.as_str()),
+            "web/build/index.html is not what this crate embedded; run \
+             `cargo clean -p mw-web` and build again"
+        );
+    }
+
     #[test]
     fn every_built_file_has_a_known_type() {
         for path in embedded_paths() {
