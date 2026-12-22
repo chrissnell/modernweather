@@ -38,15 +38,27 @@ jobs:
           && github.event.pull_request.head.repo.full_name == github.repository
           && github.event.pull_request.user.login == 'chrissnell'
           && 'modernweather-release' || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       # On the owner's agents the toolchain, registry and build directory stay on their cache
       # volume between runs, in place of the GitHub cache below.
+      #
+      # One gate at a time: cargo locks the build directory only for each command, so a run on
+      # another branch could rebuild mw-web between this run's page build and its tests, and
+      # this run would test that branch's page. The lock is held by a background process the
+      # runner ends with the job, cancelled or not; the cache is one node's disk, so flock
+      # works across the agents' pods.
       - name: Keep the toolchain and build directory on the cache volume
         if: runner.environment == 'self-hosted'
         run: |
           mkdir -p /cache/pr-gate/target
+          held="$RUNNER_TEMP/gate-lock-held"
+          rm -f "$held"
+          nohup flock /cache/pr-gate/gate.lock sh -c "touch '$held'; exec sleep 7200" \
+            >/dev/null 2>&1 &
+          echo "Waiting for any other gate run to finish with the build directory"
+          until [ -e "$held" ]; do sleep 2; done
           ln -sfn /cache/pr-gate/target target
           {
             echo "RUSTUP_HOME=/cache/pr-gate/rustup"
