@@ -199,19 +199,30 @@ jobs:
   build:
     name: ${{ matrix.label }}
     needs: [config, ui]
-    runs-on: ubuntu-latest
+    # The owner's own build agents (an ARC runner scale set in the homelab cluster). Release
+    # builds only: this repository is public, so pull requests never run on them.
+    runs-on: modernweather-release
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.config.outputs.matrix) }}
+    # The agents keep a cache volume at /cache, shared by the targets building at once, so
+    # each target has its own toolchain, registry and build directory there. `cross` mounts
+    # all three into its containers, which works because the agent's Docker daemon sees
+    # /cache too.
+    env:
+      RUSTUP_HOME: /cache/${{ matrix.label }}/rustup
+      CARGO_HOME: /cache/${{ matrix.label }}/cargo
     steps:
       - uses: actions/checkout@v4
+      - name: Keep the build directory on the cache volume
+        run: |
+          mkdir -p "/cache/${{ matrix.label }}/target"
+          ln -sfn "/cache/${{ matrix.label }}/target" target
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.96.0"
           targets: ${{ matrix.triple }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.triple }}
       - uses: taiki-e/install-action@cross
       # The bundle this target's binary embeds, built once by the `ui` job above. Restored
       # before the Rust build because `rust-embed` resolves its folder at compile time.
