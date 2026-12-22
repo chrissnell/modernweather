@@ -1178,8 +1178,8 @@ mod tests {
         assert!(req.bounds(now()).is_err());
     }
 
-    /// `HISTORY_METRICS` in mw-web's `weather-data-service.js`: one key without a history
-    /// would fail the page's whole chart request.
+    /// `METRICS` in the station page's `web/src/lib/charts.ts`: one key without a history
+    /// would fail that station's whole chart request.
     #[test]
     fn every_metric_the_station_page_charts_has_a_history_at_every_level() {
         let page = [
