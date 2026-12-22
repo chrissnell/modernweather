@@ -73,4 +73,54 @@ describe('watchForever', () => {
     await watchForever(watch, { reading: (r) => got.push(r.station), connected: () => {} }, stop.signal);
     expect(got).toEqual([2n]);
   });
+
+  it('drops a watch that goes silent and watches again after a wait', async () => {
+    const stop = new AbortController();
+    const got: bigint[] = [];
+    const states: boolean[] = [];
+    const sleeps: number[] = [];
+    let calls = 0;
+    // The first watch sends one reading, then hangs until its signal aborts, as a dead
+    // connection would; the second ends the test.
+    const watch: Watch = async function* (signal) {
+      calls++;
+      if (calls > 1) {
+        stop.abort();
+        return;
+      }
+      yield reading(2n);
+      await new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(new ConnectError('aborted', Code.Canceled)))
+      );
+    };
+    await watchForever(
+      watch,
+      { reading: (r) => got.push(r.station), connected: (o) => states.push(o) },
+      stop.signal,
+      async (ms) => void sleeps.push(ms),
+      20
+    );
+    expect(calls).toBe(2);
+    expect(got).toEqual([2n]);
+    expect(states).toEqual([true, false]);
+    expect(sleeps).toHaveLength(1);
+  });
+
+  it('retries a cancel that the page did not ask for', async () => {
+    const stop = new AbortController();
+    let calls = 0;
+    const watch: Watch = async function* () {
+      calls++;
+      if (calls > 1) {
+        stop.abort();
+        return;
+      }
+      yield* [];
+      throw new ConnectError('cancelled upstream', Code.Canceled);
+    };
+    const sleeps: number[] = [];
+    await watchForever(watch, { reading: () => {}, connected: () => {} }, stop.signal, async (ms) => void sleeps.push(ms));
+    expect(calls).toBe(2);
+    expect(sleeps).toHaveLength(1);
+  });
 });

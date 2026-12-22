@@ -39,8 +39,7 @@ function parts(ms: number, tz?: string): Parts {
   const key = tz ?? '';
   let f = partsFmt.get(key);
   if (!f) {
-    f = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
+    const options: Intl.DateTimeFormatOptions = {
       year: 'numeric',
       month: 'numeric',
       day: 'numeric',
@@ -48,7 +47,13 @@ function parts(ms: number, tz?: string): Parts {
       minute: 'numeric',
       weekday: 'short',
       hourCycle: 'h23'
-    });
+    };
+    // A zone this browser does not know falls back to the reader's, as in time.ts.
+    try {
+      f = new Intl.DateTimeFormat('en-US', { ...options, timeZone: tz });
+    } catch {
+      f = new Intl.DateTimeFormat('en-US', options);
+    }
     partsFmt.set(key, f);
   }
   const p = Object.fromEntries(f.formatToParts(ms).map((x) => [x.type, x.value]));

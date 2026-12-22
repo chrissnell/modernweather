@@ -15,7 +15,7 @@ import { api } from './api';
 import { watchForever } from './live';
 import { toUS } from './units';
 import { num } from './values';
-import { WindRose } from './wind/rose';
+import { MAX_SAMPLE_SPAN_MS, WindRose } from './wind/rose';
 import { WindScale } from './wind/scale';
 
 /** How often each slower part is fetched again while the page is visible. */
@@ -23,6 +23,20 @@ const REFRESH = { forecast: 15 * 60_000, alerts: 60_000, almanac: 5 * 60_000 };
 
 /** A reading older than this marks the station stale rather than live. */
 export const STALE_AFTER_MS = 5 * 60_000;
+
+/** A wind gap longer than one sample can stand for is filled from history. */
+const REFILL_AFTER_MS = MAX_SAMPLE_SPAN_MS;
+
+/** The zone if this browser knows it, so a zone it cannot format falls back to its own. */
+export function knownZone(tz: string | undefined): string | undefined {
+  if (!tz) return undefined;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return tz;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Everything the page shows, kept current: readings by stream, the rest by polling. */
 class Station {
@@ -49,17 +63,20 @@ class Station {
   #rose = new WindRose([], Date.now());
   #scale?: WindScale;
   #roseUnit?: Unit;
+  /** When the weather station's last reading arrived, by the page's clock. */
+  #windHeard?: number;
+  #filling?: Promise<void>;
+  #signal?: AbortSignal;
 
   get roles() {
     const s = this.site?.stations;
     return { weather: s?.weather, snow: s?.snow, air: s?.airQuality };
   }
 
-  get timeZone(): string | undefined {
-    return this.site?.timezone;
-  }
+  timeZone = $derived(knownZone(this.site?.timezone));
 
   async start(signal: AbortSignal): Promise<void> {
+    this.#signal = signal;
     const tick = setInterval(() => {
       this.now = Date.now();
       if (this.rose) this.rose = this.#rose.shares(this.now);
@@ -77,7 +94,7 @@ class Station {
     const ids = [weather, snow, air].filter((id): id is bigint => id !== undefined);
 
     if (weather !== undefined) {
-      void this.#backfillWind(weather, signal);
+      void this.#refillWind(weather);
       this.#every(REFRESH.forecast, signal, () => this.#forecasts(weather, signal));
       this.#every(REFRESH.alerts, signal, async () => {
         this.alerts = (await api.getAlerts({ station: weather }, { signal })).alerts;
@@ -103,6 +120,10 @@ class Station {
     const { weather, snow, air } = this.roles;
     if (r.station === weather) {
       this.primary = r;
+      // A sleep or a dropped connection leaves a hole in the last hour that the stream's
+      // catch-up reading cannot fill.
+      if (this.#windHeard !== undefined && this.heard - this.#windHeard > REFILL_AFTER_MS) void this.#refillWind(r.station);
+      this.#windHeard = this.heard;
       this.#wind(r);
     }
     if (r.station === snow) this.snow = r;
@@ -121,6 +142,18 @@ class Station {
       if (this.rose) this.rose = this.#rose.shares(now);
     }
     this.#roseUnit = unit;
+  }
+
+  /** Fills the rose from history, one fill at a time; it is drawn once the first is done. */
+  #refillWind(station: bigint): Promise<void> {
+    const signal = this.#signal;
+    if (!signal) return Promise.resolve();
+    this.#filling ??= this.#backfillWind(station, signal).finally(() => {
+      this.#filling = undefined;
+      // Without history (it failed) the rose still shows what the stream has brought.
+      if (!signal.aborted) this.rose = this.#rose.shares(Date.now());
+    });
+    return this.#filling;
   }
 
   /** The last hour of wind at one-minute steps, so the rose is full from the first paint. */
@@ -147,7 +180,6 @@ class Station {
         if (missing.has(i) || s === undefined || d === undefined) return;
         this.#rose.append({ time: timestampMs(t), degrees: d, mph: toUS(s, speedUnit) }, now);
       });
-      this.rose = this.#rose.shares(now);
     } catch (e) {
       if (!signal.aborted) console.warn('wind history', e);
     }

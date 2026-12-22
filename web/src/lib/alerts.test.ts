@@ -67,4 +67,9 @@ describe('alert wording', () => {
     expect(levelIcon('advisory')).toBe('info');
     expect(levelIcon('statement')).toBe('info');
   });
+
+  it('falls back to the reader\'s zone when the station\'s is unknown here', () => {
+    expect(() => shortTime({ expiresAt: at(2026, 12, 5, 18) }, NOW, 'Mars/Olympus')).not.toThrow();
+    expect(() => sourceLine({ issuedAt: NOW }, NOW, '')).not.toThrow();
+  });
 });
