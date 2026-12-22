@@ -33,7 +33,7 @@ pub struct ErrorBody<'a> {
 pub const NO_WEBSITE: &str = "This server has no website set up yet.";
 
 /// Seconds a [`ApiError::Busy`] client waits before trying again.
-const BUSY_RETRY_AFTER: &str = "30";
+pub(crate) const BUSY_RETRY_AFTER: &str = "30";
 
 impl ApiError {
     pub fn no_station(id: impl std::fmt::Display) -> Self {

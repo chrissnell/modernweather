@@ -43,6 +43,25 @@ jobs:
       # separate build step. --locked so a dependency change has to commit its lockfile.
       - name: cargo clippy -D warnings
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # The station page is embedded from web/build, so it is built before the Rust tests:
+      # without it mw-web's checks of the built page have nothing to read.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            ui/pnpm-lock.yaml
+            web/pnpm-lock.yaml
+      # Install and build only: its type check, lint and tests run locally (`pnpm check`,
+      # `pnpm lint`, `pnpm test`), to keep CI minutes down.
+      - name: Station page — install and build
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
       # mw-station's pty tests need a real character device pair (W3 D-83).
       - name: Install socat
         run: sudo apt-get update && sudo apt-get install -y socat
@@ -63,14 +82,6 @@ jobs:
             git status --porcelain
             exit 1
           fi
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
       - name: Management UI — install, check, lint, test, build
         working-directory: ui
         run: |

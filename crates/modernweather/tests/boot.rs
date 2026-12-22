@@ -331,7 +331,7 @@ async fn an_empty_configuration_starts_converges_notifies_serves_and_stops() {
     );
     // And an embedded asset, which is what proves the tree is in the binary rather than
     // on the developer's disk.
-    let css = get(port, "/css/weather.css").await;
+    let css = get(port, "/css/portal.css").await;
     assert!(css.starts_with("HTTP/1.1 200 OK"), "{css}");
     assert!(
         css.contains("content-type: text/css; charset=utf-8"),

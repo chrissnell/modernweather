@@ -249,29 +249,24 @@ supervisor then has nothing to branch on. The binary is where the last answer re
 [[dep_rule]]
 id = "go-number-digits"
 dependency = "ryu"
-only = ["mw-api-legacy", "mw-web"]
+only = ["mw-api-legacy"]
 reason = """
 `[workspace.dependencies]`'s entry for `ryu` has always said "`mw_api_legacy::dto` is the only
 crate that may name this, because it is the only one that has to produce Go's bytes
 (ci/layers.toml)" -- and until implementation-plan.md M4-3 this file carried no such rule, so
-that sentence described a gate that did not exist. It does now, and it names **two** crates
-rather than one.
+that sentence described a gate that did not exist. It does now.
 
-Why two. `encoding/json` formats a float with `strconv.AppendFloat(b, f, fmt, -1, bits)`, which
-is ryu and breaks a shortest-representation tie round-half-to-even; Rust's `Display` is
-Grisu/Dragon and breaks the same tie round-half-up. Two surfaces have to reproduce Go's bytes
-and they are in the same layer, so neither may name the other: `mw-api-legacy` owns the frozen
-DTO's numbers, and `mw-web` owns the two coordinates in the rendered page's `radar-config`
-block, which `contract/fixtures/html-weather-station` records as ` 39.9 ` and ` -105.5 ` --
-padding included, because `html/template` escapes that block as JavaScript.
+`encoding/json` formats a float with `strconv.AppendFloat(b, f, fmt, -1, bits)`, which is ryu
+and breaks a shortest-representation tie round-half-to-even; Rust's `Display` is Grisu/Dragon
+and breaks the same tie round-half-up. `mw-api-legacy` owns the frozen DTO's numbers, and
+`mw_api_legacy::dto`'s own sweep pins them to Go's.
 
-What stops the two drifting is `crates/modernweather/tests/go_numbers.rs`, which sweeps f64 bit
-patterns and asserts `mw_api_legacy::dto::go_float64` and `mw_web::gojs::json_f64` agree. The
-binary is where that test can live: it is the one crate that may name both (§1.3 rule 1).
-
-Adding a third crate here needs the same treatment -- a reason, and an assertion against one of
-the existing two. "Three answers to what Go's digits are" is how a frozen number changes in one
-place and not another.
+`mw-web` was a second owner until the station page became the Svelte app in `web/`: the old
+page's `radar-config` block carried two coordinates in Go's spelling, and
+`crates/modernweather/tests/go_numbers.rs` asserted the two implementations agreed. Both left
+with that page. Adding a crate back here needs a reason and an assertion against
+`mw_api_legacy::dto::go_float64` -- "two answers to what Go's digits are" is how a frozen
+number changes in one place and not another.
 """
 
 [[dep_rule]]
@@ -488,6 +483,8 @@ only_paths = [
   "crates/modernweather/src/args.rs",
   "crates/mw-obs/src/stderr.rs",
   "crates/mw-proto/build.rs",
+  "crates/mw-web/build.rs",
+  "crates/mw-api-mgmt/build.rs",
 ]
 reason = """
 docs/service-architecture.md §5.1 allows these only on the binary's argument-parsing path,
@@ -522,6 +519,10 @@ alternative API to point at. `crates/mw-proto/build.rs` emits one directive per 
 parses so that an edit to `generated/proto/reading.proto` rebuilds the crate; without them
 the prost output would go stale against a gated input, which is the one thing
 docs/service-architecture.md §1.6 relies on when it declines to commit that output.
+`crates/mw-web/build.rs` and `crates/mw-api-mgmt/build.rs` are exempt for the same reason:
+each emits one directive naming the built page it embeds (`web/build`, `ui/build`), because
+`rust-embed` only tells cargo about files that existed at the last compile, and a page built
+after the crate would otherwise never reach the binary.
 
 One property of the narrowing worth knowing before it surprises somebody: the scan is a
 whitespace-squeezed substring match over the whole file, so it does not know what a comment
@@ -542,7 +543,7 @@ needles = [
   "HtmlSafeOutput",
 ]
 only = []
-only_paths = ["crates/mw-web/src/page.rs"]
+only_paths = []
 reason = """
 The `[templates]` check below reads the template files. This one reads Rust, because the
 strongest forms of the same opt-out are not in a template at all.
@@ -558,24 +559,14 @@ find one. M4-3's code review is why they are listed: its fix for one real defect
 legitimate use of a bypass in this workspace, and a rule that did not name it would not have
 noticed the next one.
 
-`askama::filters::HtmlSafe` is deliberately NOT a needle, and that is the defect the review
-found rather than an omission: its bypass is implemented only for askama's own `Html`
-escaper, and `crates/mw-web/askama.toml` registers a custom one -- so an `impl HtmlSafe`
-does nothing, which is why `crates/mw-web/src/gojs.rs` no longer has one. Forbidding a
-no-op would be noise; `crates/mw-web/src/page.rs`'s own test is what keeps the real bypass
-to its two fields.
+`askama::filters::HtmlSafe` is deliberately NOT a needle: its bypass is implemented only for
+askama's own `Html` escaper, and `crates/mw-web/askama.toml` registers a custom one, so an
+`impl HtmlSafe` does nothing. Forbidding a no-op would be noise.
 
-`only` is empty and ONE path is exempt. `crates/mw-web/src/page.rs` wraps the rendered
-page's two coordinates, because Go writes `1e+21` for a magnitude outside `[1e-6, 1e21)` and
-`html/template`'s table turns `+` into `&#43;` -- which is not JSON inside the
-`<script type="application/json">` block the page carries, so `JSON.parse` throws and the
-radar panel never initialises. The value bypassing the escaper is a PRIVATE newtype whose
-only constructors take an `f64` and an `i64`, so no string can travel through it, and
-`crates/mw-web/src/page.rs`'s
-`the_only_escaping_bypasses_in_this_file_are_the_two_coordinates` reads the file and asserts
-that is still true. W3 decision 81's reasoning -- `askama` escapes by default, so an explicit
-opt-out is the only way such a template emits unescaped output -- is why the exemption is one
-file, one reason and one test rather than a convention.
+`only` is empty and so is `only_paths`. `crates/mw-web/src/page.rs` was exempt while the old
+station page wrapped its two coordinates in `Safe` (an exponent's `+` would have become
+`&#43;` inside a JSON block); the new page's head carries only strings, all escaped, so the
+workspace has no bypass at all.
 
 A path here must exist: `cargo xtask gate-layout` fails to LOAD if one does not, so an
 exemption that outlives the file it names cannot quietly widen the rule back out."""

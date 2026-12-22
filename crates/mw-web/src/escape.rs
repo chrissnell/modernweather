@@ -43,9 +43,9 @@
 //! escaper is correct for every interpolation in the page -- and the golden table contains
 //! all three contexts over the same inputs, so the claim is checked rather than asserted.
 //!
-//! The one context that does **not** reduce to this table is JavaScript, which the page
-//! enters inside `<script type="application/json">`. That is [`crate::gojs`]'s, and its
-//! output carries no HTML-special byte, so this escaper is a no-op over it -- also asserted.
+//! The one context that does **not** reduce to this table is JavaScript, which
+//! `/config.json` uses. That is [`crate::gojs`]'s, and its output carries no HTML-special
+//! byte, so this escaper is a no-op over it -- also asserted.
 //!
 //! `badRunes` is `true` in every call site Go makes for these three contexts, which means
 //! the surrogate and non-character ranges pass through unescaped. So this escaper's rule is

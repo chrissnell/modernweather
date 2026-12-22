@@ -11,17 +11,11 @@
 //! Regenerate it with `cargo xtask go-golden`; `ci/go-golden/README.md` has why the
 //! generator is committed rather than living under `scratch/`.
 //!
-//! # The one path where this crate deliberately differs, and why it is one rather than two
+//! # No path differs from Go any more
 //!
-//! `/js/weather-app.js` is `text/javascript; charset=utf-8` in the golden and
-//! `text/javascript` here. That is not a disagreement with Go: in the Go tree the file is
-//! `js/weather-app.js.tmpl` and the URL is served by `ServeWeatherAppJS`, which sets
-//! `text/javascript` with no charset (`handlers.go:978`). **D-38** makes the module a static
-//! asset, so the path moves into the file server -- and `contract/fixtures/asset-weather-app-js`
-//! asserts the handler's content type, so the path keeps it. The golden cannot show that,
-//! because the golden is a file server over a tree where the file is now static; the
-//! exception is therefore declared below by name, which is the only form in which it can be
-//! reviewed.
+//! `/js/weather-app.js` used to: it carried the Go handler's `text/javascript` with no
+//! charset. It left with the old station page, so [`DECLARED_EXCEPTIONS`] is empty and stays
+//! the place a future exception would be declared and reviewed.
 //!
 //! `site.webmanifest` needs no exception: Go's mime table has no entry for the extension in
 //! either tree, so the golden already records `text/plain; charset=utf-8`.
@@ -34,12 +28,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 
 /// The one path this crate answers differently from a file server over the same tree, and
 /// the reason.
-const DECLARED_EXCEPTIONS: [(&str, &str, &str); 1] = [(
-    "/js/weather-app.js",
-    "text/javascript",
-    "D-38 makes the module static; the frozen content type is the Go handler's, which \
-     carries no charset (contract/fixtures/asset-weather-app-js)",
-)];
+const DECLARED_EXCEPTIONS: [(&str, &str, &str); 0] = [];
 
 struct Row {
     path: String,
@@ -180,12 +169,12 @@ fn every_declared_exception_really_differs_from_go() {
     }
 }
 
-/// And the body is served, not just its header -- which is what makes `asset-static-js`'s
+/// And the body is served, not just its header -- which is what the portal's scripts rely on and
 /// `required_substrings` pass.
 #[tokio::test]
 async fn an_asset_body_is_the_embedded_file() {
     let resp = mw_web::assets::serve(
-        &"/js/weather-charts.js".parse().expect("uri"),
+        &"/js/weather-utils.js".parse().expect("uri"),
         &HeaderMap::new(),
     );
     let body = axum::body::to_bytes(resp.into_body(), 8 << 20)
@@ -195,7 +184,7 @@ async fn an_asset_body_is_the_embedded_file() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("assets")
             .join("js")
-            .join("weather-charts.js"),
+            .join("weather-utils.js"),
     )
     .expect("the file is in the tree");
     assert_eq!(body.to_vec(), on_disk);

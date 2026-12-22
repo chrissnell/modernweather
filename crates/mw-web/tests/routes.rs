@@ -133,9 +133,9 @@ fn header_of(headers: &[(String, String)], name: &str) -> Option<String> {
         .map(|(_, v)| v.clone())
 }
 
-/// **`text/html` with no charset.** The frozen quirk: `ServeWeatherWebsiteTemplate` and
-/// `ServePortal` set it, `ServePrivacy` and `ServeSupport` set `; charset=utf-8`, and
-/// `html-weather-station` and `html-privacy` assert both.
+/// **`text/html` with no charset.** The frozen quirk: `ServePortal` set it, `ServePrivacy`
+/// and `ServeSupport` set `; charset=utf-8`, and `html-portal` and `html-privacy` assert
+/// both. The station page keeps the portal's type.
 #[tokio::test]
 async fn a_rendered_page_is_text_html_with_no_charset() {
     let (status, headers, body) = get(&suncrest(), "/").await;
@@ -148,7 +148,28 @@ async fn a_rendered_page_is_text_html_with_no_charset() {
         header_of(&headers, "vary").as_deref(),
         Some("Accept-Encoding")
     );
-    assert!(body.starts_with("<!DOCTYPE html>"), "{:?}", &body[..40]);
+    // The station page names this release's hashed files, so a browser asks every time.
+    assert_eq!(
+        header_of(&headers, "cache-control").as_deref(),
+        Some("no-cache")
+    );
+    assert!(
+        body.to_ascii_lowercase().starts_with("<!doctype html>"),
+        "{:?}",
+        &body[..40]
+    );
+    // The built page carries `<title>Weather Station</title>` itself, and so does the
+    // not-built fallback, so only the website's name proves the head was filled in.
+    if mw_web::station::index().is_some() {
+        assert!(
+            body.contains("<title>Suncrest Live Weather - Weather Station</title>"),
+            "the website's title"
+        );
+        assert!(
+            !body.contains(mw_web::page::TITLE_MARK) && !body.contains(mw_web::page::HEAD_MARK),
+            "both marks are replaced"
+        );
+    }
 
     // And a portal serves the same bytes from `/` and `/portal` (**D-75**).
     let portal = portal();
@@ -164,6 +185,8 @@ async fn a_rendered_page_is_text_html_with_no_charset() {
         Some("text/html")
     );
     assert!(at_portal.contains("Weather Management Portal"));
+    // The portal is Go's page, untouched: no cache header was ever recorded for it.
+    assert_eq!(header_of(&portal_headers, "cache-control"), None);
 }
 
 /// A non-portal website whose `/portal` is not declared falls through to the catch-all,

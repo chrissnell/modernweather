@@ -109,6 +109,10 @@ hickory-resolver = "0.26"
 # binary. DESIGN.md D-32's table is unchanged.
 tonic = { version = "0.14", features = ["tls-ring"] }
 tonic-prost = "0.14"
+# gRPC-web for browsers (the station page): the same `WeatherData` routes, translated in front.
+tonic-web = "0.14"
+# Connect GET: a request message rides in the URL as unpadded base64url.
+base64 = "0.22"
 
 # TLS and the SNI resolver: `rustls` + `ring` (A-W8-3). `ring` rather than `aws-lc-rs`
 # because it is smaller, needs no `cmake`, and is on the ARMv6 assembly allowlist.

@@ -137,11 +137,15 @@ pub fn manifest() -> RouteManifest {
         PATHS
             .iter()
             .map(|p| RouteEntry::exact(*p, Methods::READ))
-            .chain(
-                crate::grpc::PATHS
-                    .iter()
-                    .map(|p| RouteEntry::exact(*p, Methods::POST)),
-            )
+            .chain(crate::grpc::PATHS.iter().map(|p| {
+                // Unary methods also answer Connect `GET`, so a cache can keep them.
+                let methods = if *p == crate::grpc::WATCH_READINGS {
+                    Methods::POST
+                } else {
+                    Methods::POST.union(Methods::GET)
+                };
+                RouteEntry::exact(*p, methods)
+            }))
             .collect(),
     )
 }
@@ -767,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn json_paths_are_read_only_under_data_v2_and_grpc_methods_are_posts() {
+    fn json_paths_are_read_only_under_data_v2_and_grpc_methods_are_posts_and_unary_gets() {
         let m = manifest();
         assert_eq!(m.scope, Scope::Any);
         assert_eq!(m.entries.len(), PATHS.len() + crate::grpc::PATHS.len());
@@ -780,7 +784,12 @@ mod tests {
                     "{}",
                     e.pattern
                 );
-                assert_eq!(e.methods, Methods::POST, "{}", e.pattern);
+                let want = if e.pattern == crate::grpc::WATCH_READINGS {
+                    Methods::POST
+                } else {
+                    Methods::POST.union(Methods::GET)
+                };
+                assert_eq!(e.methods, want, "{}", e.pattern);
             }
         }
         let table = route_table(Arc::new(RouteState::new())).expect("a table");

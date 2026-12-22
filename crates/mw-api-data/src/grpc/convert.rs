@@ -1,7 +1,7 @@
 //! The query layer's bodies as the v2 schema's messages, and the schema's requests as the
 //! query layer's parameters.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Datelike, Utc};
 use mw_pipeline::alerts::text::Level;
@@ -83,7 +83,7 @@ pub fn unit(code: &str) -> i32 {
         .unwrap_or(0)
 }
 
-pub fn unit_map(units: &BTreeMap<&'static str, &'static str>) -> HashMap<String, i32> {
+pub fn unit_map(units: &BTreeMap<&'static str, &'static str>) -> BTreeMap<String, i32> {
     units
         .iter()
         .map(|(k, code)| ((*k).to_owned(), unit(code)))

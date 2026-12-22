@@ -6,8 +6,9 @@
 //! messages and no service. The request's `:authority` selects the website, as an HTTP
 //! `Host` does.
 
+pub mod connect;
 pub mod convert;
-mod watch;
+pub mod watch;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -22,9 +23,11 @@ use mw_proto::wire::modernweather::data::v2 as pb;
 use tonic::server::{Grpc, UnaryService};
 use tonic::Status;
 
+use self::connect::Protocol;
 use crate::component::{Handlers, RouteState};
 use crate::config::WebsiteView;
 use crate::error::ApiError;
+use crate::reply::{self, Tag};
 use crate::{alerts, almanac, catalogue, forecast, history, reading, site, station};
 
 pub const SERVICE: &str = "modernweather.data.v2.WeatherData";
@@ -84,30 +87,101 @@ fn resolve(state: &RouteState, request: &Request) -> Result<(Arc<Handlers>, Webs
     Ok((h, website))
 }
 
-/// A unary method as a `POST` route: `f` answers the decoded request for the website.
+/// A method's answer and how long a cache may keep it: the policy the JSON route for the
+/// same data sends, which only a Connect `GET` uses.
+#[derive(Debug)]
+pub struct Cached<T> {
+    body: T,
+    cache: &'static str,
+}
+
+fn cached<T>(body: T, cache: &'static str) -> Result<Cached<T>, ApiError> {
+    Ok(Cached { body, cache })
+}
+
+/// A unary method as `POST` (gRPC, gRPC-web or Connect) and `GET` (Connect) routes: `f`
+/// answers the decoded request for the website.
 fn rpc<Req, Resp, F, Fut>(f: F) -> axum::routing::MethodRouter<Arc<RouteState>>
 where
     Req: prost::Message + Default + Send + 'static,
     Resp: prost::Message + Send + 'static,
     F: Fn(Arc<Handlers>, WebsiteView, Req) -> Fut + Clone + Send + Sync + 'static,
-    Fut: Future<Output = Result<Resp, ApiError>> + Send + 'static,
+    Fut: Future<Output = Result<Cached<Resp>, ApiError>> + Send + 'static,
 {
+    let g = f.clone();
     post(
         move |State(state): State<Arc<RouteState>>, request: Request| {
             let f = f.clone();
             async move {
-                let (h, website) = match resolve(&state, &request) {
-                    Ok(r) => r,
-                    Err(status) => return status.into_http::<Body>(),
-                };
-                let mut grpc = Grpc::new(tonic_prost::ProstCodec::<Resp, Req>::default())
-                    .max_decoding_message_size(MAX_REQUEST);
-                grpc.unary(Unary { f, h, website }, request)
-                    .await
-                    .map(Body::new)
+                match Protocol::of(request.headers()) {
+                    Protocol::Grpc => grpc_unary(f, state, request).await,
+                    Protocol::GrpcWeb => {
+                        connect::grpc_web(request, move |r| grpc_unary(f, state, r)).await
+                    }
+                    Protocol::Connect => connect_unary(f, state, request).await,
+                }
             }
         },
     )
+    .get(
+        move |State(state): State<Arc<RouteState>>, request: Request| {
+            let g = g.clone();
+            async move { connect_unary(g, state, request).await }
+        },
+    )
+}
+
+async fn grpc_unary<Req, Resp, F, Fut>(
+    f: F,
+    state: Arc<RouteState>,
+    request: Request,
+) -> axum::response::Response
+where
+    Req: prost::Message + Default + Send + 'static,
+    Resp: prost::Message + Send + 'static,
+    F: Fn(Arc<Handlers>, WebsiteView, Req) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<Cached<Resp>, ApiError>> + Send + 'static,
+{
+    let (h, website) = match resolve(&state, &request) {
+        Ok(r) => r,
+        Err(status) => return status.into_http::<Body>(),
+    };
+    let mut grpc = Grpc::new(tonic_prost::ProstCodec::<Resp, Req>::default())
+        .max_decoding_message_size(MAX_REQUEST);
+    grpc.unary(Unary { f, h, website }, request)
+        .await
+        .map(Body::new)
+}
+
+async fn connect_unary<Req, Resp, F, Fut>(
+    f: F,
+    state: Arc<RouteState>,
+    request: Request,
+) -> axum::response::Response
+where
+    Req: prost::Message + Default + Send + 'static,
+    Resp: prost::Message + Send + 'static,
+    F: Fn(Arc<Handlers>, WebsiteView, Req) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<Cached<Resp>, ApiError>> + Send + 'static,
+{
+    let (h, website) = match resolve(&state, &request) {
+        Ok(r) => r,
+        Err(status) => return connect::error(status.code(), status.message()),
+    };
+    let headers = request.headers().clone();
+    let req = match connect::message::<Req>(request).await {
+        Ok(req) => req,
+        Err(refused) => return refused.into_response(),
+    };
+    let id = website.id.get();
+    match f(h, website, req).await {
+        Ok(answer) => {
+            let mut tag = Tag::new();
+            tag.add(id);
+            connect::answer(&answer.body, answer.cache, tag, &headers)
+        }
+        Err(e) => connect::failure(&e),
+    }
 }
 
 struct Unary<F> {
@@ -119,7 +193,7 @@ struct Unary<F> {
 impl<Req, Resp, F, Fut> UnaryService<Req> for Unary<F>
 where
     F: Fn(Arc<Handlers>, WebsiteView, Req) -> Fut,
-    Fut: Future<Output = Result<Resp, ApiError>> + Send + 'static,
+    Fut: Future<Output = Result<Cached<Resp>, ApiError>> + Send + 'static,
 {
     type Response = Resp;
     type Future = BoxFuture<'static, Result<tonic::Response<Resp>, Status>>;
@@ -133,7 +207,7 @@ where
         Box::pin(async move {
             answer
                 .await
-                .map(tonic::Response::new)
+                .map(|a| tonic::Response::new(a.body))
                 .map_err(|e| e.to_status())
         })
     }
@@ -143,51 +217,57 @@ async fn get_site(
     h: Arc<Handlers>,
     website: WebsiteView,
     req: pb::GetSiteRequest,
-) -> Result<pb::Site, ApiError> {
+) -> Result<Cached<pb::Site>, ApiError> {
     let choice = convert::units(&website, req.units.as_ref())?;
-    Ok(convert::site(site::site(&h, &website, &choice, Utc::now())))
+    cached(
+        convert::site(site::site(&h, &website, &choice, Utc::now())),
+        reply::SHORT,
+    )
 }
 
 async fn list_stations(
     h: Arc<Handlers>,
     website: WebsiteView,
     req: pb::ListStationsRequest,
-) -> Result<pb::ListStationsResponse, ApiError> {
+) -> Result<Cached<pb::ListStationsResponse>, ApiError> {
     let choice = convert::units(&website, req.units.as_ref())?;
     let stations = station::list(&h, &website, &choice).await;
-    Ok(pb::ListStationsResponse {
-        stations: stations.into_iter().map(convert::station).collect(),
-    })
+    cached(
+        pb::ListStationsResponse {
+            stations: stations.into_iter().map(convert::station).collect(),
+        },
+        reply::SHORT,
+    )
 }
 
 async fn get_station(
     h: Arc<Handlers>,
     website: WebsiteView,
     req: pb::GetStationRequest,
-) -> Result<pb::Station, ApiError> {
+) -> Result<Cached<pb::Station>, ApiError> {
     let s = h.station_by_id(&website, req.station)?;
     let choice = convert::units(&website, req.units.as_ref())?;
     let body = station::describe(&h, &website, s, &choice, Utc::now()).await;
-    Ok(convert::station(body))
+    cached(convert::station(body), reply::SHORT)
 }
 
 async fn get_reading(
     h: Arc<Handlers>,
     website: WebsiteView,
     req: pb::GetReadingRequest,
-) -> Result<pb::Reading, ApiError> {
+) -> Result<Cached<pb::Reading>, ApiError> {
     let s = h.station_by_id(&website, req.station)?;
     let choice = convert::units(&website, req.units.as_ref())?;
     let only = convert::metrics(&req.metrics)?;
     let body = reading::reading(&h, &website, s, &choice, only.as_deref(), true).await;
-    Ok(convert::reading(body))
+    cached(convert::reading(body), reply::LIVE)
 }
 
 async fn get_readings(
     h: Arc<Handlers>,
     website: WebsiteView,
     req: pb::GetReadingsRequest,
-) -> Result<pb::GetReadingsResponse, ApiError> {
+) -> Result<Cached<pb::GetReadingsResponse>, ApiError> {
     let choice = convert::units(&website, req.units.as_ref())?;
     let only = convert::metrics(&req.metrics)?;
     let ids = convert::station_ids(&req.stations)?;
@@ -196,60 +276,60 @@ async fn get_readings(
         let body = reading::reading(&h, &website, s, &choice, only.as_deref(), true).await;
         readings.push(convert::reading(body));
     }
-    Ok(pb::GetReadingsResponse { readings })
+    cached(pb::GetReadingsResponse { readings }, reply::LIVE)
 }
 
 async fn get_history(
     h: Arc<Handlers>,
     website: WebsiteView,
     req: pb::GetHistoryRequest,
-) -> Result<pb::History, ApiError> {
+) -> Result<Cached<pb::History>, ApiError> {
     let s = h.station_by_id(&website, req.station)?;
     let choice = convert::units(&website, req.units.as_ref())?;
     let request = convert::history_request(&req)?;
     let plan = history::plan(&h, s, &request, Utc::now())?;
     let body = history::read(&h, &plan, &choice).await?;
-    Ok(convert::history(body))
+    cached(convert::history(body), history::cache(&plan))
 }
 
 async fn get_forecast(
     h: Arc<Handlers>,
     website: WebsiteView,
     req: pb::GetForecastRequest,
-) -> Result<pb::Forecast, ApiError> {
+) -> Result<Cached<pb::Forecast>, ApiError> {
     let s = h.station_by_id(&website, req.station)?;
     let choice = convert::units(&website, req.units.as_ref())?;
     let span = convert::span(req.span)?;
     let body = forecast::forecast(&h, s, span, &choice).await?;
-    Ok(convert::forecast(body))
+    cached(convert::forecast(body), reply::MINUTE)
 }
 
 async fn get_alerts(
     h: Arc<Handlers>,
     website: WebsiteView,
     req: pb::GetAlertsRequest,
-) -> Result<pb::GetAlertsResponse, ApiError> {
+) -> Result<Cached<pb::GetAlertsResponse>, ApiError> {
     let s = h.station_by_id(&website, req.station)?;
-    Ok(convert::alerts(alerts::alerts(&h, s).await?))
+    cached(convert::alerts(alerts::alerts(&h, s).await?), reply::MINUTE)
 }
 
 async fn get_almanac(
     h: Arc<Handlers>,
     website: WebsiteView,
     req: pb::GetAlmanacRequest,
-) -> Result<pb::Almanac, ApiError> {
+) -> Result<Cached<pb::Almanac>, ApiError> {
     let s = h.station_by_id(&website, req.station)?;
     let choice = convert::units(&website, req.units.as_ref())?;
     let body = almanac::almanac(&h, s, &choice, Utc::now()).await?;
-    Ok(convert::almanac(body))
+    cached(convert::almanac(body), reply::MINUTE)
 }
 
 async fn get_catalog(
     _h: Arc<Handlers>,
     _website: WebsiteView,
     _req: pb::GetCatalogRequest,
-) -> Result<pb::Catalog, ApiError> {
-    Ok(convert::catalog(catalogue::build()))
+) -> Result<Cached<pb::Catalog>, ApiError> {
+    cached(convert::catalog(catalogue::build()), reply::DAY)
 }
 
 #[cfg(test)]
@@ -258,6 +338,7 @@ mod tests {
     use crate::testing::{call, get, reading as at, site, station, Db, World};
     use mw_types::units::{Preset, UnitChoice};
     use mw_types::{StationKey, WebsiteId};
+    use prost::Message as _;
     use tonic::Code;
 
     #[test]
@@ -710,5 +791,211 @@ mod tests {
         let location = s.location.expect("a location");
         assert_eq!(location.altitude, json["location"]["altitude"].as_f64());
         assert_eq!(s.units["altitude"], pb::Unit::M as i32);
+    }
+
+    /// One gRPC-web call through the real router: the data frames' messages and the
+    /// trailer frame's `grpc-status`.
+    async fn grpc_web(path: &str, message: &impl prost::Message) -> (Vec<Vec<u8>>, String) {
+        use tower::ServiceExt as _;
+        let h = world().handlers();
+        let state = Arc::new(RouteState::new());
+        state.install(h);
+        let bytes = message.encode_to_vec();
+        let mut framed = vec![0];
+        framed.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
+        framed.extend_from_slice(&bytes);
+        let request = axum::http::Request::post(format!("http://backyard.test{path}"))
+            .version(axum::http::Version::HTTP_11)
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                "application/grpc-web+proto",
+            )
+            .header("x-grpc-web", "1")
+            .body(Body::from(framed))
+            .unwrap();
+        let response = crate::routes(state).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            response.headers()[axum::http::header::CONTENT_TYPE],
+            "application/grpc-web+proto"
+        );
+        // A call that fails before any message is trailers-only: the status is in headers.
+        let mut trailers = response
+            .headers()
+            .get("grpc-status")
+            .map(|v| format!("grpc-status:{}", v.to_str().unwrap()))
+            .unwrap_or_default();
+        let mut body = response.into_body().into_data_stream();
+        let mut data = Vec::new();
+        let mut messages = Vec::new();
+        use futures_util_shim::next;
+        while let Some(chunk) = next(&mut body).await {
+            data.extend_from_slice(&chunk);
+            while data.len() >= 5 {
+                let len = u32::from_be_bytes(data[1..5].try_into().unwrap()) as usize;
+                if data.len() < 5 + len {
+                    break;
+                }
+                let frame: Vec<u8> = data.drain(..5 + len).collect();
+                if frame[0] & 0x80 != 0 {
+                    trailers = String::from_utf8(frame[5..].to_vec()).unwrap();
+                } else {
+                    messages.push(frame[5..].to_vec());
+                }
+            }
+            if !trailers.is_empty() || (path == WATCH_READINGS && !messages.is_empty()) {
+                break;
+            }
+        }
+        (messages, trailers)
+    }
+
+    mod futures_util_shim {
+        use axum::body::{BodyDataStream, Bytes};
+        use tonic::codegen::tokio_stream::StreamExt as _;
+
+        pub async fn next(s: &mut BodyDataStream) -> Option<Bytes> {
+            s.next().await.map(|c| c.expect("a chunk"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_browser_reads_over_grpc_web_with_the_status_in_a_trailer_frame() {
+        let (messages, trailers) = grpc_web(GET_READING, &ask(2)).await;
+        assert_eq!(messages.len(), 1);
+        let r = pb::Reading::decode(&messages[0][..]).unwrap();
+        assert_eq!(r.values.unwrap().out_temp, Some(28.4));
+        assert!(trailers.contains("grpc-status:0"), "{trailers:?}");
+
+        let (messages, trailers) = grpc_web(GET_READING, &ask(7)).await;
+        assert!(messages.is_empty());
+        assert!(trailers.contains("grpc-status:5"), "{trailers:?}");
+    }
+
+    #[tokio::test]
+    async fn a_browser_watches_over_grpc_web() {
+        let ask = pb::WatchReadingsRequest {
+            stations: vec![2],
+            ..Default::default()
+        };
+        let (messages, _) = grpc_web(WATCH_READINGS, &ask).await;
+        let r = pb::Reading::decode(&messages[0][..]).unwrap();
+        assert_eq!(r.station, 2);
+    }
+
+    fn connect_get(path: &str, message: &impl prost::Message) -> String {
+        use base64::Engine as _;
+        let text = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(message.encode_to_vec());
+        format!("{path}?connect=v1&encoding=proto&base64=1&message={text}")
+    }
+
+    #[tokio::test]
+    async fn a_connect_get_answers_the_message_with_the_json_routes_cache_policy() {
+        use crate::testing::get_bytes;
+        use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
+        use axum::http::StatusCode;
+        let h = world().handlers();
+
+        let url = connect_get(GET_READING, &ask(2));
+        let (status, headers, bytes) = get_bytes(&h, "backyard.test", &url, &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "application/proto");
+        assert_eq!(headers[CACHE_CONTROL], "no-cache");
+        let r = pb::Reading::decode(&bytes[..]).unwrap();
+        assert_eq!(r.values.unwrap().out_temp, Some(28.4));
+
+        let etag = headers[ETAG].to_str().unwrap().to_owned();
+        let (status, headers, bytes) =
+            get_bytes(&h, "backyard.test", &url, &[(IF_NONE_MATCH, etag.as_str())]).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert_eq!(headers[ETAG], etag.as_str());
+        assert!(bytes.is_empty());
+
+        let url = connect_get(GET_CATALOG, &pb::GetCatalogRequest {});
+        let (_, headers, _) = get_bytes(&h, "backyard.test", &url, &[]).await;
+        assert_eq!(headers[CACHE_CONTROL], reply::DAY);
+        let url = connect_get(GET_SITE, &pb::GetSiteRequest::default());
+        let (_, headers, _) = get_bytes(&h, "backyard.test", &url, &[]).await;
+        assert_eq!(headers[CACHE_CONTROL], reply::SHORT);
+    }
+
+    #[tokio::test]
+    async fn the_same_get_on_two_websites_has_two_etags() {
+        use crate::testing::get_bytes;
+        use axum::http::header::ETAG;
+        let h = world().handlers();
+        let url = connect_get(GET_CATALOG, &pb::GetCatalogRequest {});
+        let (_, a, _) = get_bytes(&h, "backyard.test", &url, &[]).await;
+        let (_, b, _) = get_bytes(&h, "metric.test", &url, &[]).await;
+        assert_ne!(a[ETAG], b[ETAG]);
+    }
+
+    #[tokio::test]
+    async fn a_connect_error_is_json_with_the_codes_http_status() {
+        use crate::testing::get_bytes;
+        use axum::http::header::CACHE_CONTROL;
+        use axum::http::StatusCode;
+        let h = world().handlers();
+        let url = connect_get(GET_READING, &ask(7));
+        let (status, headers, bytes) = get_bytes(&h, "backyard.test", &url, &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers[CACHE_CONTROL], "no-store");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "not_found");
+        assert_eq!(body["message"], "No station 7 on this website.");
+    }
+
+    #[tokio::test]
+    async fn a_connect_post_takes_the_raw_message() {
+        use tower::ServiceExt as _;
+        let h = world().handlers();
+        let state = Arc::new(RouteState::new());
+        state.install(h);
+        let request = axum::http::Request::post(format!("http://backyard.test{GET_READING}"))
+            .header(axum::http::header::CONTENT_TYPE, "application/proto")
+            .header("connect-protocol-version", "1")
+            .body(Body::from(ask(2).encode_to_vec()))
+            .unwrap();
+        let response = crate::routes(state).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(pb::Reading::decode(&bytes[..]).unwrap().station, 2);
+    }
+
+    #[tokio::test]
+    async fn watching_is_not_a_get() {
+        use crate::testing::get_bytes;
+        let h = world().handlers();
+        let url = connect_get(WATCH_READINGS, &pb::WatchReadingsRequest::default());
+        let (status, _, _) = get_bytes(&h, "backyard.test", &url, &[]).await;
+        assert_eq!(status, axum::http::StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watch_with_no_reading_for_ninety_seconds_ends_cleanly() {
+        use tokio::time::{Duration, Instant};
+        let (h, live) = world().live();
+        let mut c = call(
+            &h,
+            "backyard.test",
+            WATCH_READINGS,
+            &pb::WatchReadingsRequest {
+                stations: vec![2],
+                ..Default::default()
+            },
+        )
+        .await;
+        let _: pb::Reading = c.message().await.expect("the current reading");
+        let start = Instant::now();
+
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        live.publish(WebsiteId::new(1), "backyard", at("backyard", 0));
+        let _: pb::Reading = c.message().await.expect("the new reading");
+
+        assert!(c.message::<pb::Reading>().await.is_none());
+        assert_eq!(start.elapsed(), Duration::from_secs(60) + watch::IDLE);
+        assert_eq!(c.code().await, Code::Ok);
     }
 }

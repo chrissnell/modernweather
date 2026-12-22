@@ -1,0 +1,12 @@
+node_modules/
+test-results/
+playwright-report/
+# protobuf-es output from crates/mw-proto/proto; `pnpm gen` writes it before every build.
+src/gen/
+
+# The built bundle is not committed. The directory is, empty, so `rust-embed` in mw-web
+# resolves its folder on a tree that has never run `pnpm build`. `pnpm build` rewrites it
+# last: rust-embed tracks only the files it embedded, so a crate built when the folder held
+# just .gitkeep would otherwise not notice the page arrive.
+build/*
+!build/.gitkeep

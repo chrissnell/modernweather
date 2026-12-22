@@ -517,11 +517,15 @@ fn classify(owner: Option<&str>, grpc: bool) -> Option<Kind> {
     }
 }
 
-fn is_grpc(headers: &HeaderMap) -> bool {
+/// gRPC, gRPC-web (`application/grpc-web…`), or Connect, which names itself in a header on
+/// a `POST` and with `connect=v1` in the query of a `GET`.
+fn is_grpc(headers: &HeaderMap, query: Option<&str>) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.starts_with("application/grpc"))
+        || headers.contains_key("connect-protocol-version")
+        || query.is_some_and(|q| q.split('&').any(|p| p == "connect=v1"))
 }
 
 fn grpc_status(headers: &HeaderMap) -> Option<u32> {
@@ -603,7 +607,7 @@ where
                 .get(header::USER_AGENT)
                 .and_then(|v| v.to_str().ok())
                 .map(|ua| ua.chars().take(USER_AGENT_MAX).collect()),
-            grpc: is_grpc(headers),
+            grpc: is_grpc(headers, req.uri().query()),
         };
         let recorder = Arc::clone(&self.recorder);
         let fut = self.inner.call(req);
@@ -638,6 +642,15 @@ fn track(recorder: Arc<Recorder>, seen: Seen, res: Response<Body>) -> Response<B
         site: seen.site,
         user_agent: seen.user_agent,
     };
+    // gRPC-web carries its trailers in the body, so the status is read from the last frame.
+    let web = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.starts_with("application/grpc-web") && !ct.starts_with("application/grpc-web-text")
+        })
+        .then(WebFrames::default);
     let (parts, body) = res.into_parts();
     // A body of known length is over as soon as it is written, so it is recorded once, on
     // drop, complete. One that streams (gRPC, SSE) is shown now as open and finished later.
@@ -649,6 +662,7 @@ fn track(recorder: Arc<Recorder>, seen: Seen, res: Response<Body>) -> Response<B
         parts,
         Body::new(Tracked {
             inner: body,
+            web,
             done: Some(Done {
                 recorder,
                 entry,
@@ -669,6 +683,7 @@ struct Done {
 /// The response body, watched for its trailers and its end.
 struct Tracked {
     inner: Body,
+    web: Option<WebFrames>,
     done: Option<Done>,
 }
 
@@ -688,6 +703,13 @@ impl http_body::Body for Tracked {
                     done.entry.grpc_status = Some(status);
                 }
             }
+            if let (Some(data), Some(web), Some(done)) =
+                (frame.data_ref(), this.web.as_mut(), this.done.as_mut())
+            {
+                if let Some(status) = web.feed(data) {
+                    done.entry.grpc_status = Some(status);
+                }
+            }
         }
         polled
     }
@@ -699,6 +721,77 @@ impl http_body::Body for Tracked {
     fn size_hint(&self) -> SizeHint {
         self.inner.size_hint()
     }
+}
+
+/// A gRPC-web body read for its trailer frame: a 5-byte head (flags, then a big-endian
+/// length) before each payload, the trailer frame flagged `0x80`.
+#[derive(Debug, Default)]
+struct WebFrames {
+    head: Vec<u8>,
+    /// Bytes of the current payload still to come; `None` while reading a head.
+    left: Option<usize>,
+    trailer: bool,
+    text: Vec<u8>,
+}
+
+impl WebFrames {
+    /// The largest trailer block kept; `grpc-status` comes first in tonic's.
+    const TEXT_MAX: usize = 4096;
+
+    /// `grpc-status` once a trailer frame has been read whole.
+    fn feed(&mut self, mut data: &[u8]) -> Option<u32> {
+        let mut status = None;
+        while !data.is_empty() || self.left == Some(0) {
+            match self.left {
+                None => {
+                    let n = (5 - self.head.len()).min(data.len());
+                    self.head.extend_from_slice(&data[..n]);
+                    data = &data[n..];
+                    if self.head.len() == 5 {
+                        self.trailer = self.head[0] & 0x80 != 0;
+                        let len = u32::from_be_bytes([
+                            self.head[1],
+                            self.head[2],
+                            self.head[3],
+                            self.head[4],
+                        ]);
+                        self.left = Some(usize::try_from(len).unwrap_or(usize::MAX));
+                        self.head.clear();
+                        self.text.clear();
+                    }
+                }
+                Some(0) => {
+                    self.left = None;
+                    if self.trailer {
+                        status = trailer_status(&self.text).or(status);
+                    }
+                }
+                Some(left) => {
+                    let n = left.min(data.len());
+                    if self.trailer {
+                        let keep = n.min(Self::TEXT_MAX.saturating_sub(self.text.len()));
+                        self.text.extend_from_slice(&data[..keep]);
+                    }
+                    data = &data[n..];
+                    self.left = Some(left - n);
+                }
+            }
+        }
+        status
+    }
+}
+
+/// `grpc-status` from a gRPC-web trailer block of `name:value` lines.
+fn trailer_status(text: &[u8]) -> Option<u32> {
+    std::str::from_utf8(text)
+        .ok()?
+        .split("\r\n")
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("grpc-status"))?
+        .1
+        .trim()
+        .parse()
+        .ok()
 }
 
 impl Drop for Tracked {
@@ -1356,5 +1449,48 @@ mod tests {
             drain(m.router().oneshot(req).await.expect("infallible")).await;
             assert!(m.traffic().recent().is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod browser_protocols {
+    use super::*;
+
+    #[test]
+    fn grpc_web_and_connect_count_as_grpc() {
+        let with = |name: &'static str, value: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(name, header::HeaderValue::from_static(value));
+            h
+        };
+        assert!(is_grpc(&with("content-type", "application/grpc"), None));
+        assert!(is_grpc(
+            &with("content-type", "application/grpc-web+proto"),
+            None
+        ));
+        assert!(is_grpc(&with("connect-protocol-version", "1"), None));
+        assert!(is_grpc(
+            &HeaderMap::new(),
+            Some("connect=v1&encoding=proto")
+        ));
+        assert!(!is_grpc(&HeaderMap::new(), Some("connect=v2")));
+        assert!(!is_grpc(&with("content-type", "application/json"), None));
+    }
+
+    #[test]
+    fn a_grpc_web_status_is_read_from_the_trailer_frame_across_chunks() {
+        let mut body = vec![0, 0, 0, 0, 3, 1, 2, 3];
+        let trailer = b"grpc-status:14\r\ngrpc-message:Watch again.\r\n";
+        body.push(0x80);
+        body.extend_from_slice(&u32::try_from(trailer.len()).unwrap().to_be_bytes());
+        body.extend_from_slice(trailer);
+        for split in 0..body.len() {
+            let mut web = WebFrames::default();
+            let first = web.feed(&body[..split]);
+            let second = web.feed(&body[split..]);
+            assert_eq!(first.or(second), Some(14), "split at {split}");
+        }
+        let mut web = WebFrames::default();
+        assert_eq!(web.feed(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 9]), None);
     }
 }

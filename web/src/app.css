@@ -1,0 +1,208 @@
+/* The station page's world: the iOS app's navy and papaya, Roboto Slab for numbers and
+   headings, the platform sans for everything else (as the app uses SF). Navy only. */
+
+@font-face {
+  font-family: 'Roboto Slab';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('@fontsource-variable/roboto-slab/files/roboto-slab-latin-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308,
+    U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* The forecast's condition icons, as the app and the old page draw them: the server sends
+   each period's glyph. */
+@font-face {
+  font-family: 'Weather Icons';
+  font-display: block;
+  src: url('./assets/weathericons.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: dark;
+
+  --navy: #003049;
+  --papaya: #fdf0d5;
+  --papaya-rgb: 253 240 213;
+
+  --surface: var(--navy);
+  --content: var(--papaya);
+  --secondary: rgb(var(--papaya-rgb) / 0.75);
+  --body: rgb(var(--papaya-rgb) / 0.85);
+  --card: rgb(var(--papaya-rgb) / 0.07);
+  --card-border: rgb(var(--papaya-rgb) / 0.1);
+  --hairline: rgb(var(--papaya-rgb) / 0.16);
+  --highlight: rgb(var(--papaya-rgb) / 0.12);
+  --today: rgb(var(--papaya-rgb) / 0.08);
+  --track: rgb(var(--papaya-rgb) / 0.14);
+
+  --wind: #9cc3dc;
+  --live: #ff5a5f;
+  --sun: #ffaa00;
+  --destructive: #ff8a8e;
+
+  --dial-track: rgb(var(--papaya-rgb) / 0.16);
+  --dial-compass: rgb(var(--papaya-rgb) / 0.14);
+  --dial-tick: rgb(var(--papaya-rgb) / 0.45);
+  --gust-opacity: 0.4;
+  --freezing: rgb(var(--papaya-rgb) / 0.45);
+
+  /* Status: traffic lights only. */
+  --good: #3ecf8e;
+  --fair: #f5d547;
+  --bad: var(--live);
+
+  --chart-temperature: #e8505b;
+  --chart-pressure: #e0787a;
+  --chart-feels: #ffaa00;
+  --chart-dew: #99bbdd;
+  --chart-humidity: #fdf0d5;
+  --chart-wind: #8db8d6;
+  --chart-rain: #2fb3c4;
+  --chart-snow: #5fd3e8;
+
+  --slab: 'Roboto Slab', ui-serif, Georgia, serif;
+  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+
+  --gutter: clamp(16px, 2.8vw, 40px);
+  --radius: 12px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --secondary: var(--papaya);
+    --body: var(--papaya);
+    --card: rgb(var(--papaya-rgb) / 0.14);
+    --card-border: rgb(var(--papaya-rgb) / 0.35);
+    --hairline: rgb(var(--papaya-rgb) / 0.35);
+    --highlight: rgb(var(--papaya-rgb) / 0.24);
+    --today: rgb(var(--papaya-rgb) / 0.16);
+    --track: rgb(var(--papaya-rgb) / 0.3);
+    --wind: #bcd9eb;
+    --live: #ff7a7e;
+    --sun: #ffc24d;
+    --destructive: #ffa8ab;
+    --dial-track: rgb(var(--papaya-rgb) / 0.35);
+    --dial-compass: rgb(var(--papaya-rgb) / 0.35);
+    --dial-tick: rgb(var(--papaya-rgb) / 0.8);
+    --gust-opacity: 0.6;
+    --freezing: rgb(var(--papaya-rgb) / 0.8);
+    --good: #6fe0ac;
+    --fair: #fae27a;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--surface);
+  color: var(--content);
+  font: 15px/1.4 var(--sans);
+  font-variant-numeric: tabular-nums;
+  -webkit-text-size-adjust: 100%;
+  scroll-behavior: smooth;
+  scroll-padding-top: 64px;
+  scrollbar-color: rgb(var(--papaya-rgb) / 0.3) transparent;
+  accent-color: var(--wind);
+  caret-color: var(--wind);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+}
+
+::selection {
+  background: var(--wind);
+  color: var(--navy);
+}
+
+:focus-visible {
+  outline: 2px solid var(--wind);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+a {
+  color: var(--wind);
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+
+h1,
+h2,
+h3,
+p,
+figure,
+dl,
+dd,
+ol,
+ul {
+  margin: 0;
+}
+
+ol,
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+.slab {
+  font-family: var(--slab);
+}
+
+.secondary {
+  color: var(--secondary);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A section's heading: small capitals over a hairline, as the app labels its groups. */
+.group-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--hairline);
+  color: var(--content);
+}
+
+/* The larger heading for Forecast, Charts and Almanac. */
+.section-title {
+  font-family: var(--slab);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-wrap: balance;
+}

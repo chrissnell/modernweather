@@ -891,17 +891,23 @@ fn merge<'a>(
     out
 }
 
+/// How long a cache may keep a history: revalidated while the range still reaches now, a
+/// minute once it is past.
+pub fn cache(plan: &Plan) -> &'static str {
+    if plan.reaches_tail() {
+        "no-cache"
+    } else {
+        reply::MINUTE
+    }
+}
+
 pub async fn handle(ask: &Ask<'_>, raw: &str) -> Result<Response<Body>, ApiError> {
     let station = ask.h.station(ask.website, raw)?;
     let choice = params::units(&ask.query, ask.website.units)?;
     let req = Request::parse(&ask.query)?;
     let plan = plan(ask.h, station, &req, Utc::now())?;
     let body = read(ask.h, &plan, &choice).await?;
-    let cache = if plan.reaches_tail() {
-        "no-cache"
-    } else {
-        reply::MINUTE
-    };
+    let cache = cache(&plan);
     let mut tag = Tag::new();
     tag.add(ask.website.id.get()).add(choice.key());
     Ok(reply::json(&body, cache, tag, ask.headers))
@@ -1172,8 +1178,8 @@ mod tests {
         assert!(req.bounds(now()).is_err());
     }
 
-    /// `HISTORY_METRICS` in mw-web's `weather-data-service.js`: one key without a history
-    /// would fail the page's whole chart request.
+    /// `METRICS` in the station page's `web/src/lib/charts.ts`: one key without a history
+    /// would fail that station's whole chart request.
     #[test]
     fn every_metric_the_station_page_charts_has_a_history_at_every_level() {
         let page = [

@@ -184,7 +184,7 @@ spec("api-remote-stations-forbidden", "/api/remote-stations", kind="text", prove
 # ---- HTML and assets ----------------------------------------------------
 spec("html-weather-station", "/", kind="html", provenance=CONFIG,
      desc="weather-station.html.tmpl rendered. Consumes StationName, Version, AppleAppID, Latitude, Longitude, RadarToken and five booleans.",
-     substrings=["<!DOCTYPE html>", "Suncrest Live Weather", "radar-config", "contract-radar-token", "6755874087"], cls=COUPLED, pending='implementation-plan.md M4-3')
+     substrings=["<!DOCTYPE html>", "Suncrest Live Weather", "radar-config", "contract-radar-token", "6755874087"], cls=RETIRED, pending='implementation-plan.md M4-3')
 spec("html-portal-root", "/", host="portal.test", kind="html", provenance=CONFIG,
      desc="A portal website serves portal.html.tmpl from / as well as /portal. The template consumes NO variables at all.",
      substrings=["Weather Management Portal", "portal-app.js"], cls=COUPLED, pending='implementation-plan.md M4-3')
@@ -195,10 +195,10 @@ spec("html-privacy", "/privacy", kind="html", provenance=CONFIG, substrings=["Pr
 spec("html-support", "/support", kind="html", provenance=CONFIG, substrings=["Support"], cls=COUPLED, pending='implementation-plan.md M4-3')
 spec("asset-weather-app-js", "/js/weather-app.js", kind="html", provenance=CONFIG,
      desc="js/weather-app.js.tmpl rendered through text/template. Content-Type is text/javascript with NO charset, unlike the static JS the file server returns.",
-     substrings=["pullFromDevice: 'davis-full'", "stationID: 1", "snowEnabled: true", "airQualityDeviceID: 4"], cls=COUPLED, pending='implementation-plan.md M4-3')
+     substrings=["pullFromDevice: 'davis-full'", "stationID: 1", "snowEnabled: true", "airQualityDeviceID: 4"], cls=RETIRED, pending='implementation-plan.md M4-3')
 spec("asset-static-js", "/js/weather-charts.js", kind="html", provenance=CONFIG,
-     desc="Static asset from the embedded FS: text/javascript; charset=utf-8.", substrings=["WeatherCharts"], store_body=False, cls=COUPLED, pending='implementation-plan.md M4-3')
-spec("asset-static-css", "/css/weather.css", kind="html", provenance=CONFIG, substrings=[], store_body=False, cls=COUPLED, pending='implementation-plan.md M4-3')
+     desc="Static asset from the embedded FS: text/javascript; charset=utf-8.", substrings=["WeatherCharts"], store_body=False, cls=RETIRED, pending='implementation-plan.md M4-3')
+spec("asset-static-css", "/css/weather.css", kind="html", provenance=CONFIG, substrings=[], store_body=False, cls=RETIRED, pending='implementation-plan.md M4-3')
 spec("asset-font", "/fonts/Cinzel-VariableFont_wght.ttf", kind="binary", provenance=CONFIG,
      desc="Fonts carry Cache-Control: public, max-age=31536000, immutable. No other asset tree does.", store_body=False, cls=COUPLED, pending='implementation-plan.md M4-3')
 spec("asset-webmanifest", "/site.webmanifest", kind="html", provenance=CONFIG,
