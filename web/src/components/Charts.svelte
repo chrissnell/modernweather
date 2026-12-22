@@ -151,9 +151,9 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-    gap: 16px 24px;
-    margin-top: 12px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 560px), 1fr));
+    gap: 20px 24px;
+    margin-top: 16px;
     transition: opacity 0.3s var(--ease-out);
   }
   .grid.loading {

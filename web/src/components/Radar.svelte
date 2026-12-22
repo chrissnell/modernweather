@@ -181,7 +181,7 @@
     position: relative;
     flex: 1 1 auto;
     min-height: 240px;
-    aspect-ratio: 16 / 11;
+    aspect-ratio: var(--radar-aspect, 16 / 11);
     max-height: 70vh;
     border: 1px solid var(--card-border);
     border-radius: var(--radius);

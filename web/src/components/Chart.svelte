@@ -19,6 +19,8 @@
   let el: HTMLDivElement;
   let plot: uPlot | undefined;
   let readout = $state<string>();
+  // Shorter on a phone, where the charts stack one above another.
+  const height = (width: number) => (width < 480 ? 200 : 260);
 
   const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -67,7 +69,7 @@
       const x = u.valToPos(xs[i]!, 'x', true);
       if (x - lastX < room * devicePixelRatio) continue;
       lastX = x;
-      const len = (6 + 22 * ((s ?? 0) / maxSpeed)) * devicePixelRatio;
+      const len = (8 + 30 * ((s ?? 0) / maxSpeed)) * devicePixelRatio;
       // Compass "from" + 180° is where it blows to; canvas y runs down.
       const a = ((d + 180) * Math.PI) / 180;
       const dx = Math.sin(a) * len;
@@ -96,7 +98,7 @@
     ctx.save();
     ctx.setLineDash([4 * devicePixelRatio, 4 * devicePixelRatio]);
     ctx.lineWidth = devicePixelRatio;
-    ctx.font = `${10 * devicePixelRatio}px system-ui, sans-serif`;
+    ctx.font = `${12 * devicePixelRatio}px system-ui, sans-serif`;
     for (const t of spec.thresholds) {
       if (t.value < min || t.value > max) continue;
       const y = u.valToPos(t.value, 'y', true);
@@ -118,7 +120,7 @@
     const isArrows = spec.kind === 'arrows';
     const opts: uPlot.Options = {
       width,
-      height: 150,
+      height: height(width),
       padding: [8, 4, 0, 0],
       tzDate: tz,
       legend: { show: false },
@@ -136,20 +138,19 @@
           stroke: axisColor,
           grid,
           ticks: { show: false },
-          font: '11px system-ui, sans-serif',
+          font: '13px system-ui, sans-serif',
           values: hours <= 72 ? '{h}{aa}' : '{MMM} {D}',
-          space: 56,
-          size: 26
+          space: 70,
+          size: 30
         },
         {
           show: !isArrows,
           stroke: axisColor,
           grid,
           ticks: { show: false },
-          font: '11px system-ui, sans-serif',
-          size: 48,
-          // Close enough that a 150 px plot labels at least three lines.
-          space: 22,
+          font: '13px system-ui, sans-serif',
+          size: 56,
+          space: 36,
           incrs: [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
         }
       ],
@@ -158,7 +159,7 @@
         ...spec.lines.map((l, i) => ({
           label: l.label,
           stroke: css(l.color),
-          width: i === 0 ? 2 : 1.5,
+          width: i === 0 ? 2.5 : 2,
           dash: l.dash,
           show: !isArrows,
           spanGaps: false,
@@ -199,7 +200,7 @@
   $effect(() => {
     void data;
     build(el.clientWidth || 300);
-    const ro = new ResizeObserver(() => plot?.setSize({ width: el.clientWidth, height: 150 }));
+    const ro = new ResizeObserver(() => plot?.setSize({ width: el.clientWidth, height: height(el.clientWidth) }));
     ro.observe(el);
     return () => {
       ro.disconnect();
@@ -237,7 +238,7 @@
     border: 1px solid var(--card-border);
     border-radius: var(--radius);
     background: var(--card);
-    padding: 10px 12px 6px;
+    padding: 14px 16px 8px;
     min-width: 0;
   }
   figcaption {
@@ -247,12 +248,13 @@
     min-height: 20px;
   }
   .title {
+    font-size: 16px;
     font-weight: 600;
     white-space: nowrap;
   }
   .value {
     margin-left: auto;
-    font-size: 12px;
+    font-size: 14px;
     color: var(--secondary);
     text-align: right;
     overflow: hidden;
@@ -263,7 +265,7 @@
     display: flex;
     gap: 12px;
     flex-wrap: wrap;
-    font-size: 11px;
+    font-size: 13px;
     color: var(--secondary);
     margin-top: 2px;
   }
@@ -273,7 +275,7 @@
     gap: 5px;
   }
   .key i {
-    width: 12px;
+    width: 16px;
     height: 2px;
     border-radius: 1px;
   }
@@ -282,7 +284,7 @@
   }
   .plot {
     margin-top: 4px;
-    min-height: 150px;
+    min-height: 200px;
   }
   .plot :global(.u-cursor-x) {
     border-right: 1px solid var(--hairline);

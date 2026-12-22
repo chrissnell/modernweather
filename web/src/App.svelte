@@ -96,29 +96,27 @@
   <Header />
   <Nav />
   <main>
-    <div class="top">
+    <div class={['top', { 'with-readings': snow.length || rain.length || air.length }]}>
       <Now />
-      <Forecast />
+      {#if snow.length || rain.length || air.length}
+        <div class="readings">
+          {#if snow.length}<Cells title="Snow" id="snow" cells={snow} columns={2} />{/if}
+          {#if rain.length}<Cells title="Rain" id="rain" cells={rain} columns={2} />{/if}
+          {#if air.length}<Cells title="Air quality" id="air" cells={air} />{/if}
+        </div>
+      {/if}
     </div>
     <Alerts />
-    {#if snow.length || rain.length || air.length || radar}
-      <div class={['mid', { 'with-radar': radar }]}>
-        <div class="readings">
-          {#if snow.length}<Cells title="Snow" id="snow" cells={snow} />{/if}
-          {#if rain.length}<Cells title="Rain" id="rain" cells={rain} />{/if}
-          {#if air.length}<Cells title="Air quality" id="air" cells={air} columns={snow.length && rain.length ? 6 : 3} />{/if}
-        </div>
-        {#if radar?.location}
-          <div class="radar">
-            <Radar
-              lat={radar.location.latitude}
-              lon={radar.location.longitude}
-              token={radar.radar?.token ?? ''}
-              timeZone={station.timeZone}
-              {metric}
-            />
-          </div>
-        {/if}
+    <Forecast />
+    {#if radar?.location}
+      <div class="radar">
+        <Radar
+          lat={radar.location.latitude}
+          lon={radar.location.longitude}
+          token={radar.radar?.token ?? ''}
+          timeZone={station.timeZone}
+          {metric}
+        />
       </div>
     {/if}
     <Charts />
@@ -143,30 +141,26 @@
   }
   .top {
     display: grid;
-    grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     gap: 40px;
     align-items: start;
   }
-  .mid {
-    display: grid;
-    gap: 22px 40px;
-    align-items: start;
-  }
-  /* Beside the radar the groups pair up, so their height comes near the map's. */
-  .mid.with-radar {
-    grid-template-columns: minmax(0, 1fr) minmax(320px, 36%);
+  .top.with-readings {
+    grid-template-columns: minmax(400px, 500px) minmax(0, 1fr);
+    column-gap: clamp(48px, 6vw, 96px);
   }
   .readings {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-    gap: 22px 36px;
+    /* Snow and Rain side by side, two columns by three rows; Air quality across the row below. */
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 28px 40px;
   }
-  .with-radar .readings {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
-  }
-  /* Under a pair of groups, air quality takes the whole row rather than leave a hole. */
-  .readings > :global(#air.wide) {
+  .readings > :global(#air) {
     grid-column: 1 / -1;
+  }
+  /* Alone on its row, the map is wide and short so the charts stay near. */
+  .radar {
+    --radar-aspect: 3 / 1;
   }
   .footer {
     display: flex;
@@ -194,18 +188,19 @@
     padding: 8px 14px;
     cursor: pointer;
   }
-  @media (max-width: 900px) {
-    .mid.with-radar {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
   @media (max-width: 1100px) {
-    .top {
+    .top.with-readings {
       grid-template-columns: minmax(0, 1fr);
       gap: 28px;
     }
   }
   @media (max-width: 640px) {
+    .readings {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .radar {
+      --radar-aspect: 16 / 11;
+    }
     main {
       padding-bottom: 88px;
     }
