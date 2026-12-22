@@ -239,14 +239,11 @@ pub async fn enforce(
     // reads a cookie. A form post cannot set this header without a preflight, and a
     // preflight from an origin that is not on the allowlist gets no permission above.
     if changes_state(request.method()) && request.headers().get(auth::CSRF_HEADER).is_none() {
-        return decorate(
-            ApiError::Invalid {
-                summary: "That request did not come from the management interface.".to_string(),
-                errors: Vec::new(),
-            }
-            .into_response(),
-            allowed,
-        );
+        let refusal = ApiError::Invalid {
+            summary: "That request did not come from the management interface.".to_string(),
+            errors: Vec::new(),
+        };
+        return refuse(request, decorate(refusal.into_response(), allowed)).await;
     }
 
     // ---- 3. Resolve the cookie, if there is one.
@@ -261,7 +258,7 @@ pub async fn enforce(
     let cookies = header_string(&request, header::COOKIE);
     let current = match resolve(&guard, cookies.as_deref()).await {
         Ok(current) => current,
-        Err(e) => return decorate(e.into_response(), allowed),
+        Err(e) => return refuse(request, decorate(e.into_response(), allowed)).await,
     };
 
     // ---- 4. Require one, unless this is one of the three.
@@ -269,13 +266,10 @@ pub async fn enforce(
         *method == request.method().as_str() && *path == request.uri().path()
     });
     if current.is_none() && !exempt {
-        return decorate(
-            ApiError::Unauthenticated {
-                summary: "Sign in to change this daemon's settings.".to_string(),
-            }
-            .into_response(),
-            allowed,
-        );
+        let refusal = ApiError::Unauthenticated {
+            summary: "Sign in to change this daemon's settings.".to_string(),
+        };
+        return refuse(request, decorate(refusal.into_response(), allowed)).await;
     }
     if let Some(current) = current {
         request.extensions_mut().insert(current);
@@ -283,6 +277,24 @@ pub async fn enforce(
 
     // ---- 5. The response, with the headers of §3.5.
     decorate(next.run(request).await, allowed)
+}
+
+/// The most of a refused request's body [`refuse`] reads, and for how long.
+const DRAIN_LIMIT: usize = 64 * 1024;
+const DRAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Answer a request without handling it, after reading what is left of its body.
+///
+/// A socket closed with unread bytes in it is reset rather than closed, and the reset can
+/// arrive before the client has read the refusal, which then shows as a network error. So
+/// the body is read and dropped first, as far as an ordinary request's and no longer.
+async fn refuse(request: Request, response: Response) -> Response {
+    let _ = tokio::time::timeout(
+        DRAIN_WAIT,
+        axum::body::to_bytes(request.into_body(), DRAIN_LIMIT),
+    )
+    .await;
+    response
 }
 
 /// Read one header as a `String`, or `None` when it is absent or not text.
@@ -407,6 +419,39 @@ mod tests {
             origins.iter().map(|o| (*o).to_string()).collect(),
             false,
         )
+    }
+
+    /// A refusal reads the body it did not need, so the socket closes rather than resets
+    /// and the client gets the whole refusal.
+    #[tokio::test]
+    async fn a_refusal_reads_the_body_before_it_answers() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let read = Arc::new(AtomicBool::new(false));
+        let seen = read.clone();
+        let chunks = tokio_stream::StreamExt::map(
+            tokio_stream::iter([&b"{\"setup_code\":"[..], &b"\"x\"}"[..]]),
+            move |chunk: &'static [u8]| {
+                if chunk.ends_with(b"}") {
+                    seen.store(true, Ordering::SeqCst);
+                }
+                Ok::<_, std::io::Error>(axum::body::Bytes::from_static(chunk))
+            },
+        );
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/auth/claim")
+            .body(axum::body::Body::from_stream(chunks))
+            .expect("a request");
+        let response = refuse(
+            request,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert!(read.load(Ordering::SeqCst), "the body was left unread");
     }
 
     /// The allowlist is exact and the value that reaches the header is the **stored** one.

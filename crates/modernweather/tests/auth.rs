@@ -284,7 +284,12 @@ async fn request(
     // so the port is deliberately closed for as long as the restart takes. A helper that
     // panicked on the first refusal would be asserting something the design does not
     // promise.
-    let mut socket = connect(port).await;
+    //
+    // **And resend on a reset before any reply**, for the same reason one step later: a
+    // connection the kernel accepted into the old socket's queue just before the re-plan
+    // closed it is reset, or closed empty, without the daemon ever reading it. Nothing was
+    // handled, so the
+    // request is sent again; a reset after a reply began is still a failure.
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
@@ -298,19 +303,23 @@ async fn request(
         head.push_str("X-MW-Request: 1\r\n");
     }
     head.push_str("\r\n");
-    socket
-        .write_all(head.as_bytes())
-        .await
-        .expect("the request head is written");
-    socket
-        .write_all(payload.as_bytes())
-        .await
-        .expect("the request body is written");
-    let mut response = String::new();
-    tokio::time::timeout(PATIENCE, socket.read_to_string(&mut response))
-        .await
-        .expect("the response arrived before the deadline")
-        .expect("the response is read");
+    let deadline = std::time::Instant::now() + PATIENCE;
+    let response = loop {
+        match exchange(port, &head, &payload).await {
+            Ok(response) => break response,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::UnexpectedEof
+                ) && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) => panic!("the response is read: {e}"),
+        }
+    };
 
     let status: u16 = response
         .split_whitespace()
@@ -328,6 +337,28 @@ async fn request(
             .unwrap_or_else(|e| panic!("body is not JSON ({e}): {body}"))
     };
     (status, parsed, headers)
+}
+
+/// One request on a fresh connection. An error with a partial reply is not resendable, so
+/// it is reported as one that is not a reset.
+async fn exchange(port: u16, head: &str, payload: &str) -> std::io::Result<String> {
+    let mut socket = connect(port).await;
+    socket.write_all(head.as_bytes()).await?;
+    socket.write_all(payload.as_bytes()).await?;
+    let mut response = Vec::new();
+    let read = tokio::time::timeout(PATIENCE, socket.read_to_end(&mut response))
+        .await
+        .expect("the response arrived before the deadline");
+    match read {
+        Err(e) if !response.is_empty() => Err(std::io::Error::other(format!(
+            "{e} after {} bytes of the reply to {head}: {}",
+            response.len(),
+            String::from_utf8_lossy(&response)
+        ))),
+        Err(e) => Err(e),
+        Ok(_) if response.is_empty() => Err(std::io::ErrorKind::UnexpectedEof.into()),
+        Ok(_) => Ok(String::from_utf8(response).expect("the reply is UTF-8")),
+    }
 }
 
 /// A connection to the management socket, waiting out a restart.
