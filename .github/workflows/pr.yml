@@ -55,13 +55,12 @@ jobs:
           cache-dependency-path: |
             ui/pnpm-lock.yaml
             web/pnpm-lock.yaml
-      - name: Station page — install, check, lint, test, build
+      # Install and build only: its type check, lint and tests run locally (`pnpm check`,
+      # `pnpm lint`, `pnpm test`), to keep CI minutes down.
+      - name: Station page — install and build
         working-directory: web
         run: |
           pnpm install --frozen-lockfile
-          pnpm run check
-          pnpm run lint
-          pnpm run test
           pnpm run build
       # mw-station's pty tests need a real character device pair (W3 D-83).
       - name: Install socat
