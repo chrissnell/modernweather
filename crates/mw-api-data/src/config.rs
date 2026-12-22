@@ -27,6 +27,9 @@ pub struct WebsiteView {
     pub radar_enabled: bool,
     /// Public, as `/stationinfo` has always sent it.
     pub radar_token: String,
+    /// What a JSON request's `X-API-Key` must equal. Empty turns the JSON API off; the gRPC
+    /// service ignores it.
+    pub json_api_key: String,
     /// The "about this station" text, HTML as written in the admin UI.
     pub about_html: String,
 }
@@ -203,6 +206,7 @@ pub(crate) mod tests {
             air_quality_enabled: false,
             radar_enabled: false,
             radar_token: String::new(),
+            json_api_key: String::new(),
             about_html: String::new(),
         }
     }

@@ -555,6 +555,103 @@ async fn a_units_only_change_previews_a_restart_of_the_data_api() {
     terminate(&mut child).await;
 }
 
+/// The JSON data API key: off by default, settable, kept by an edit that leaves it out,
+/// and refused with a field error when it could not be sent in a header.
+#[tokio::test]
+async fn a_websites_json_api_key_is_set_kept_and_validated() {
+    let scratch = Scratch::new("json-api-key");
+    let config = scratch.path("config.db");
+    let notify = scratch.path("notify.sock");
+    let (http, grpc, mgmt) = free_ports().await;
+    configure(&config, http, grpc, mgmt).await;
+    let socket = notify_socket(&notify);
+    let mut child = spawn(&config, &notify);
+    wait_ready(&socket).await;
+
+    let (status, website) = request(mgmt, "GET", "/api/v1/websites/1", None).await;
+    assert_eq!(status, 200, "{website}");
+    assert_eq!(website["json_api_key"], "", "off until a key is set");
+    let body = |extra: Value| {
+        let mut b = json!({
+            "name": website["name"],
+            "hostname": website["hostname"],
+            "page_title": website["page_title"],
+            "about_station_html": website["about_station_html"],
+            "primary_station_key": website["primary_station_key"],
+            "snow_enabled": website["snow_enabled"],
+            "air_quality_enabled": website["air_quality_enabled"],
+            "is_portal": website["is_portal"],
+            "apple_app_id": website["apple_app_id"],
+            "is_default_tls": false,
+        });
+        b.as_object_mut()
+            .expect("an object")
+            .extend(extra.as_object().expect("an object").clone());
+        b
+    };
+
+    let (status, preview) = request(
+        mgmt,
+        "POST",
+        "/api/v1/config/preview",
+        Some(json!({"change": "put_website", "id": 1,
+                    "website": body(json!({"json_api_key": "Panel-key_1"}))})),
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(
+        ids(&preview["diff"], "restart"),
+        vec!["api:data".to_string()],
+        "only the data API reads the key: {preview}"
+    );
+
+    let (status, saved) = request(
+        mgmt,
+        "PUT",
+        "/api/v1/websites/1",
+        Some(body(json!({"json_api_key": "Panel-key_1"}))),
+    )
+    .await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, after) = request(mgmt, "GET", "/api/v1/websites/1", None).await;
+    assert_eq!(after["json_api_key"], "Panel-key_1");
+
+    // An edit from a page that does not show the key leaves it alone.
+    let (status, saved) = request(
+        mgmt,
+        "PUT",
+        "/api/v1/websites/1",
+        Some(body(json!({"page_title": "Elsewhere"}))),
+    )
+    .await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, after) = request(mgmt, "GET", "/api/v1/websites/1", None).await;
+    assert_eq!(after["json_api_key"], "Panel-key_1");
+
+    let (status, refused) = request(
+        mgmt,
+        "PUT",
+        "/api/v1/websites/1",
+        Some(body(json!({"json_api_key": "has a space"}))),
+    )
+    .await;
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(refused["errors"][0]["field"], "json_api_key", "{refused}");
+
+    let (status, saved) = request(
+        mgmt,
+        "PUT",
+        "/api/v1/websites/1",
+        Some(body(json!({"json_api_key": ""}))),
+    )
+    .await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, after) = request(mgmt, "GET", "/api/v1/websites/1", None).await;
+    assert_eq!(after["json_api_key"], "", "emptied turns it off");
+
+    terminate(&mut child).await;
+}
+
 /// Adding a station restarts **everything**, and the preview says so in advance.
 ///
 /// This is the cost `crate::boot::Slots` records, asserted rather than left in a comment: the

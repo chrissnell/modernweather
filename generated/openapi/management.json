@@ -5838,6 +5838,13 @@
             "type": "boolean",
             "description": "Whether this is the portal."
           },
+          "json_api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key a program sends in `X-API-Key` to read `/data/v2/*`. `\"\"` turns the JSON API\noff. Leave out to keep the current key."
+          },
           "name": {
             "type": "string",
             "description": "What the operator calls it."
@@ -5944,6 +5951,10 @@
           "is_portal": {
             "type": "boolean",
             "description": "Whether this is the portal -- the one website `/api/stations` answers for."
+          },
+          "json_api_key": {
+            "type": "string",
+            "description": "The key a program sends in `X-API-Key` to read `/data/v2/*`. Empty is off."
           },
           "name": {
             "type": "string",

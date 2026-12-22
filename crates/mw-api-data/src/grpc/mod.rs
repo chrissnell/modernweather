@@ -890,6 +890,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn grpc_and_connect_ignore_the_json_api_key() {
+        use crate::testing::get_bytes;
+        use axum::http::StatusCode;
+        let mut w = world();
+        for site in &mut w.websites {
+            site.json_api_key = String::new();
+        }
+        let h = w.handlers();
+        // `call` sends no `X-API-Key`.
+        let s: pb::Site = call(
+            &h,
+            "backyard.test",
+            GET_SITE,
+            &pb::GetSiteRequest::default(),
+        )
+        .await
+        .ok()
+        .await;
+        assert_eq!(s.title, "Site 1 Weather");
+        let url = connect_get(GET_SITE, &pb::GetSiteRequest::default());
+        let (status, _, _) = get_bytes(&h, "backyard.test", &url, &[]).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn a_connect_get_answers_the_message_with_the_json_routes_cache_policy() {
         use crate::testing::get_bytes;
         use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH};

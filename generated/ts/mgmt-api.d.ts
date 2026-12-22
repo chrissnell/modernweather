@@ -2419,6 +2419,11 @@ export interface components {
        */
       is_portal?: boolean;
       /**
+       * The key a program sends in `X-API-Key` to read `/data/v2/*`. `""` turns the JSON API
+       * off. Leave out to keep the current key.
+       */
+      json_api_key?: (string | null);
+      /**
        * What the operator calls it.
        */
       name: string;
@@ -2485,6 +2490,10 @@ export interface components {
        * Whether this is the portal -- the one website `/api/stations` answers for.
        */
       is_portal: boolean;
+      /**
+       * The key a program sends in `X-API-Key` to read `/data/v2/*`. Empty is off.
+       */
+      json_api_key?: string;
       /**
        * What the operator calls it.
        */

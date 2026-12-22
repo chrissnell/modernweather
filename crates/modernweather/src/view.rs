@@ -193,6 +193,7 @@ pub fn of(cfg: &Config, generation: u64) -> ConfigView {
                 // reads, so the presence of a token is what says it is registered -- which
                 // is the same fact the column's own `CHECK` ties them together with.
                 radar_registered_at: None,
+                json_api_key: w.json_api_key.clone(),
                 tls_cert_path: w.tls_cert_path.clone(),
                 tls_key_path: w.tls_key_path.clone(),
                 is_default_tls: w.is_default_tls,
@@ -351,6 +352,14 @@ pub async fn into_store_change(
         ApiChange::DeleteStation { key } => mw_store::Change::DeleteStation(key.clone()),
         ApiChange::ClearStationSecret { key } => mw_store::Change::ClearIngestSecret(key.clone()),
         ApiChange::PutWebsite { id, website } => {
+            // Both are "leave out to keep", so an edit that does not mention them reads
+            // what is stored.
+            let stored = match id {
+                Some(id) if website.units.is_none() || website.json_api_key.is_none() => {
+                    stored_website(*id, pool).await
+                }
+                _ => None,
+            };
             mw_store::Change::PutWebsite(mw_store::WebsiteWrite {
                 id: *id,
                 name: website.name.clone(),
@@ -367,8 +376,15 @@ pub async fn into_store_change(
                 tls_cert_path: blank_to_none(&website.tls_cert_path),
                 tls_key_path: blank_to_none(&website.tls_key_path),
                 is_default_tls: website.is_default_tls,
+                json_api_key: match &website.json_api_key {
+                    Some(key) => key.clone(),
+                    None => stored
+                        .as_ref()
+                        .map(|w| w.json_api_key.clone())
+                        .unwrap_or_default(),
+                },
                 units: match (&website.units, id) {
-                    (None, Some(id)) => website_units(None, stored_units(*id, pool).await),
+                    (None, Some(_)) => website_units(None, stored.map(|w| w.units)),
                     (units, _) => website_units(units.as_ref(), None),
                 },
             })
@@ -460,13 +476,12 @@ fn website_units(
 }
 
 /// The units website `id` has stored, if it exists.
-async fn stored_units(id: i64, pool: &SqlitePool) -> Option<mw_store::WebsiteUnits> {
+async fn stored_website(id: i64, pool: &SqlitePool) -> Option<mw_store::config_db::WebsiteRow> {
     mw_store::config_db::websites(pool)
         .await
         .ok()?
         .into_iter()
         .find(|w| w.id == id)
-        .map(|w| w.units)
 }
 
 fn blank_to_none(value: &Option<String>) -> Option<String> {

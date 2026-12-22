@@ -312,6 +312,8 @@ pub struct WebsiteWrite {
     pub air_quality_station_key: Option<String>,
     /// `is_portal`.
     pub is_portal: bool,
+    /// `json_api_key`. Empty is off.
+    pub json_api_key: String,
     /// `apple_app_id`.
     pub apple_app_id: String,
     /// `tls_cert_path`.
@@ -985,8 +987,8 @@ async fn put_website(
                      snow_station_key, air_quality_enabled, air_quality_station_key, \
                      is_portal, apple_app_id, tls_cert_path, tls_key_path, is_default_tls, \
                      unit_preset, unit_temperature, unit_speed, unit_pressure, unit_rain, \
-                     unit_snow, unit_distance) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                     unit_snow, unit_distance, json_api_key) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                      ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
                      hostname = excluded.hostname, page_title = excluded.page_title, \
                      about_station_html = excluded.about_station_html, \
@@ -1007,6 +1009,7 @@ async fn put_website(
                      unit_rain = excluded.unit_rain, \
                      unit_snow = excluded.unit_snow, \
                      unit_distance = excluded.unit_distance, \
+                     json_api_key = excluded.json_api_key, \
                      updated_at = unixepoch()",
                 )
                 .bind(id)
@@ -1030,7 +1033,8 @@ async fn put_website(
                 .bind(&w.units.pressure)
                 .bind(&w.units.rain)
                 .bind(&w.units.snow)
-                .bind(&w.units.distance),
+                .bind(&w.units.distance)
+                .bind(&w.json_api_key),
                 "website",
                 "writing a website",
             )
@@ -1046,8 +1050,8 @@ async fn put_website(
                      air_quality_enabled, air_quality_station_key, is_portal, \
                      apple_app_id, tls_cert_path, tls_key_path, is_default_tls, \
                      unit_preset, unit_temperature, unit_speed, unit_pressure, unit_rain, \
-                     unit_snow, unit_distance) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     unit_snow, unit_distance, json_api_key) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(&w.name)
                 .bind(&w.hostname)
@@ -1069,7 +1073,8 @@ async fn put_website(
                 .bind(&w.units.pressure)
                 .bind(&w.units.rain)
                 .bind(&w.units.snow)
-                .bind(&w.units.distance),
+                .bind(&w.units.distance)
+                .bind(&w.json_api_key),
                 "website",
                 "adding a website",
             )
@@ -1496,7 +1501,7 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
                 air_quality_station_key, is_portal, apple_app_id, radar_enabled, \
                 radar_token, tls_cert_path, tls_key_path, is_default_tls, \
                 unit_preset, unit_temperature, unit_speed, unit_pressure, unit_rain, \
-                unit_snow, unit_distance \
+                unit_snow, unit_distance, json_api_key \
          FROM website ORDER BY id",
     )
     .fetch_all(&mut *conn)
@@ -1516,6 +1521,7 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<Vec<Change>, Config
             air_quality_enabled: r.get("air_quality_enabled"),
             air_quality_station_key: r.get("air_quality_station_key"),
             is_portal: r.get("is_portal"),
+            json_api_key: r.get("json_api_key"),
             apple_app_id: r.get("apple_app_id"),
             tls_cert_path: r.get("tls_cert_path"),
             tls_key_path: r.get("tls_key_path"),
@@ -2277,5 +2283,42 @@ mod tests {
 
         restore(&mut conn, &saved).await.expect("restores");
         assert_eq!(units_of(&mut conn, 3).await, metric_knots);
+    }
+
+    #[tokio::test]
+    async fn a_websites_json_api_key_is_saved_and_restored() {
+        let scratch = Scratch::new("website-json-api-key");
+        let pool = crate::config_db::open_and_migrate(&scratch.db())
+            .await
+            .expect("the configuration schema applies");
+        let mut conn = pool.acquire().await.expect("a connection");
+        let site = |key: &str| WebsiteWrite {
+            id: Some(3),
+            name: "home".into(),
+            hostname: "home.test".into(),
+            json_api_key: key.into(),
+            ..Default::default()
+        };
+        async fn key_of(conn: &mut SqliteConnection) -> String {
+            crate::config_db::websites(&mut *conn)
+                .await
+                .expect("reads")
+                .into_iter()
+                .find(|w| w.id == 3)
+                .expect("the website")
+                .json_api_key
+        }
+
+        apply(&mut conn, &Change::PutWebsite(site("k-1")))
+            .await
+            .expect("saves");
+        assert_eq!(key_of(&mut conn).await, "k-1");
+        let saved = snapshot(&mut conn).await.expect("snapshots");
+        apply(&mut conn, &Change::PutWebsite(site("")))
+            .await
+            .expect("clears");
+        assert_eq!(key_of(&mut conn).await, "");
+        restore(&mut conn, &saved).await.expect("restores");
+        assert_eq!(key_of(&mut conn).await, "k-1");
     }
 }
