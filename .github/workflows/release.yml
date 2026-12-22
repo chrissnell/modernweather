@@ -49,7 +49,7 @@ concurrency:
 jobs:
   config:
     name: resolve configuration
-    runs-on: ubuntu-latest
+    runs-on: modernweather-release
     outputs:
       version: ${{ steps.r.outputs.version }}
       publish_release: ${{ steps.r.outputs.publish_release }}
@@ -60,8 +60,17 @@ jobs:
       linux_matrix: ${{ steps.m.outputs.linux_matrix }}
       profile: ${{ steps.m.outputs.profile }}
       daemon_present: ${{ steps.r.outputs.daemon_present }}
+    # xtask reads the target matrix, so this job needs Rust too; kept on the cache volume.
+    env:
+      RUSTUP_HOME: /cache/release-config/rustup
+      CARGO_HOME: /cache/release-config/cargo
     steps:
       - uses: actions/checkout@v4
+      - name: Keep the build directory on the cache volume
+        run: |
+          mkdir -p /cache/release-config/target
+          ln -sfn /cache/release-config/target target
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.96.0"
@@ -158,7 +167,7 @@ jobs:
   ui:
     name: management UI bundle
     needs: config
-    runs-on: ubuntu-latest
+    runs-on: modernweather-release
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -199,8 +208,8 @@ jobs:
   build:
     name: ${{ matrix.label }}
     needs: [config, ui]
-    # The owner's own build agents (an ARC runner scale set in the homelab cluster). Release
-    # builds only: this repository is public, so pull requests never run on them.
+    # Every job here runs on the owner's own build agents (an ARC runner scale set in the
+    # homelab cluster, kube apps/modernweather-ci), which refuse any job that is not the owner's.
     runs-on: modernweather-release
     strategy:
       fail-fast: false
@@ -305,7 +314,7 @@ jobs:
     name: container images
     needs: [config, build]
     if: needs.config.outputs.daemon_present == 'true'
-    runs-on: ubuntu-latest
+    runs-on: modernweather-release
     permissions:
       contents: read
       packages: write
@@ -372,7 +381,7 @@ jobs:
     name: GitHub Release
     needs: [config, build]
     if: needs.config.outputs.publish_release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: modernweather-release
     permissions:
       contents: write
       id-token: write
@@ -425,7 +434,7 @@ jobs:
     name: release summary
     needs: [config, build, containers, publish]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: modernweather-release
     steps:
       - run: |
           {
