@@ -118,7 +118,7 @@
 
 <section class="forecast" id="forecast" aria-labelledby="forecast-title">
   <div class="head">
-    <h2 class="section-title" id="forecast-title">{summary?.headline ?? 'Forecast'}</h2>
+    <h2 class="section-title" id="forecast-title">Forecast</h2>
     <Segmented
       label="Forecast range"
       options={[
@@ -128,8 +128,14 @@
       value={range}
       onchange={(v) => (range = v)}
     />
+    {#if updated && n > 0}<p class="updated secondary">Updated {clock(updated, tz)}</p>{/if}
   </div>
-  {#if summary?.detail}<p class="detail">{summary.detail}</p>{/if}
+  {#if summary && n > 0}
+    <div class="summary">
+      <p class="headline">{summary.headline}</p>
+      {#if summary.detail}<p class="detail">{summary.detail}</p>{/if}
+    </div>
+  {/if}
 
   {#if n === 0}
     <p class="empty secondary">
@@ -211,15 +217,12 @@
           {#each periods as p, i (i)}
             {const pr = $derived(precip(p))}
             <li class={{ 'today': range === 'tenDays' && i === 0 }}>
-              <span class="track"><i class={{ 'dry': pr.dry }} style:height="{pr.dry ? 2 : Math.max(3, Math.round((pr.chance / 100) * 22))}px"></i></span>
               {#if pr.dry}
-                <span class="secondary" aria-label="Dry">–</span>
+                <span class="visually-hidden">Dry</span>
               {:else}
-                {#if pr.amount}
-                  <strong
-                    >{#if pr.glyph}<span class="pglyph" aria-hidden="true">{pr.glyph}</span>{/if}{pr.amount}</strong
-                  >
-                {/if}
+                <span class="track"><i style:height="{Math.max(3, Math.round((pr.chance / 100) * 22))}px"></i></span>
+                {#if pr.glyph}<span class="pglyph" aria-hidden="true">{pr.glyph}</span>{/if}
+                {#if pr.amount}<strong>{pr.amount}</strong>{/if}
                 <span class="secondary">{pr.chance}%</span>
               {/if}
             </li>
@@ -227,7 +230,6 @@
         </ol>
       </div>
     </div>
-    {#if updated}<p class="updated secondary">Forecast updated {clock(updated, tz)}</p>{/if}
   {/if}
 </section>
 
@@ -237,17 +239,24 @@
   }
   .head {
     display: flex;
-    align-items: flex-start;
-    gap: 12px 16px;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px 20px;
   }
-  .head h2 {
-    flex: 1;
-    max-width: 46ch;
+  .summary {
+    margin-top: 14px;
+    padding: 14px 18px;
+    border: 1px solid var(--card-border);
+    border-radius: var(--radius);
+    background: var(--card);
+  }
+  .headline {
+    font: 700 18px/1.3 var(--slab);
   }
   .detail {
     margin-top: 4px;
     color: var(--body);
-    max-width: 70ch;
+    max-width: 90ch;
   }
   .empty {
     padding: 40px 0;
@@ -437,9 +446,6 @@
     background: var(--wind);
     border-radius: 3px 3px 0 0;
   }
-  .track i.dry {
-    opacity: 0.35;
-  }
   .precip strong {
     font-size: 13px;
     font-weight: 600;
@@ -449,17 +455,11 @@
     font-size: 11px;
   }
   .pglyph {
-    font: 12px 'Weather Icons';
-    margin-right: 3px;
+    font: 14px/1.4 'Weather Icons';
     color: var(--wind);
   }
   .updated {
-    margin-top: 6px;
+    margin-left: auto;
     font-size: 12px;
-  }
-  @media (max-width: 640px) {
-    .head {
-      flex-direction: column;
-    }
   }
 </style>
