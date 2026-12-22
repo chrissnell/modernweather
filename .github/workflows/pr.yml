@@ -28,15 +28,37 @@ env:
 jobs:
   gate:
     name: gate
-    runs-on: ubuntu-latest
+    # The owner's own pull requests, from branches of this repository, run on the owner's
+    # build agents; every other pull request runs on GitHub's. This line is not the guard:
+    # a pull request runs its own copy of this file and could change it. The agents refuse
+    # any job that is not the owner's before its steps run (job-started hook, kube
+    # apps/modernweather-ci), and outside contributors' runs wait for the owner's approval.
+    runs-on: >-
+      ${{ github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.event.pull_request.user.login == 'chrissnell'
+          && 'modernweather-release' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # On the owner's agents the toolchain, registry and build directory stay on their cache
+      # volume between runs, in place of the GitHub cache below.
+      - name: Keep the toolchain and build directory on the cache volume
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p /cache/pr-gate/target
+          ln -sfn /cache/pr-gate/target target
+          {
+            echo "RUSTUP_HOME=/cache/pr-gate/rustup"
+            echo "CARGO_HOME=/cache/pr-gate/cargo"
+          } >> "$GITHUB_ENV"
+          echo "/cache/pr-gate/cargo/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_STABLE }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
       - name: cargo fmt --check
         run: cargo fmt --all --check
       # --all-targets compiles everything `cargo build --all-targets` would, so there is no
