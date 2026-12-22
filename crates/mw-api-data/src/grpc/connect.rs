@@ -151,13 +151,46 @@ fn from_query(raw: Option<&str>) -> Result<Bytes, Refused> {
         ));
     }
     if q.get("base64") != Some("1") {
-        return Ok(Bytes::copy_from_slice(text.as_bytes()));
+        // `Query` decodes to a `String`, which would replace bytes that are not UTF-8.
+        return Ok(raw.map(percent_message).unwrap_or_default());
     }
     URL_SAFE_NO_PAD
         .decode(text.trim_end_matches('='))
         .or_else(|_| URL_SAFE.decode(text))
         .map(Bytes::from)
         .map_err(|_| Refused::new(Code::InvalidArgument, "The message is not valid base64url."))
+}
+
+/// The first `message` value of `raw`, percent-decoded to bytes, as a binary message sent
+/// without `base64=1` is.
+fn percent_message(raw: &str) -> Bytes {
+    let Some(value) = raw
+        .split('&')
+        .filter_map(|p| p.split_once('='))
+        .find(|(k, v)| *k == "message" && !v.is_empty())
+        .map(|(_, v)| v.as_bytes())
+    else {
+        return Bytes::new();
+    };
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(value.len());
+    let mut i = 0;
+    while i < value.len() {
+        match value[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < value.len() => match (hex(value[i + 1]), hex(value[i + 2])) {
+                (Some(hi), Some(lo)) => {
+                    out.push(hi << 4 | lo);
+                    i += 3;
+                    continue;
+                }
+                _ => out.push(b'%'),
+            },
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    Bytes::from(out)
 }
 
 async fn from_body(request: Request) -> Result<Bytes, Refused> {
@@ -320,6 +353,14 @@ mod tests {
             let q = format!("connect=v1&encoding=proto&base64=1&message={text}");
             assert_eq!(&from_query(Some(&q)).unwrap()[..], &raw);
         }
+    }
+
+    #[test]
+    fn a_percent_encoded_message_keeps_bytes_that_are_not_utf8() {
+        // station 200 is the varint c8 01: c8 alone is not UTF-8.
+        let raw = [8u8, 0xc8, 0x01, b' ', b'%'];
+        let q = "connect=v1&encoding=proto&message=%08%C8%01+%25";
+        assert_eq!(&from_query(Some(q)).unwrap()[..], &raw);
     }
 
     #[test]
