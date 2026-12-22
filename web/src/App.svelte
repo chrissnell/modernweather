@@ -134,6 +134,8 @@
 <style>
   main {
     display: grid;
+    /* One wide child must not widen the whole page past a phone's screen. */
+    grid-template-columns: minmax(0, 1fr);
     gap: 22px;
     padding: 4px var(--gutter) 40px;
     max-width: 1680px;

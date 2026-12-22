@@ -40,13 +40,23 @@
     if (!near || !station.site) return;
     const r = range;
     const ctrl = new AbortController();
-    const load = () => void fetchAll(r, ctrl.signal);
+    let last = 0;
+    const load = () => {
+      last = Date.now();
+      void fetchAll(r, ctrl.signal);
+    };
     load();
     const t = setInterval(() => {
       if (!document.hidden) load();
     }, REFRESH_MS);
+    // A tab back after hours or days catches up at once rather than at the next tick.
+    const visible = () => {
+      if (!document.hidden && Date.now() - last >= REFRESH_MS) load();
+    };
+    document.addEventListener('visibilitychange', visible);
     return () => {
       clearInterval(t);
+      document.removeEventListener('visibilitychange', visible);
       ctrl.abort();
     };
   });
@@ -83,7 +93,7 @@
     CHARTS.flatMap((spec) => {
       const h = histories[spec.source];
       const data = chartData(spec, h);
-      return data ? [{ spec, data, unit: label(h?.units[spec.lines[0]!.metric]) }] : [];
+      return data ? [{ spec, data, units: spec.lines.map((l) => label(h?.units[l.metric])) }] : [];
     })
   );
 </script>
@@ -105,7 +115,7 @@
   {:else if Chart}
     <div class={['grid', { 'loading': loading }]} aria-busy={loading}>
       {#each charts as c (c.spec.key)}
-        <Chart spec={c.spec} data={c.data} unit={c.unit} timeZone={station.timeZone} hours={HOURS[range]} />
+        <Chart spec={c.spec} data={c.data} units={c.units} timeZone={station.timeZone} hours={HOURS[range]} />
       {/each}
     </div>
   {/if}

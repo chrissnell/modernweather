@@ -29,6 +29,7 @@
     ['high_aqi_pm10', 'Highest AQI (PM10)']
   ];
 
+  const REFRESH_MS = 5 * 60_000;
   const PLACES: Record<string, number> = { high_temp: 1, low_temp: 1, high_wind_speed: 1, high_pm25: 1, high_pm10_in: 1 };
 
   // An air-quality station of its own keeps its own records.
@@ -36,12 +37,22 @@
   $effect(() => {
     const { weather, air } = station.roles;
     if (air === undefined || air === weather) return;
+    // Fetched again as often as the weather station's, so a new record or a failed first try
+    // does not wait for a reload.
     const ctrl = new AbortController();
-    api.getAlmanac({ station: air }, { signal: ctrl.signal }).then(
-      (a) => (airAlmanac = a),
-      () => {}
-    );
-    return () => ctrl.abort();
+    const load = () => {
+      if (document.hidden) return;
+      api.getAlmanac({ station: air }, { signal: ctrl.signal }).then(
+        (a) => (airAlmanac = a),
+        () => {}
+      );
+    };
+    load();
+    const t = setInterval(load, REFRESH_MS);
+    return () => {
+      clearInterval(t);
+      ctrl.abort();
+    };
   });
 
   const tz = $derived(station.timeZone);

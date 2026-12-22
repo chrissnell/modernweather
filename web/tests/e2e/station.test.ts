@@ -106,6 +106,10 @@ test.describe('a station with snow and air-quality stations', () => {
     const charts = page.locator('#charts figure');
     await expect(charts).toHaveCount(titles.length);
     for (const t of titles) await expect(page.locator('#charts figcaption .title', { hasText: new RegExp(`^${t}$`) })).toBeVisible();
+    // The direction chart's readout gives the speed in its own unit, not the direction's.
+    const direction = charts.filter({ hasText: 'Wind direction' });
+    await direction.locator('.plot').hover();
+    await expect(direction.locator('figcaption .value')).toHaveText(/from [NESW]{1,3} \(\d+°\), \d+\.\d mph$/);
     for (const range of ['24 hours', '72 hours', '7 days', '30 days', '1 year']) {
       await page.locator('#charts').getByRole('button', { name: range }).click();
       await expect(charts).toHaveCount(titles.length);
@@ -135,17 +139,20 @@ test.describe('a station with snow and air-quality stations', () => {
     await nav.getByRole('link', { name: 'Records' }).click();
     await expect(page.locator('#almanac')).toBeInViewport();
   });
-  test('nothing is wider than the screen', async ({ page }) => {
-    await open(page, urls.full);
-    for (const id of ['now', 'forecast', 'charts', 'almanac']) {
-      await page.locator(`#${id}`).scrollIntoViewIfNeeded();
-      const [scroll, client] = await page.evaluate(() => [
-        document.documentElement.scrollWidth,
-        document.documentElement.clientWidth
-      ]);
-      expect(scroll, `the page scrolls sideways near #${id}`).toBeLessThanOrEqual(client);
-    }
-  });
+  for (const width of [320, 375, undefined]) {
+    test(`nothing is wider than the screen${width ? ` at ${width}px` : ''}`, async ({ page }) => {
+      if (width) await page.setViewportSize({ width, height: 800 });
+      await open(page, urls.full);
+      for (const id of ['now', 'forecast', 'charts', 'almanac']) {
+        await page.locator(`#${id}`).scrollIntoViewIfNeeded();
+        const [scroll, client] = await page.evaluate(() => [
+          document.documentElement.scrollWidth,
+          document.documentElement.clientWidth
+        ]);
+        expect(scroll, `the page scrolls sideways near #${id}`).toBeLessThanOrEqual(client);
+      }
+    });
+  }
 });
 
 test.describe('a weather station on its own', () => {

@@ -8,14 +8,14 @@
   interface Props {
     spec: ChartSpec;
     data: (number | null)[][];
-    /** "°F", "mph": the first line's unit. */
-    unit: string;
+    /** "°F", "mph": each line's unit, in the order of `spec.lines`. */
+    units: string[];
     timeZone?: string;
     /** Range in hours, to pick the time axis's labels. */
     hours: number;
   }
 
-  let { spec, data, unit, timeZone, hours }: Props = $props();
+  let { spec, data, units, timeZone, hours }: Props = $props();
   let el: HTMLDivElement;
   let plot: uPlot | undefined;
   let readout = $state<string>();
@@ -28,7 +28,7 @@
     return m ? `rgb(${parseInt(m[1]!, 16)} ${parseInt(m[2]!, 16)} ${parseInt(m[3]!, 16)} / ${a})` : hex;
   }
 
-  function fmtValue(v: number | null | undefined, places = spec.places): string {
+  function fmtValue(v: number | null | undefined, unit = units[0] ?? '', places = spec.places): string {
     if (v === null || v === undefined) return '–';
     return `${v.toFixed(places)}${unit === '°F' || unit === '°C' || unit === '%' ? '' : ' '}${unit}`;
   }
@@ -184,9 +184,9 @@
             if (isArrows) {
               const d = u.data[1]![i];
               const s = u.data[2]![i];
-              readout = d == null ? `${t} · –` : `${t} · from ${cardinal(d)} (${Math.round(d)}°), ${fmtValue(s, 1)}`;
+              readout = d == null ? `${t} · –` : `${t} · from ${cardinal(d)} (${Math.round(d)}°), ${fmtValue(s, units[1] ?? '', 1)}`;
             } else {
-              readout = `${t} · ${spec.lines.map((l, k) => `${spec.lines.length > 1 ? l.label + ' ' : ''}${fmtValue(u.data[k + 1]![i])}`).join(' · ')}`;
+              readout = `${t} · ${spec.lines.map((l, k) => `${spec.lines.length > 1 ? l.label + ' ' : ''}${fmtValue(u.data[k + 1]![i], units[k] ?? '')}`).join(' · ')}`;
             }
           }
         ]

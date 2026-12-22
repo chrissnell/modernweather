@@ -98,6 +98,7 @@
 <style>
   .now {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 22px;
     align-content: start;
   }
@@ -137,6 +138,16 @@
   .moon .secondary {
     font-size: 12px;
     margin-right: 4px;
+  }
+  /* On the narrowest phones the dial gives up a little room so a "-12°" still fits beside it. */
+  @media (max-width: 380px) {
+    .hero {
+      gap: 6px;
+    }
+    .wind :global(.dial) {
+      width: 140px;
+      height: 140px;
+    }
   }
   .glyph {
     font: 22px/1 'Weather Icons';
