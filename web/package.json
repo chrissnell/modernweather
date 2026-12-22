@@ -6,7 +6,7 @@
   "scripts": {
     "gen": "node scripts/gen.mjs",
     "dev": "pnpm gen && vite",
-    "build": "pnpm gen && node -e \"for (const p of ['build/web', 'build/index.html']) require('fs').rmSync(p, { recursive: true, force: true })\" && vite build",
+    "build": "pnpm gen && node -e \"for (const p of ['build/web', 'build/index.html']) require('fs').rmSync(p, { recursive: true, force: true })\" && vite build && node -e \"require('fs').writeFileSync('build/.gitkeep', '')\"",
     "check": "pnpm gen && svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint .",
     "test": "pnpm gen && vitest run",

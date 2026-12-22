@@ -1,5 +1,12 @@
 # Packages whose install scripts run: esbuild (Vite's bundler) and buf (its binary, which
-# `pnpm gen` runs). Listed so `pnpm install` is non-interactive in CI.
+# `pnpm gen` runs). Answered so `pnpm install` is non-interactive.
+#
+# Both spellings, because they are read by different pnpm versions. CI pins pnpm 11, which
+# reads only `allowBuilds` and fails the install on any build script it was not told about
+# (ERR_PNPM_IGNORED_BUILDS); pnpm 10 reads only `onlyBuiltDependencies`.
+allowBuilds:
+  esbuild: true
+  "@bufbuild/buf": true
 onlyBuiltDependencies:
   - esbuild
   - "@bufbuild/buf"

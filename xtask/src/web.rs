@@ -47,16 +47,22 @@ pub fn stale(root: &Path) -> Result<Option<PathBuf>, String> {
         })?;
     let mut sources = Vec::new();
     walk(&web.join("src"), &mut sources);
+    walk(&web.join("public"), &mut sources);
+    walk(&web.join("scripts"), &mut sources);
     for file in [
         "index.html",
         "package.json",
         "pnpm-lock.yaml",
         "svelte.config.js",
         "vite.config.ts",
+        "tsconfig.json",
+        "buf.gen.yaml",
     ] {
         sources.push(web.join(file));
     }
+    // The two schemas `scripts/gen.mjs` generates the client from.
     sources.push(root.join("crates/mw-proto/proto/data_v2.proto"));
+    sources.push(root.join("generated/proto/data_v2_values.proto"));
     for source in sources {
         // Generated code is rebuilt from the schema, which is in the list itself.
         if source.starts_with(web.join("src/gen")) {
@@ -113,6 +119,33 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mw-web-stale-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("web/src")).expect("a scratch tree");
         assert!(stale(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each schema the client is generated from makes the page stale, not just the service's.
+    #[test]
+    fn a_newer_schema_makes_the_page_stale() {
+        let dir = std::env::temp_dir().join(format!("mw-web-schema-{}", std::process::id()));
+        let built = dir.join("web/build/index.html");
+        std::fs::create_dir_all(built.parent().expect("a parent")).expect("a scratch tree");
+        let older = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        for schema in [
+            "crates/mw-proto/proto/data_v2.proto",
+            "generated/proto/data_v2_values.proto",
+        ] {
+            let _ = std::fs::remove_dir_all(dir.join("crates"));
+            let _ = std::fs::remove_dir_all(dir.join("generated"));
+            std::fs::write(&built, "").expect("a page");
+            std::fs::File::options()
+                .write(true)
+                .open(&built)
+                .and_then(|f| f.set_modified(older))
+                .expect("an older page");
+            let path = dir.join(schema);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("a schema folder");
+            std::fs::write(&path, "").expect("a schema");
+            assert_eq!(stale(&dir), Ok(Some(path)), "{schema}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
