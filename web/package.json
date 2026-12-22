@@ -18,18 +18,18 @@
     "@bufbuild/protoc-gen-es": "^2.17.0",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.66.1",
-    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@testing-library/svelte": "^5.4.2",
     "@types/node": "^26.6.12",
     "eslint": "^10.17.0",
     "eslint-plugin-svelte": "^3.24.1",
-    "globals": "^17.15.1",
+    "globals": "^17.15.0",
     "jsdom": "^31.3.0",
     "svelte": "^5.63.0",
-    "svelte-check": "^4.8.2",
-    "typescript": "^5.4.5",
-    "typescript-eslint": "^8.77.0",
-    "vite": "^8.4.5",
+    "svelte-check": "^4.8.1",
+    "typescript": "5.4.5",
+    "typescript-eslint": "^8.76.0",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   },
   "dependencies": {
@@ -37,7 +37,7 @@
     "@connectrpc/connect": "^2.4.2",
     "@connectrpc/connect-web": "^2.4.2",
     "@fontsource-variable/roboto-slab": "^5.3.1",
-    "maplibre-gl": "^6.23.1",
+    "maplibre-gl": "^6.23.0",
     "uplot": "^1.6.32"
   }
 }
