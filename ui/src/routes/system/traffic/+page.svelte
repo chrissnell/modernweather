@@ -16,6 +16,8 @@
   } from '$lib/sse/traffic';
   import { PageHeader } from '$lib/ui';
   import TrafficList from './TrafficList.svelte';
+  import ColumnsMenu from './ColumnsMenu.svelte';
+  import { defaultPrefs, parsePrefs, STORAGE_KEY, type ColumnId, type ColumnPrefs } from './columns';
 
   const KINDS: TrafficKind[] = ['web', 'rest', 'grpc'];
   const CLIENTS: ClientKind[] = ['browser', 'app', 'bot', 'other'];
@@ -31,6 +33,35 @@
   let paused = $state(false);
   let follow = $state(true);
   let frozen = $state<TrafficEntry[]>([]);
+  let prefs = $state<ColumnPrefs>(parsePrefs(stored()));
+
+  // Storage can be blocked (private windows); the columns then last only for this visit.
+  function stored(): string | null {
+    try {
+      return localStorage.getItem(STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  }
+  function store(value: string | null) {
+    try {
+      if (value == null) localStorage.removeItem(STORAGE_KEY);
+      else localStorage.setItem(STORAGE_KEY, value);
+    } catch {
+      /* kept in memory only */
+    }
+  }
+  function setPrefs(next: ColumnPrefs) {
+    prefs = next;
+    store(JSON.stringify(next));
+  }
+  function resize(id: ColumnId, px: number) {
+    setPrefs({ ...prefs, widths: { ...prefs.widths, [id]: px } });
+  }
+  function resetColumns() {
+    prefs = defaultPrefs();
+    store(null);
+  }
 
   const filter = $derived({
     kinds: new Set(KINDS.filter((k) => shown[k])),
@@ -91,6 +122,7 @@
       <input type="checkbox" bind:checked={follow} />
       {copy.traffic.autoscroll}
     </label>
+    <ColumnsMenu {prefs} onchange={setPrefs} onreset={resetColumns} />
   </div>
 </div>
 
@@ -103,7 +135,7 @@
     {source.length === 0 ? copy.traffic.empty : copy.traffic.emptyFiltered}
   </p>
 {:else}
-  <TrafficList {rows} {follow} />
+  <TrafficList {rows} {follow} {prefs} onresize={resize} />
 {/if}
 
 {#if stream.traffic.length >= TRAFFIC_CAP}
