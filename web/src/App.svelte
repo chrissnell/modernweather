@@ -134,7 +134,7 @@
     display: grid;
     /* One wide child must not widen the whole page past a phone's screen. */
     grid-template-columns: minmax(0, 1fr);
-    gap: 22px;
+    gap: clamp(36px, 4vw, 56px);
     padding: 4px var(--gutter) 40px;
     max-width: 1680px;
     margin: 0 auto;
@@ -147,7 +147,13 @@
   }
   .top.with-readings {
     grid-template-columns: minmax(400px, 500px) minmax(0, 1fr);
-    column-gap: clamp(48px, 6vw, 96px);
+    column-gap: clamp(40px, 4vw, 64px);
+  }
+  /* A thin line between the current conditions and the readings beside them. */
+  .top.with-readings .readings {
+    align-self: stretch;
+    padding-left: clamp(40px, 4vw, 64px);
+    border-left: 1px solid var(--hairline);
   }
   .readings {
     display: grid;
@@ -191,7 +197,13 @@
   @media (max-width: 1100px) {
     .top.with-readings {
       grid-template-columns: minmax(0, 1fr);
-      gap: 28px;
+      gap: 32px;
+    }
+    .top.with-readings .readings {
+      padding-left: 0;
+      border-left: 0;
+      padding-top: 32px;
+      border-top: 1px solid var(--hairline);
     }
   }
   @media (max-width: 640px) {
