@@ -8,7 +8,12 @@
   import { system as copy } from '$lib/copy';
   import { clock } from '$lib/format';
   import { client, tone, type TrafficEntry } from '$lib/sse/traffic';
-  import { clampWidth, gridTemplate, type ColumnId, type ColumnPrefs } from './columns';
+  import {
+    clampWidth,
+    gridTemplate,
+    MAX_WIDTH,
+    MIN_WIDTH,
+    type ColumnId, type ColumnPrefs } from './columns';
 
   interface Props {
     rows: TrafficEntry[];
@@ -21,8 +26,17 @@
 
   let el: HTMLDivElement | undefined = $state();
 
-  const template = $derived(gridTemplate(prefs));
-  const showMethod = $derived(prefs.shown.includes('method'));
+  /** The width being dragged; saved once, when the drag ends. */
+  let drag = $state<{ id: ColumnId; px: number } | null>(null);
+  /** Each heading's drawn width, for the resize handles' spoken value. */
+  let drawn = $state<Partial<Record<ColumnId, number>>>({});
+
+  // Same array until a column is shown or hidden, so a width change leaves the rows alone.
+  const shown = $derived(prefs.shown);
+  const template = $derived(
+    gridTemplate(drag ? { ...prefs, widths: { ...prefs.widths, [drag.id]: drag.px } } : prefs)
+  );
+  const showMethod = $derived(shown.includes('method'));
 
   $effect(() => {
     void rows.length;
@@ -63,6 +77,11 @@
       .join('\n');
   }
 
+  function widthOf(id: ColumnId): number {
+    if (drag?.id === id) return drag.px;
+    return prefs.widths[id] ?? drawn[id] ?? 0;
+  }
+
   function startResize(e: PointerEvent, id: ColumnId) {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -70,36 +89,50 @@
     const start = handle.parentElement!.getBoundingClientRect().width;
     const x0 = e.clientX;
     handle.setPointerCapture(e.pointerId);
-    const move = (ev: PointerEvent) => onresize(id, clampWidth(start + ev.clientX - x0));
+    const move = (ev: PointerEvent) => (drag = { id, px: clampWidth(start + ev.clientX - x0) });
     const done = () => {
       handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', done);
-      handle.removeEventListener('pointercancel', done);
+      handle.removeEventListener('lostpointercapture', done);
+      if (drag) onresize(drag.id, drag.px);
+      drag = null;
     };
     handle.addEventListener('pointermove', move);
-    handle.addEventListener('pointerup', done);
-    handle.addEventListener('pointercancel', done);
+    // Fires after pointerup and pointercancel too, so a lost drag never lingers.
+    handle.addEventListener('lostpointercapture', done);
   }
 
-  /** Widen (or narrow) a column to its longest entry, so nothing in it is cut. */
+  /** Size a column to its longest entry, heading included, so nothing in it is cut. */
   function fit(id: ColumnId) {
     if (!el) return;
+    const range = document.createRange();
     let widest = 0;
+    // Measure the text unwrapped; a range's box is the text's own width, not the cell's.
+    el.classList.add('measuring');
     for (const cell of el.querySelectorAll<HTMLElement>(`.col-${id}`)) {
-      widest = Math.max(widest, cell.scrollWidth);
+      range.selectNodeContents(cell.querySelector('.label') ?? cell);
+      widest = Math.max(widest, range.getBoundingClientRect().width);
     }
-    if (widest > 0) onresize(id, clampWidth(widest + 4));
+    el.classList.remove('measuring');
+    if (widest > 0) onresize(id, clampWidth(Math.ceil(widest) + 1));
   }
 
   function nudge(e: KeyboardEvent, id: ColumnId) {
     const step = e.shiftKey ? 64 : 16;
-    const cell = (e.currentTarget as HTMLElement).parentElement!;
-    const w = cell.getBoundingClientRect().width;
+    const w = (e.currentTarget as HTMLElement).parentElement!.getBoundingClientRect().width;
     if (e.key === 'ArrowLeft') onresize(id, clampWidth(w - step));
     else if (e.key === 'ArrowRight') onresize(id, clampWidth(w + step));
     else if (e.key === 'Enter') fit(id);
     else return;
     e.preventDefault();
+  }
+
+  /** Keep `drawn` up to date for one heading cell. */
+  function measure(node: HTMLElement, id: ColumnId) {
+    const ro = new ResizeObserver(([entry]) => {
+      drawn[id] = Math.round(entry.borderBoxSize[0]?.inlineSize ?? node.offsetWidth);
+    });
+    ro.observe(node);
+    return { destroy: () => ro.disconnect() };
   }
 </script>
 
@@ -116,8 +149,8 @@
 >
   <div class="grid" style:grid-template-columns={template}>
     <div class="row head">
-      {#each prefs.shown as id (id)}
-        <span class="cell col-{id}" class:num={id === 'took'}>
+      {#each shown as id (id)}
+        <span class="cell col-{id}" class:num={id === 'took'} use:measure={id}>
           <span class="label">{copy.traffic.columns[id]}</span>
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -125,6 +158,10 @@
             class="grip"
             role="separator"
             aria-orientation="vertical"
+            aria-valuenow={widthOf(id)}
+            aria-valuemin={MIN_WIDTH}
+            aria-valuemax={MAX_WIDTH}
+            aria-valuetext={copy.traffic.pixels(widthOf(id))}
             aria-label={copy.traffic.resizeColumn(copy.traffic.columns[id])}
             title={copy.traffic.resizeColumn(copy.traffic.columns[id])}
             tabindex="0"
@@ -138,7 +175,7 @@
     {#each rows as r (r.id)}
       {@const c = who(r)}
       <div class="row">
-        {#each prefs.shown as id (id)}
+        {#each shown as id (id)}
           {#if id === 'ts'}
             <span class="cell col-ts dim">{clock(r.ts)}</span>
           {:else if id === 'from'}
@@ -170,7 +207,7 @@
           {:else if id === 'status'}
             <span class="cell col-status dim">{r.status}</span>
           {:else if id === 'result'}
-            <span class="cell col-result result t-{tone(r)}">{result(r)}</span>
+            <span class="cell col-result cut result t-{tone(r)}">{result(r)}</span>
           {:else if id === 'took'}
             <span class="cell col-took num dim">{took(r)}</span>
           {/if}
@@ -202,7 +239,13 @@
     display: grid;
     grid-template-columns: subgrid;
     grid-column: 1 / -1;
-    padding: 2px var(--space-3);
+    padding-block: 2px;
+  }
+  /* Track 1 is the empty left edge. */
+  @media not all and (max-width: 720px) {
+    .row > :first-child {
+      grid-column-start: 2;
+    }
   }
   .row:hover {
     background: var(--bg-hover);
@@ -262,6 +305,7 @@
   }
   .grip:focus-visible {
     outline: none;
+    box-shadow: var(--focus);
   }
   .dim {
     color: var(--ink-3);
@@ -278,6 +322,9 @@
   .wrap .dim {
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+  .list:global(.measuring) .cell {
+    white-space: nowrap;
   }
   .col-client {
     color: var(--ink-2);
@@ -323,6 +370,7 @@
     .row {
       grid-template-columns: auto minmax(0, 1fr) auto;
       column-gap: var(--space-3);
+      padding: 2px var(--space-3);
     }
     .head,
     .row > .cell {

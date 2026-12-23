@@ -99,12 +99,16 @@ export function toggleColumn(shown: readonly ColumnId[], id: ColumnId): ColumnId
   return COLUMN_IDS.filter((c) => c === id || shown.includes(c));
 }
 
-/** The CSS grid track list for the shown columns. */
+/**
+ * The CSS grid track list: an empty track at each end, so the column gap pads the rows
+ * without taking room from the first and last columns. When no column stretches, the end
+ * track does, so rows still reach the right edge.
+ */
 export function gridTemplate(prefs: ColumnPrefs): string {
-  return prefs.shown
-    .map((id) => {
-      const w = prefs.widths[id];
-      return w != null ? `${w}px` : DEFAULT_WIDTH[id];
-    })
-    .join(' ');
+  const tracks = prefs.shown.map((id) => {
+    const w = prefs.widths[id];
+    return w != null ? `${w}px` : DEFAULT_WIDTH[id];
+  });
+  const stretches = tracks.some((t) => t.includes('fr'));
+  return ['0px', ...tracks, stretches ? '0px' : 'minmax(0px, 1fr)'].join(' ');
 }

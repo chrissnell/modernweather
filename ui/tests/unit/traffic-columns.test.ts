@@ -6,7 +6,8 @@ import {
   defaultPrefs,
   gridTemplate,
   parsePrefs,
-  toggleColumn
+  toggleColumn,
+  type ColumnId
 } from '../../src/routes/system/traffic/columns';
 
 describe('parsePrefs', () => {
@@ -51,8 +52,13 @@ describe('toggleColumn', () => {
 });
 
 describe('gridTemplate', () => {
-  it('uses dragged widths and defaults for the rest', () => {
-    const p = { ...defaultPrefs(), shown: ['ts', 'path', 'took'] as const, widths: { path: 700 } };
-    expect(gridTemplate({ ...p, shown: [...p.shown] })).toBe('6.5rem 700px 4.5rem');
+  it('uses dragged widths and defaults, between empty end tracks', () => {
+    const p = { ...defaultPrefs(), shown: ['ts', 'path', 'took'] as ColumnId[], widths: {} };
+    expect(gridTemplate(p)).toBe('0px 6.5rem minmax(12rem, 2fr) 4.5rem 0px');
+  });
+
+  it('stretches the end track when every column is fixed', () => {
+    const p = { ...defaultPrefs(), shown: ['ts', 'path'] as ColumnId[], widths: { path: 700 } };
+    expect(gridTemplate(p)).toBe('0px 6.5rem 700px minmax(0px, 1fr)');
   });
 });

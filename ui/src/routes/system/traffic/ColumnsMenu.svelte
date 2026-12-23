@@ -15,6 +15,12 @@
   function closeOutside(e: PointerEvent) {
     if (menu?.open && !menu.contains(e.target as Node)) menu.open = false;
   }
+  /** Tabbing out of the menu closes it, so it is not left over the table. */
+  function closeOnLeave(e: FocusEvent) {
+    // No new target (Safari does not focus a clicked checkbox) is not leaving.
+    const to = e.relatedTarget as Node | null;
+    if (menu?.open && to && !menu.contains(to)) menu.open = false;
+  }
   function closeOnEscape(e: KeyboardEvent) {
     if (e.key === 'Escape' && menu?.open) {
       menu.open = false;
@@ -25,7 +31,7 @@
 
 <svelte:window onpointerdown={closeOutside} onkeydown={closeOnEscape} />
 
-<details class="menu" bind:this={menu}>
+<details class="menu" bind:this={menu} onfocusout={closeOnLeave}>
   <summary class="btn btn-sm">{copy.traffic.columnsMenu}</summary>
   <div class="panel">
     <fieldset>
