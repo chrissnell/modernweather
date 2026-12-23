@@ -198,7 +198,7 @@ button {
   color: var(--content);
 }
 
-/* The larger heading for Forecast, Charts and Almanac. */
+/* The larger heading for Forecast, Radar, Charts and Almanac. */
 .section-title {
   font-family: var(--slab);
   font-size: 19px;

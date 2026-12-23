@@ -244,14 +244,12 @@
     gap: 12px 20px;
   }
   .summary {
-    margin-top: 16px;
-    padding: 14px 18px;
-    border: 1px solid var(--card-border);
-    border-radius: var(--radius);
-    background: var(--card);
+    margin-top: 14px;
   }
   .headline {
-    font: 700 18px/1.3 var(--slab);
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.35;
   }
   .detail {
     margin-top: 4px;

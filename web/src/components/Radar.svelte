@@ -92,7 +92,7 @@
 </script>
 
 <section class="radar" bind:this={section} aria-labelledby="radar-title">
-  <h2 class="group-title" id="radar-title">Radar</h2>
+  <h2 class="section-title" id="radar-title">Radar</h2>
 
   <div class="frame">
     <div class="map" bind:this={mapEl} role="region" aria-label="Radar map"></div>
