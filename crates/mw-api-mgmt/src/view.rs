@@ -239,6 +239,9 @@ pub struct WebsiteView {
     /// 4 March 2026" and a **Re-register** action.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radar_registered_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The key a program sends in `X-API-Key` to read `/data/v2/*`. Empty is off.
+    #[serde(default)]
+    pub json_api_key: String,
     /// This site's certificate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_cert_path: Option<String>,

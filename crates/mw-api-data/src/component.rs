@@ -200,6 +200,9 @@ impl<'a> Ask<'a> {
         query: Option<&str>,
     ) -> Result<Self, ApiError> {
         let website = h.website(&mw_http::host::of_request(uri, headers))?;
+        if !key_matches(&website.json_api_key, headers) {
+            return Err(ApiError::NoRoute);
+        }
         Ok(Self {
             h,
             website,
@@ -207,6 +210,18 @@ impl<'a> Ask<'a> {
             headers,
         })
     }
+}
+
+/// The header a JSON request carries the website's key in. Never the query string.
+pub const API_KEY_HEADER: &str = "x-api-key";
+
+/// Whether the request's key is the website's. An empty key is the JSON API turned off.
+fn key_matches(key: &str, headers: &HeaderMap) -> bool {
+    use subtle::ConstantTimeEq as _;
+    let Some(sent) = headers.get(API_KEY_HEADER) else {
+        return false;
+    };
+    !key.is_empty() && bool::from(sent.as_bytes().ct_eq(key.as_bytes()))
 }
 
 fn unmounted() -> Response<Body> {
@@ -632,7 +647,7 @@ fn digest_input(
     for w in websites {
         let _ = write!(
             out,
-            "|website={} {} {} {} {} {:?} {:?} {:?} {} {} {} {} {} {:?}",
+            "|website={} {} {} {} {} {:?} {:?} {:?} {} {} {} {} {} {:?} {:?}",
             w.id,
             w.name,
             w.hostname,
@@ -647,6 +662,7 @@ fn digest_input(
             w.radar_enabled,
             w.radar_token,
             w.about_html,
+            w.json_api_key,
         );
     }
     for s in stations {
@@ -823,12 +839,13 @@ mod tests {
     fn the_digest_follows_the_websites_snow_air_quality_and_radar_settings() {
         let base = plan(&cfg())[0].config_digest;
         type Change = fn(&mut WebsiteView);
-        let changes: [(&str, Change); 5] = [
+        let changes: [(&str, Change); 6] = [
             ("snow_enabled", |w| w.snow_enabled = true),
             ("air_quality_enabled", |w| w.air_quality_enabled = true),
             ("radar_enabled", |w| w.radar_enabled = true),
             ("radar_token", |w| w.radar_token = "abc".into()),
             ("about_html", |w| w.about_html = "<p>Hi</p>".into()),
+            ("json_api_key", |w| w.json_api_key = "k".into()),
         ];
         for (field, change) in changes {
             let mut changed = cfg();
@@ -848,5 +865,111 @@ mod tests {
             register(&no_slot, &mut Vec::new()),
             Err(DataPlanError::NoRouteState)
         );
+    }
+}
+
+#[cfg(test)]
+mod api_key_tests {
+    use axum::http::{header, HeaderName, StatusCode};
+    use mw_types::StationKey;
+
+    use super::API_KEY_HEADER;
+    use crate::config::WebsiteView;
+    use crate::testing::{get_bytes, open, reading, site, station, Db, World, API_KEY};
+
+    fn world(key: &str) -> World {
+        World {
+            websites: vec![WebsiteView {
+                primary_station: Some(StationKey::new("backyard")),
+                json_api_key: key.into(),
+                ..site(1, "backyard.test")
+            }],
+            stations: vec![station(2, "backyard", Some((39.7, -105.0)))],
+            snapshots: vec![(StationKey::new("backyard"), reading("backyard", 1))],
+            db: Some(Db::default()),
+        }
+    }
+
+    const STREAM: &str = "/data/v2/readings/stream?stations=2";
+    const PATHS: [&str; 3] = ["/data/v2/stations", "/data/v2/stations/2/reading", STREAM];
+    const KEY: HeaderName = HeaderName::from_static(API_KEY_HEADER);
+
+    /// The listener's own 404, so the route looks absent.
+    async fn assert_hidden(world: World, path: &str, request: &[(HeaderName, &str)]) {
+        let h = world.handlers();
+        let (status, headers, body) = get_bytes(&h, "backyard.test", path, request).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path} {request:?}");
+        assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert_eq!(&body[..], mw_http::NOT_FOUND_BODY.as_bytes());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_key_is_off_whatever_is_sent() {
+        for path in PATHS {
+            assert_hidden(world(""), path, &[(KEY, "")]).await;
+            assert_hidden(world(""), path, &[(KEY, API_KEY)]).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wrong_key_is_404() {
+        for path in PATHS {
+            assert_hidden(world(API_KEY), path, &[(KEY, "nope")]).await;
+            assert_hidden(world(API_KEY), path, &[(KEY, "test-json-api-ke")]).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_header_another_header_or_the_key_in_the_query_is_404() {
+        let h = world(API_KEY).handlers();
+        let state = std::sync::Arc::new(crate::component::RouteState::new());
+        state.install(h);
+        for path in [
+            "/data/v2/stations".to_string(),
+            format!("/data/v2/stations?x-api-key={API_KEY}&api_key={API_KEY}&key={API_KEY}"),
+            format!("{STREAM}&x-api-key={API_KEY}"),
+        ] {
+            for bearer in [None, Some(format!("Bearer {API_KEY}"))] {
+                let mut request =
+                    axum::http::Request::get(&path).header(header::HOST, "backyard.test");
+                if let Some(b) = &bearer {
+                    request = request.header(header::AUTHORIZATION, b);
+                }
+                let request = request.body(axum::body::Body::empty()).expect("a request");
+                let response = tower::ServiceExt::oneshot(crate::routes(state.clone()), request)
+                    .await
+                    .expect("infallible");
+                assert_eq!(
+                    response.status(),
+                    StatusCode::NOT_FOUND,
+                    "{path} {bearer:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_right_key_is_answered() {
+        let h = world("a-different-key").handlers();
+        for path in ["/data/v2/stations", "/data/v2/stations/2/reading"] {
+            let (status, _, _) =
+                get_bytes(&h, "backyard.test", path, &[(KEY, "a-different-key")]).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+        }
+        let (status, headers, _) =
+            open(&h, "backyard.test", STREAM, &[(KEY, "a-different-key")]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "text/event-stream");
+    }
+
+    #[tokio::test]
+    async fn no_website_is_still_the_json_503() {
+        let mut w = world(API_KEY);
+        w.websites.clear();
+        let h = w.handlers();
+        let (status, _, body) =
+            crate::testing::get(&h, "backyard.test", "/data/v2/stations", &[]).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["summary"], crate::error::NO_WEBSITE);
     }
 }

@@ -775,12 +775,13 @@ mod tests {
             "INSERT INTO website (id, name, hostname, page_title, about_station_html,
                                   primary_station_key, snow_enabled, snow_station_key,
                                   air_quality_enabled, air_quality_station_key, is_portal,
-                                  radar_enabled, radar_token, radar_registered_at)
+                                  radar_enabled, radar_token, radar_registered_at,
+                                  json_api_key)
              VALUES (7, 'portal', 'portal.example.com', 'Portal', '',
-                     'ridge', 1, 'ridge', 1, 'backyard', 1, 0, '', NULL),
+                     'ridge', 1, 'ridge', 1, 'backyard', 1, 0, '', NULL, 'panel-key'),
                     (2, 'suncrest', 'suncrest.example.com', 'Suncrest Live Weather',
                      '<p>On a ridge.</p>', 'backyard', 0, NULL, 0, NULL, 0, 1,
-                     'contract-radar-token', 1762000000)",
+                     'contract-radar-token', 1762000000, '')",
         )
         .execute(&pool)
         .await
@@ -811,6 +812,7 @@ mod tests {
                 is_portal: false,
                 radar_enabled: true,
                 radar_token: "contract-radar-token".into(),
+                json_api_key: String::new(),
                 apple_app_id: String::new(),
                 tls_cert_path: None,
                 tls_key_path: None,
@@ -834,6 +836,7 @@ mod tests {
                 is_portal: true,
                 radar_enabled: false,
                 radar_token: String::new(),
+                json_api_key: "panel-key".into(),
                 apple_app_id: String::new(),
                 tls_cert_path: None,
                 tls_key_path: None,
@@ -852,6 +855,10 @@ mod tests {
         assert_eq!(bare.len(), 3);
         assert_eq!(bare[2].primary_station_key, None);
         assert!(!bare[2].snow_enabled);
+        assert_eq!(
+            bare[2].json_api_key, "",
+            "the JSON data API is off unless a key is set"
+        );
     }
 
     /// **`aerisWeatherEnabled` is a row, and nothing tested the query that reads it.**
@@ -1942,6 +1949,8 @@ pub struct WebsiteRow {
     pub is_portal: bool,
     /// `radar_enabled`.
     pub radar_enabled: bool,
+    /// `json_api_key` -- what `X-API-Key` must equal for `/data/v2/*`. Empty is off.
+    pub json_api_key: String,
     /// `radar_token`. **Public** in the rendered markup and on `/stationinfo`, which is
     /// what makes it a plain `String` here rather than a `SecretString`: the schema's
     /// "write-only" note is about the management API, not about secrecy.
@@ -2029,8 +2038,8 @@ where
         "SELECT id, name, primary_station_key, snow_enabled, snow_station_key, hostname, \
                 page_title, about_station_html, air_quality_enabled, \
                 air_quality_station_key, is_portal, radar_enabled, radar_token, \
-                apple_app_id, tls_cert_path, tls_key_path, is_default_tls, \
-                unit_preset, unit_temperature, unit_speed, unit_pressure, unit_rain, \
+                json_api_key, apple_app_id, tls_cert_path, tls_key_path, \
+                is_default_tls, unit_preset, unit_temperature, unit_speed, unit_pressure, unit_rain, \
                 unit_snow, unit_distance \
          FROM website ORDER BY id",
     )
@@ -2056,6 +2065,7 @@ where
                 is_portal: flag(&r, "is_portal")?,
                 radar_enabled: flag(&r, "radar_enabled")?,
                 radar_token: r.get("radar_token"),
+                json_api_key: r.get("json_api_key"),
                 apple_app_id: r.get("apple_app_id"),
                 tls_cert_path: r.get("tls_cert_path"),
                 tls_key_path: r.get("tls_key_path"),

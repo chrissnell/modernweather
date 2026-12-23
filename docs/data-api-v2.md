@@ -20,6 +20,9 @@ Everything here is read-only. Settings are changed on the admin page, not throug
 
 ## The basics
 
+- **Send the website's key.** The JSON API is off until you set a "JSON data API key" in the
+  website's Features, and every request must then send it as `-H "X-API-Key: <key>"`; without
+  it the answer is a plain `404`. The examples below read it from `$KEY`.
 - **Which website you ask decides what you see.** A request to a station's own website
   sees that website's stations (its weather station, and its snow and air-quality stations
   if it has them). A request to a portal sees every station that has a location. Any other
@@ -44,7 +47,7 @@ If you are writing a small display or script for one website, ask this first. It
 which station is which, so you do not have to hard-code the numbers.
 
 ```sh
-curl https://backyard.example.com/data/v2/site
+curl -H "X-API-Key: $KEY" https://backyard.example.com/data/v2/site
 ```
 
 ```json
@@ -160,7 +163,7 @@ is [`generated/openapi/data.json`](../generated/openapi/data.json).
 ### Stations
 
 ```sh
-curl https://backyard.example.com/data/v2/stations
+curl -H "X-API-Key: $KEY" https://backyard.example.com/data/v2/stations
 ```
 
 ```json
@@ -198,7 +201,7 @@ curl https://backyard.example.com/data/v2/stations
 ### Latest reading
 
 ```sh
-curl "https://backyard.example.com/data/v2/stations/2/reading?units=metric"
+curl -H "X-API-Key: $KEY" "https://backyard.example.com/data/v2/stations/2/reading?units=metric"
 ```
 
 ```json
@@ -241,7 +244,7 @@ smaller. This is handy on a small device that asks every few seconds.
 ### Several readings at once
 
 ```sh
-curl "https://portal.example.com/data/v2/readings?stations=2,5"
+curl -H "X-API-Key: $KEY" "https://portal.example.com/data/v2/readings?stations=2,5"
 ```
 
 ```json
@@ -262,7 +265,7 @@ Instead of asking for the latest reading again and again, you can keep one conne
 and the server sends each reading as soon as it arrives.
 
 ```sh
-curl -N "https://backyard.example.com/data/v2/readings/stream?stations=2,5&units=metric&units_map=false"
+curl -N -H "X-API-Key: $KEY" "https://backyard.example.com/data/v2/readings/stream?stations=2,5&units=metric&units_map=false"
 ```
 
 It takes the same parameters as `/data/v2/readings`: `stations=`, `metrics=`, the unit
@@ -339,7 +342,7 @@ for programs that read the stream themselves.
 ### History
 
 ```sh
-curl "https://backyard.example.com/data/v2/stations/2/history?range=24h&step=1h&metrics=out_temp,rain_incremental"
+curl -H "X-API-Key: $KEY" "https://backyard.example.com/data/v2/stations/2/history?range=24h&step=1h&metrics=out_temp,rain_incremental"
 ```
 
 ```json
@@ -408,8 +411,8 @@ get:
 ### Forecast
 
 ```sh
-curl "https://backyard.example.com/data/v2/stations/2/forecast?units=metric"
-curl "https://backyard.example.com/data/v2/stations/2/forecast?span=hourly"
+curl -H "X-API-Key: $KEY" "https://backyard.example.com/data/v2/stations/2/forecast?units=metric"
+curl -H "X-API-Key: $KEY" "https://backyard.example.com/data/v2/stations/2/forecast?span=hourly"
 ```
 
 `span` is `daily` (the default) or `hourly`. The answer is `station`, `updated` (when the
@@ -427,7 +430,7 @@ on the day before or after. So for a daily forecast, show the day from `date`, n
 **Asking for less.** A small screen often needs only part of the forecast:
 
 ```sh
-curl "https://backyard.example.com/data/v2/stations/2/forecast?days=7&fields=date,high_temp,low_temp,pop,weather_code"
+curl -H "X-API-Key: $KEY" "https://backyard.example.com/data/v2/stations/2/forecast?days=7&fields=date,high_temp,low_temp,pop,weather_code"
 ```
 
 | Parameter | Meaning |
@@ -442,7 +445,7 @@ name in `fields` is a `400` that lists the valid ones.
 ### Alerts
 
 ```sh
-curl https://backyard.example.com/data/v2/stations/2/alerts
+curl -H "X-API-Key: $KEY" https://backyard.example.com/data/v2/stations/2/alerts
 ```
 
 `{"station": 2, "alerts": [...]}`, most serious first. Each alert has `id`, `level`
@@ -453,7 +456,7 @@ alert has them), `summary` and `full_text`. No alerts is an empty list.
 ### Almanac
 
 ```sh
-curl "https://backyard.example.com/data/v2/stations/2/almanac?units=metric"
+curl -H "X-API-Key: $KEY" "https://backyard.example.com/data/v2/stations/2/almanac?units=metric"
 ```
 
 ```json
@@ -476,7 +479,7 @@ does not rise or set that day.
 ### The catalogue
 
 ```sh
-curl https://backyard.example.com/data/v2/metrics
+curl -H "X-API-Key: $KEY" https://backyard.example.com/data/v2/metrics
 ```
 
 Every unit's display label and the kinds of measurement it is used for, and every metric's

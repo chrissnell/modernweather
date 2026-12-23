@@ -772,6 +772,7 @@ mod tests {
             apple_app_id: String::new(),
             radar_enabled: false,
             radar_registered_at: None,
+            json_api_key: String::new(),
             tls_cert_path: None,
             tls_key_path: None,
             is_default_tls: false,

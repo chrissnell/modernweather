@@ -340,6 +340,25 @@ pub enum NotModified {
     NotModified,
 }
 
+/// `X-API-Key`, which every operation requires.
+struct ApiKeyScheme;
+
+impl utoipa::Modify for ApiKeyScheme {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
+        openapi
+            .components
+            .get_or_insert_with(Default::default)
+            .add_security_scheme(
+                "api_key",
+                SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                    "X-API-Key",
+                    "The website's JSON data API key, from its Features page.",
+                ))),
+            );
+    }
+}
+
 /// The derived document.
 #[derive(Debug, utoipa::OpenApi)]
 #[openapi(
@@ -348,7 +367,9 @@ pub enum NotModified {
         version = "2",
         description = "Read-only weather data for the stations a website can see: readings, \
                        history, forecast, alerts and almanac, in the units the client asks \
-                       for. The website is chosen by the request's Host. Values are null \
+                       for. The website is chosen by the request's Host, and every request \
+                       must send that website's API key, set in its Features, in an \
+                       X-API-Key header; without it the answer is a plain 404. Values are null \
                        when there is none; times are RFC 3339 UTC. Every JSON answer carries \
                        an ETag and answers If-None-Match with 304. The same answers are \
                        served over gRPC as modernweather.data.v2.WeatherData. See \
@@ -411,6 +432,8 @@ pub enum NotModified {
         crate::catalogue::UnitEntry,
         crate::catalogue::MetricEntry,
     )),
+    modifiers(&ApiKeyScheme),
+    security(("api_key" = [])),
     tags(
         (name = "stations", description = "The stations this website can see"),
         (name = "readings", description = "Latest readings and history"),

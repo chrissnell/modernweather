@@ -269,7 +269,14 @@ pub struct WebsiteInput {
     /// The units the public site shows. Leave out to keep the current setting.
     #[serde(default)]
     pub units: Option<UnitsInput>,
+    /// The key a program sends in `X-API-Key` to read `/data/v2/*`. `""` turns the JSON API
+    /// off. Leave out to keep the current key.
+    #[serde(default)]
+    pub json_api_key: Option<String>,
 }
+
+/// The longest JSON data API key accepted.
+pub const JSON_API_KEY_MAX: usize = 128;
 
 /// A website's units: a preset, and any quantity shown in a unit other than the preset's.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -1006,6 +1013,19 @@ impl WebsiteInput {
                 "Only a website that has its own certificate can be the fallback.",
             ));
         }
+        if let Some(key) = &self.json_api_key {
+            if !key.bytes().all(|b| b.is_ascii_graphic()) {
+                v.push(FieldError::new(
+                    "json_api_key",
+                    "Use letters, digits and punctuation only, with no spaces.",
+                ));
+            } else if key.len() > JSON_API_KEY_MAX {
+                v.push(FieldError::new(
+                    "json_api_key",
+                    format!("Keep the key to {JSON_API_KEY_MAX} characters or fewer."),
+                ));
+            }
+        }
         if let Some(units) = &self.units {
             v.extend(units.problems());
         }
@@ -1640,6 +1660,40 @@ mod tests {
         assert_eq!(
             problems[0].message,
             "speed cannot be degC. Use one of: mph, km/h, m/s, kn."
+        );
+    }
+
+    fn key_problems(key: &str) -> Vec<FieldError> {
+        Change::PutWebsite {
+            id: Some(1),
+            website: WebsiteInput {
+                name: "home".into(),
+                json_api_key: Some(key.into()),
+                ..Default::default()
+            },
+        }
+        .problems()
+    }
+
+    #[test]
+    fn a_json_api_key_is_empty_or_printable_ascii_up_to_the_limit() {
+        for ok in ["", "abc-DEF_123", &"k".repeat(JSON_API_KEY_MAX), "a.b~c!"] {
+            assert!(key_problems(ok).is_empty(), "{ok:?}");
+        }
+        for bad in [" abc", "abc ", "a b", "a\tb", "a\u{7f}b", "café"] {
+            let problems = key_problems(bad);
+            assert_eq!(problems.len(), 1, "{bad:?}");
+            assert_eq!(problems[0].field, "json_api_key");
+            assert_eq!(
+                problems[0].message,
+                "Use letters, digits and punctuation only, with no spaces."
+            );
+        }
+        let problems = key_problems(&"k".repeat(JSON_API_KEY_MAX + 1));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(
+            problems[0].message,
+            "Keep the key to 128 characters or fewer."
         );
     }
 

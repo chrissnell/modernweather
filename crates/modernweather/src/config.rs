@@ -1534,6 +1534,7 @@ fn declare_data_website(row: &WebsiteRow) -> mw_api_data::WebsiteView {
         air_quality_enabled: row.air_quality_enabled,
         radar_enabled: row.radar_enabled,
         radar_token: row.radar_token.clone(),
+        json_api_key: row.json_api_key.clone(),
         about_html: row.about_station_html.clone(),
     }
 }

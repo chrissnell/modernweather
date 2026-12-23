@@ -2680,6 +2680,8 @@ pub fn translate(
             air_quality_enabled: w.air_quality_enabled && air.is_some(),
             air_quality_station_key: air.clone(),
             is_portal: w.is_portal,
+            // Go had no JSON data API, so none is turned on.
+            json_api_key: String::new(),
             apple_app_id: or_empty(w.apple_app_id.clone()),
             // Paired, for the station transport's reason and against the same `CHECK`.
             // `any_cert` and `default_tls` above already require both halves, so this is

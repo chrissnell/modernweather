@@ -254,6 +254,7 @@ mod tests {
             .oneshot(
                 Request::get(PATH)
                     .header(header::HOST, "backyard.test")
+                    .header(crate::component::API_KEY_HEADER, crate::testing::API_KEY)
                     .header(header::ACCEPT_ENCODING, "gzip")
                     .body(Body::empty())
                     .expect("a request"),
@@ -271,6 +272,7 @@ mod tests {
             .oneshot(
                 Request::get("/data/v2/metrics")
                     .header(header::HOST, "backyard.test")
+                    .header(crate::component::API_KEY_HEADER, crate::testing::API_KEY)
                     .header(header::ACCEPT_ENCODING, "gzip")
                     .body(Body::empty())
                     .expect("a request"),

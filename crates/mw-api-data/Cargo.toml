@@ -42,6 +42,8 @@ chrono.workspace = true
 chrono-tz.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# A JSON request's `X-API-Key` against the website's, in constant time.
+subtle.workspace = true
 # The OpenAPI document `cargo xtask data-schema` commits, derived from the body types.
 utoipa.workspace = true
 

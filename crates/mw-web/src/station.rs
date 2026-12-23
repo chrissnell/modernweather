@@ -36,6 +36,13 @@ pub fn embedded_paths() -> Vec<String> {
     Bundle::iter().map(|p| p.to_string()).collect()
 }
 
+/// The portal's data client, `web/portal-data-<hash>.js`, as the path it is served at.
+pub fn portal_script() -> Option<String> {
+    Bundle::iter()
+        .find(|p| p.starts_with("web/portal-data-") && p.ends_with(".js"))
+        .map(|p| format!("/{p}"))
+}
+
 /// The page's own files, which `vite build` writes under `web/` with hashed names.
 fn content_type(path: &str) -> &'static str {
     match path.rsplit_once('.').map(|(_, e)| e).unwrap_or("") {

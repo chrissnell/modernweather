@@ -16,6 +16,10 @@ pub enum ApiError {
     /// Too many open live streams: `503` with `Retry-After`.
     #[error("{0}")]
     Busy(String),
+    /// The listener's own plain `404`, as if the route did not exist: a JSON request without
+    /// the website's key.
+    #[error("not found")]
+    NoRoute,
 }
 
 /// An error: a status and a short message meant for a person. The management API's shape.
@@ -43,13 +47,14 @@ impl ApiError {
     pub fn summary(&self) -> &str {
         match self {
             Self::BadRequest(s) | Self::NotFound(s) | Self::Unavailable(s) | Self::Busy(s) => s,
+            Self::NoRoute => "Not found.",
         }
     }
 
     pub fn status(&self) -> StatusCode {
         match self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::NotFound(_) | Self::NoRoute => StatusCode::NOT_FOUND,
             Self::Unavailable(_) | Self::Busy(_) => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -57,13 +62,16 @@ impl ApiError {
     pub fn to_status(&self) -> tonic::Status {
         let code = match self {
             Self::BadRequest(_) => tonic::Code::InvalidArgument,
-            Self::NotFound(_) => tonic::Code::NotFound,
+            Self::NotFound(_) | Self::NoRoute => tonic::Code::NotFound,
             Self::Unavailable(_) | Self::Busy(_) => tonic::Code::Unavailable,
         };
         tonic::Status::new(code, self.summary())
     }
 
     pub fn into_response(self) -> Response<Body> {
+        if matches!(self, Self::NoRoute) {
+            return mw_http::not_found();
+        }
         let body = serde_json::to_vec(&ErrorBody {
             summary: self.summary(),
             detail: None,

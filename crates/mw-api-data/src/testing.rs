@@ -426,6 +426,7 @@ pub fn site(id: i64, hostname: &str) -> WebsiteView {
         air_quality_enabled: false,
         radar_enabled: false,
         radar_token: String::new(),
+        json_api_key: API_KEY.into(),
         about_html: String::new(),
     }
 }
@@ -450,6 +451,28 @@ pub fn reading(station: &str, ago_minutes: i64) -> Reading {
         station_id: station.into(),
         ..Reading::default()
     }
+}
+
+/// The key [`site`] gives every website, which the request helpers send by default.
+pub const API_KEY: &str = "test-json-api-key";
+
+/// A request to `path` on `host`, with [`API_KEY`] unless `request` names `X-API-Key` itself.
+fn request_to(
+    host: &str,
+    path: &str,
+    request: &[(header::HeaderName, &str)],
+) -> axum::http::request::Builder {
+    let mut builder = Request::builder().uri(path).header(header::HOST, host);
+    if !request
+        .iter()
+        .any(|(name, _)| name == crate::component::API_KEY_HEADER)
+    {
+        builder = builder.header(crate::component::API_KEY_HEADER, API_KEY);
+    }
+    for (name, value) in request {
+        builder = builder.header(name, *value);
+    }
+    builder
 }
 
 /// `GET path` with `Host: host`, through the real router.
@@ -477,10 +500,7 @@ pub async fn get_bytes(
 ) -> (StatusCode, HeaderMap, axum::body::Bytes) {
     let state = Arc::new(RouteState::new());
     state.install(Arc::clone(h));
-    let mut builder = Request::builder().uri(path).header(header::HOST, host);
-    for (name, value) in request {
-        builder = builder.header(name, *value);
-    }
+    let builder = request_to(host, path, request);
     let response = crate::routes(state)
         .oneshot(builder.body(Body::empty()).expect("a request"))
         .await
@@ -502,10 +522,7 @@ pub async fn open(
 ) -> (StatusCode, HeaderMap, BodyDataStream) {
     let state = Arc::new(RouteState::new());
     state.install(Arc::clone(h));
-    let mut builder = Request::builder().uri(path).header(header::HOST, host);
-    for (name, value) in request {
-        builder = builder.header(name, *value);
-    }
+    let builder = request_to(host, path, request);
     let response = crate::routes(state)
         .oneshot(builder.body(Body::empty()).expect("a request"))
         .await

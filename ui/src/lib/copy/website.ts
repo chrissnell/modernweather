@@ -121,7 +121,14 @@ export const website = {
     turnOff: 'Turn off',
     notRegistered: 'Not registered. The radar map is hidden until it is.',
     registerFailed: 'Registration was refused. Nothing was changed.',
-    registered: 'Registered.'
+    registered: 'Registered.',
+    jsonHeading: 'JSON data API',
+    jsonOn: 'Programs that send this key can read the weather.',
+    jsonOff: 'Off. Nothing can read the weather as JSON.',
+    generate: 'Generate',
+    jsonSaveFailed: 'The key was not saved.',
+    copyBlocked:
+      'This browser blocks copying on an unencrypted connection. Select the text and copy it.'
   },
   certificate: {
     title: 'Security certificate',
@@ -190,6 +197,10 @@ export const website = {
     tlsCertPath: field({
       label: 'Certificate file',
       hint: 'Full path to the PEM certificate chain on this machine.'
+    }),
+    jsonApiKey: field({
+      label: 'JSON data API key',
+      hint: "Lets a display or script read this website's weather as JSON at /data/v2, sending this key in an X-API-Key header. Leave empty to keep it off. The website itself doesn't need it."
     }),
     radarToken: field({
       label: 'Registration token',

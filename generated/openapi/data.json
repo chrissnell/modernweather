@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ModernWeather weather data API",
-    "description": "Read-only weather data for the stations a website can see: readings, history, forecast, alerts and almanac, in the units the client asks for. The website is chosen by the request's Host. Values are null when there is none; times are RFC 3339 UTC. Every JSON answer carries an ETag and answers If-None-Match with 304. The same answers are served over gRPC as modernweather.data.v2.WeatherData. See docs/data-api-v2.md. GENERATED from crates/mw-api-data by `cargo xtask data-schema`. DO NOT EDIT.",
+    "description": "Read-only weather data for the stations a website can see: readings, history, forecast, alerts and almanac, in the units the client asks for. The website is chosen by the request's Host, and every request must send that website's API key, set in its Features, in an X-API-Key header; without it the answer is a plain 404. Values are null when there is none; times are RFC 3339 UTC. Every JSON answer carries an ETag and answers If-None-Match with 304. The same answers are served over gRPC as modernweather.data.v2.WeatherData. See docs/data-api-v2.md. GENERATED from crates/mw-api-data by `cargo xtask data-schema`. DO NOT EDIT.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -3055,8 +3055,21 @@
           "metric_ms"
         ]
       }
+    },
+    "securitySchemes": {
+      "api_key": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "The website's JSON data API key, from its Features page."
+      }
     }
   },
+  "security": [
+    {
+      "api_key": []
+    }
+  ],
   "tags": [
     {
       "name": "stations",

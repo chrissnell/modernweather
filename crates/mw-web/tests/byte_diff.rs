@@ -140,16 +140,34 @@ fn restyled_support(recorded: &str) -> String {
     out
 }
 
-/// **D-75**: the portal template consumes nothing, so the port is the file itself and the
-/// diff has no delta at all.
+/// The recorded portal's JSON data service, which the gRPC client `web/` builds replaced.
+const PORTAL_DATA_SERVICE: &str =
+    "<script src=\"js/portal-data-service.js\" type=\"text/javascript\"></script>";
+
+/// The recording with its data service swapped for the client the server links.
+fn portal_with_grpc_client(recorded: &str) -> String {
+    assert_eq!(
+        recorded.matches(PORTAL_DATA_SERVICE).count(),
+        1,
+        "the portal recording must load the data service once"
+    );
+    recorded.replacen(PORTAL_DATA_SERVICE, &page::portal_data_tag(), 1)
+}
+
+/// **D-75**: the portal template consumes nothing, so the port is the file itself, and the
+/// one delta is the data client.
 #[test]
 fn the_portal_page_is_byte_identical_to_the_recording() {
-    let portal = recorded("html-portal");
+    let portal = portal_with_grpc_client(&recorded("html-portal"));
     let rendered = String::from_utf8(page::portal().to_vec()).expect("the portal page is utf-8");
     assert_same_bytes("html-portal", &portal, &rendered);
     // And `/` on a portal website is the same bytes, which is what `html-portal-root`
     // records.
-    assert_same_bytes("html-portal-root", &recorded("html-portal-root"), &rendered);
+    assert_same_bytes(
+        "html-portal-root",
+        &portal_with_grpc_client(&recorded("html-portal-root")),
+        &rendered,
+    );
 }
 
 /// The two static pages, which were already static in the Go tree.
