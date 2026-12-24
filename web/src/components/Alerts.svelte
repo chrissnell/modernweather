@@ -78,9 +78,10 @@
   }
   .alert {
     --tone: var(--wind);
-    border: 1px solid color-mix(in srgb, var(--tone) 55%, transparent);
+    /* Transparent, so the tint alone marks the alert; high-contrast modes still draw an edge. */
+    border: 1px solid transparent;
     border-radius: var(--radius);
-    background: var(--card);
+    background: color-mix(in srgb, var(--tone) 12%, transparent);
   }
   [data-level='warning'] {
     --tone: var(--live);
@@ -184,6 +185,11 @@
     }
     .more {
       display: none;
+    }
+  }
+  @media (prefers-contrast: more) {
+    .alert {
+      border-color: color-mix(in srgb, var(--tone) 55%, transparent);
     }
   }
 </style>

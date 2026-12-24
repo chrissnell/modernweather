@@ -245,13 +245,11 @@
   }
   .summary {
     margin-top: 14px;
-    padding: 14px 18px;
-    border: 1px solid var(--card-border);
-    border-radius: var(--radius);
-    background: var(--card);
   }
   .headline {
-    font: 700 18px/1.3 var(--slab);
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.35;
   }
   .detail {
     margin-top: 4px;
@@ -266,7 +264,7 @@
        hang off the page's own edge and widen it on a phone. */
     position: relative;
     overflow-x: auto;
-    margin-top: 8px;
+    margin-top: 24px;
     scrollbar-width: thin;
     --fade: 36px;
   }

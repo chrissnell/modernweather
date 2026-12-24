@@ -51,6 +51,9 @@
     flex-wrap: wrap;
     min-height: 48px;
     padding: 8px var(--gutter);
+    /* Same width as the page below, so the name and battery line up with its edges. */
+    max-width: 1680px;
+    margin: 0 auto;
   }
   .name {
     font-size: 13px;
