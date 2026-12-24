@@ -152,6 +152,7 @@
   /* A thin line between the current conditions and the readings beside them. */
   .top.with-readings .readings {
     align-self: stretch;
+    align-content: start;
     padding-left: clamp(40px, 4vw, 64px);
     border-left: 1px solid var(--hairline);
   }
