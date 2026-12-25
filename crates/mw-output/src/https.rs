@@ -78,7 +78,7 @@ pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 ///
 /// One constant so that the two cannot disagree about which program sent the upload, which
 /// is the first thing a service's support asks.
-pub const AGENT: &str = concat!("modernweather/", env!("CARGO_PKG_VERSION"));
+pub const AGENT: &str = concat!("modernweather/", env!("MW_VERSION"));
 
 /// Where an upload goes: an absolute `http` or `https` URL with a path and no query.
 ///
@@ -1029,12 +1029,16 @@ mod tests {
         let text = String::from_utf8(bytes).expect("ASCII");
         assert_eq!(
             text,
-            "GET /api/v1/submitwx?ID=KWABACKYARD&tempf=72.3 HTTP/1.1\r\n\
-             Host: pwsupdate.pwsweather.com\r\n\
-             User-Agent: modernweather/0.1.0\r\n\
-             Accept: */*\r\n\
-             Connection: close\r\n\
-             \r\n"
+            concat!(
+                "GET /api/v1/submitwx?ID=KWABACKYARD&tempf=72.3 HTTP/1.1\r\n",
+                "Host: pwsupdate.pwsweather.com\r\n",
+                "User-Agent: modernweather/",
+                env!("MW_VERSION"),
+                "\r\n",
+                "Accept: */*\r\n",
+                "Connection: close\r\n",
+                "\r\n"
+            )
         );
 
         // A non-default port reaches the `Host` header, which is what a virtual host

@@ -106,7 +106,7 @@ pub const MAX_LINE_BYTES: usize = 1024;
 
 /// What the login line's `vers` carries: a name and a version separated by a space, which
 /// aprsc requires. Not the HTTP user agent, whose `/` aprsc refuses as an invalid login.
-pub const APRS_IS_SOFTWARE: &str = concat!("modernweather ", env!("CARGO_PKG_VERSION"));
+pub const APRS_IS_SOFTWARE: &str = concat!("modernweather ", env!("MW_VERSION"));
 
 /// The APRS-IS pseudo-path an injected packet carries.
 ///
@@ -716,7 +716,7 @@ mod tests {
         let parts: Vec<&str> = APRS_IS_SOFTWARE.split(' ').collect();
         assert_eq!(parts.len(), 2, "{APRS_IS_SOFTWARE}");
         assert_eq!(parts[0], "modernweather");
-        assert_eq!(parts[1], env!("CARGO_PKG_VERSION"));
+        assert_eq!(parts[1], env!("MW_VERSION"));
     }
 
     /// `unverified` contains `verified`, which is why the match is over words.

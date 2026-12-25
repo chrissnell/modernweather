@@ -265,6 +265,8 @@ jobs:
             --version ${{ needs.config.outputs.version }} --out dist
       - name: Build Linux packages
         if: needs.config.outputs.daemon_present == 'true' && matrix.deb_arch != ''
+        env:
+          VERSION: ${{ needs.config.outputs.version }}
         run: |
           # cargo-deb and cargo-generate-rpm read their configuration from the daemon
           # crate's [package.metadata] (docs/release.md §6 gives the exact blocks), so
@@ -292,13 +294,19 @@ jobs:
           # survivor on a Pi Zero is an illegal instruction at startup, which is
           # the same failure mode §4 exists to prevent, reintroduced in the
           # packaging layer. `label` is already unique per target.
+          #
+          # The version is passed explicitly because the crate's own is never bumped. A
+          # pre-release's hyphen becomes `~`, which sorts before the release it leads to.
+          pkg_version="$(printf %s "$VERSION" | tr - '~')"
           cargo deb --no-build --no-strip -p modernweather \
             --target ${{ matrix.triple }} \
             --profile ${{ needs.config.outputs.profile }} \
+            --deb-version "${pkg_version}-1" \
             --output "dist/modernweather_${{ needs.config.outputs.version }}_${{ matrix.label }}.deb"
           cargo generate-rpm -p crates/modernweather \
             --target ${{ matrix.triple }} \
             --profile ${{ needs.config.outputs.profile }} \
+            --set-metadata "version = \"${pkg_version}\"" \
             --output "dist/modernweather-${{ needs.config.outputs.version }}-1.${{ matrix.rpm_arch }}.rpm"
       - name: List what was produced
         if: needs.config.outputs.daemon_present == 'true'

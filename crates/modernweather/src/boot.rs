@@ -1226,7 +1226,7 @@ fn node_identity(cfg: &Config) -> mw_collector::Identity {
             .as_ref()
             .map(|n| n.node_name.clone())
             .unwrap_or_default(),
-        software: concat!("modernweather ", env!("CARGO_PKG_VERSION")).to_string(),
+        software: concat!("modernweather ", env!("MW_VERSION")).to_string(),
         stations,
     }
 }
@@ -1793,7 +1793,7 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
     })
     .context("installing the logging subscriber and the metrics recorder")?;
     info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = env!("MW_VERSION"),
         config = %args.config.display(),
         format = obs.shape().as_str(),
         directive = obs.directive(),
@@ -1807,7 +1807,7 @@ pub async fn run(args: &Args) -> anyhow::Result<RunReport> {
         "mw_build_info",
         "1, labelled with the version of the running binary"
     );
-    metrics::gauge!("mw_build_info", "version" => env!("CARGO_PKG_VERSION")).set(1.0);
+    metrics::gauge!("mw_build_info", "version" => env!("MW_VERSION")).set(1.0);
 
     // Before anything that can block, so that a `systemctl stop` during startup is an
     // ordered exit rather than a default-disposition kill. Until this exists SIGTERM has

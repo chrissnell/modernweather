@@ -1,2 +1,6 @@
 [alias]
 xtask = "run --package xtask --quiet --"
+
+# The version the daemon reports. `cargo xtask dist --version` overrides it with the release's.
+[env]
+MW_VERSION = "0.0.0-dev"

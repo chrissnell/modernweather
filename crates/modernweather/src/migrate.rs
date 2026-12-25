@@ -55,7 +55,7 @@ pub async fn run(m: &MigrateArgs) -> anyhow::Result<usize> {
     })
     .context("installing the logging subscriber")?;
     info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = env!("MW_VERSION"),
         format = obs.shape().as_str(),
         "migrating a RemoteWeather configuration"
     );
