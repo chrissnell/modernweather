@@ -68,7 +68,7 @@ rounded:
 spacing:
   gutter: "clamp(16px, 2.8vw, 40px)"
   row: "8px"
-  section: "22px"
+  section: "clamp(36px, 4vw, 56px)"
   column: "40px"
 components:
   segmented:
@@ -88,7 +88,7 @@ components:
     rounded: "{rounded.card}"
     padding: "10px 12px 6px"
   alert:
-    backgroundColor: "{colors.card}"
+    backgroundColor: "color-mix(in srgb, {colors.wind} 12%, transparent)"
     rounded: "{rounded.card}"
     padding: "9px 16px"
   nav-link:
@@ -142,7 +142,7 @@ Navy ground, papaya ink, and a few signal colours that each mean one thing.
 ### Neutral
 - **Secondary text** (`secondary`): labels, units, ages, notes.
 - **Body text** (`body`): longer reading text (forecast detail, alert text).
-- **Card** / **Card border** (`card`, `card-border`): the fill and edge of alerts, charts, radar and buttons.
+- **Card** / **Card border** (`card`, `card-border`): the fill and edge of charts, radar and buttons.
 - **Hairline** (`hairline`): the lines under headings and between rows.
 - **Highlight** (`highlight`): the current nav link and hovered buttons.
 - **Today** (`today`): the tint behind today's forecast column.
@@ -174,11 +174,11 @@ The forecast temperature band uses its own cold-to-hot ramp (violet at 10°F thr
 
 ### Hierarchy
 - **Display** (`display`): the current temperature, once per page.
-- **Headline** (`headline`): section titles: the forecast headline, Charts, All-time records, and the error page title.
+- **Headline** (`headline`): section titles: Forecast, Radar, Charts, All-time records, and the error page title.
 - **Figure** (`figure`, slab 500): featured numbers: record values, the dial's speed (22px), the pinned bar's temperature (20px), forecast high/low labels (600, 13px), the radar frame time (13px).
 - **Value** (`value`): readings in the Conditions, Snow, Rain and Air grids.
-- **Body** (`body`): default text.
-- **Label** (`label`, uppercase): group headings (Conditions, Snow, Rain, Air quality, Radar), the site name, the live state, alert section names.
+- **Body** (`body`): default text. The forecast headline is the same sans, a little larger (600, 16px).
+- **Label** (`label`, uppercase): group headings (Conditions, Snow, Rain, Air quality), the site name, the live state, alert section names.
 - **Caption** (`caption`): cell labels, status words (600), footer, chart readouts.
 
 ### Named Rules
@@ -188,15 +188,15 @@ The forecast temperature band uses its own cold-to-hot ramp (violet at 10°F thr
 
 ## Layout
 
-A single centred column up to 1680px wide, with a gutter of `spacing.gutter` on each side. Sections stack with 22px between them; side-by-side columns have 40px between them.
+A single centred column up to 1680px wide, with a gutter of `spacing.gutter` on each side. Sections stack with `spacing.section` between them (36 to 56px, growing with the window); side-by-side reading groups have 40px between them.
 
-- **Top row:** Now (360 to 440px wide) beside the forecast. Stacks under 1100px.
-- **Middle row:** the Snow, Rain and Air grids beside the radar (radar about 36% wide, at least 320px). Stacks under 900px. Next to the radar the groups pair up; air quality takes the full row under a pair.
+- **Top row:** Now (400 to 500px wide) beside the Snow, Rain and Air grids, with a thin hairline between them. Stacks under 1100px, with the hairline running across.
+- **Below it, each on its own full-width row:** alerts, forecast, radar, charts, all-time records. The radar map is wide and short (3:1; 16:11 on phones).
 - **Reading grids:** three columns; air quality spreads to six when snow and rain sit above it, and drops back to three when narrow. Two columns under 520px.
 - **Charts:** as many 300px-minimum cards per row as fit.
 - **Records:** as many 280px-minimum columns as fit.
 - **Phones (under 640px):** section links move to a tab bar fixed at the bottom; the page gets extra bottom padding so nothing hides under it.
-- **Pinned bar:** once the temperature scrolls off, a 48px bar slides down with the site name, the temperature and section links.
+- **Pinned bar:** once the temperature scrolls off, a 48px bar slides down with the site name, the temperature and section links. Its background runs the full window width; its contents line up with the page.
 
 **The Fit The Data Rule.** Panels are sized to what they hold. Don't stretch a panel to match a neighbour or pad it with empty space.
 
@@ -222,10 +222,10 @@ A label heading over a hairline, then label-over-value cells, each with its own 
 The app's dial: a 270° speed track, gusts as a fainter arc, the last hour's 16-petal rose in wind blue inside a thin compass ring, a red marker pointing in from where the wind comes, and the speed in slab in the centre. The caption follows the Wind Caption Rule.
 
 ### Forecast
-A slab headline with a short detail line, then a scrolling strip of columns: condition icon, a filled temperature band with high and low labels, day names, and precipitation bars with chance. Today's column is tinted. Edges fade where more days are off-screen. A dashed line marks freezing.
+A sans headline with a short detail line, with no box around them, then a scrolling strip of columns: condition icon, a filled temperature band with high and low labels, day names, and precipitation bars with chance. Today's column is tinted. Edges fade where more days are off-screen. A dashed line marks freezing.
 
 ### Alerts
-Collapsible cards with an outline tinted by level: red for warnings, amber for watches, wind blue for the rest. An outline icon, the name and the time on one line; opening shows timing, source, sections and the full NWS text.
+Collapsible cards filled with a 12% tint of their level: red for warnings, amber for watches, wind blue for the rest. No outline, except when the reader asks for more contrast. Browsers that can't mix the tint show the plain card fill. An outline icon, the name and the time on one line; opening shows timing, source, sections and the full NWS text.
 
 ### Chart card
 A card with the chart's title, the latest or hovered value on the right, a small key when there's more than one line, and the plot.
