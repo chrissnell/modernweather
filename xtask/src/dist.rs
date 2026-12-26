@@ -173,6 +173,9 @@ pub fn main(args: &[String]) -> Result<(), String> {
             "--target",
             &triple,
         ])
+        .env("MW_VERSION", &version)
+        // `cross` builds in a container, which sees only the variables named here.
+        .env("CROSS_BUILD_ENV_PASSTHROUGH", "MW_VERSION")
         .status()
         .map_err(|e| format!("running {builder}: {e}"))?;
     if !status.success() {

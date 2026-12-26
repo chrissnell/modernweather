@@ -151,7 +151,7 @@ impl Machine for Host {
     fn info(&self) -> SystemInfoView {
         let now = chrono::Utc::now();
         SystemInfoView {
-            version: env!("CARGO_PKG_VERSION").to_string(),
+            version: env!("MW_VERSION").to_string(),
             // The triple this binary was built for, which is the one number that tells an
             // operator whether they are running the musl artefact or the gnu one.
             target: target(),
@@ -271,7 +271,7 @@ mod tests {
         let info = host.info();
         assert!(info.uptime_seconds < 5);
         assert_eq!(info.pid, std::process::id());
-        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(info.version, env!("MW_VERSION"));
         assert!(!info.target.is_empty());
     }
 

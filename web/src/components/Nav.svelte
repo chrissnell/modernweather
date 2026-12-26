@@ -66,7 +66,8 @@
     align-items: center;
     gap: 16px;
     height: 48px;
-    padding: 0 var(--gutter);
+    /* Full-width background, with its contents lined up with the 1680px page below. */
+    padding: 0 max(var(--gutter), calc((100% - 1680px) / 2 + var(--gutter)));
     background: rgb(0 48 73 / 0.92);
     backdrop-filter: blur(12px);
     border-bottom: 1px solid var(--hairline);

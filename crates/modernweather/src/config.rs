@@ -1150,7 +1150,7 @@ impl mw_output::mqtt::MqttConfig for Config {
     }
 
     fn software_version(&self) -> &'static str {
-        env!("CARGO_PKG_VERSION")
+        env!("MW_VERSION")
     }
 }
 
@@ -1279,11 +1279,11 @@ impl mw_web::WebConfig for Config {
 
     /// The daemon's version, which the footer renders.
     ///
-    /// `CARGO_PKG_VERSION` of the **binary**, which is what `mw_build_info` reports and
+    /// `MW_VERSION`, set by the release build, which is what `mw_build_info` reports and
     /// what `--version` prints. The Go page rendered `constants.Version` for the same
     /// reason.
     fn web_version(&self) -> &str {
-        env!("CARGO_PKG_VERSION")
+        env!("MW_VERSION")
     }
 
     /// The same question `api:legacy` asks, with the same one answer behind it -- see

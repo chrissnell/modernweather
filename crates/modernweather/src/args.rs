@@ -410,7 +410,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Parsed, ArgsEr
                 return Ok(Parsed::Printed);
             }
             "-V" | "--version" => {
-                println!("modernweather {}", env!("CARGO_PKG_VERSION"));
+                println!("modernweather {}", env!("MW_VERSION"));
                 return Ok(Parsed::Printed);
             }
             // A word rather than a flag: part of a subcommand. Collected rather than
